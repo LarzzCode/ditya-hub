@@ -99,7 +99,7 @@ body {
   background-image:
     radial-gradient(ellipse 68% 360px at 15% -5%, var(--ambient-cobalt), transparent 70%),
     radial-gradient(ellipse 62% 340px at 88% 4%, var(--ambient-violet), transparent 72%);
-  background-attachment: fixed;
+  background-repeat: no-repeat;
   color: var(--text-primary);
   overflow-wrap: break-word;
   min-block-size: 100dvh;
@@ -177,106 +177,55 @@ li {
   inset-block-start: calc(0.75rem + env(safe-area-inset-top, 0px));
 }
 
-/* Directional View Transitions API Choreography (MOTION 3) */
-@keyframes vt-slide-out-left {
-  to {
-    opacity: 0;
-    transform: translateX(-28px) scale(0.98);
-  }
-}
-
-@keyframes vt-slide-in-right {
+/* Smooth GPU-Composited View & Panel Motion (Zero Full-Page Snapshot Glitch) */
+@keyframes view-slide-from-right {
   from {
     opacity: 0;
-    transform: translateX(28px) scale(0.985);
-  }
-}
-
-@keyframes vt-slide-out-right {
-  to {
-    opacity: 0;
-    transform: translateX(28px) scale(0.98);
-  }
-}
-
-@keyframes vt-slide-in-left {
-  from {
-    opacity: 0;
-    transform: translateX(-28px) scale(0.985);
-  }
-}
-
-@keyframes vt-fade-soft-out {
-  to {
-    opacity: 0;
-    transform: scale(0.985);
-  }
-}
-
-@keyframes vt-fade-soft-in {
-  from {
-    opacity: 0;
-    transform: scale(0.99);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  ::view-transition-group(root) {
-    animation-duration: 340ms;
-    animation-timing-function: var(--spring-out);
-  }
-
-  ::view-transition-group(dock-pill) {
-    animation-duration: 320ms;
-    animation-timing-function: var(--spring-snappy);
-  }
-
-  html:active-view-transition-type(forward)::view-transition-old(view-stage) {
-    animation: 260ms var(--spring-out) both vt-slide-out-left;
-  }
-  html:active-view-transition-type(forward)::view-transition-new(view-stage) {
-    animation: 360ms var(--spring-snappy) both vt-slide-in-right;
-  }
-
-  html:active-view-transition-type(backward)::view-transition-old(view-stage) {
-    animation: 260ms var(--spring-out) both vt-slide-out-right;
-  }
-  html:active-view-transition-type(backward)::view-transition-new(view-stage) {
-    animation: 360ms var(--spring-snappy) both vt-slide-in-left;
-  }
-
-  html:active-view-transition-type(tab)::view-transition-old(view-stage) {
-    animation: 200ms var(--spring-out) both vt-fade-soft-out;
-  }
-  html:active-view-transition-type(tab)::view-transition-new(view-stage) {
-    animation: 300ms var(--spring-snappy) both vt-fade-soft-in;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none !important;
-  }
-}
-
-/* Staggered Card Entrance Choreography */
-@keyframes ios-rise-in {
-  from {
-    opacity: 0;
-    transform: translateY(16px) scale(0.982);
+    transform: translate3d(16px, 0, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes view-slide-from-left {
+  from {
+    opacity: 0;
+    transform: translate3d(-16px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes view-fade-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .stagger-in {
-    animation: ios-rise-in 440ms var(--spring-snappy) both;
-    animation-delay: calc(var(--i, 0) * 55ms);
+  .dh-view-enter[data-enter-dir="forward"] {
+    animation: view-slide-from-right 230ms var(--spring-snappy) both;
+  }
+
+  .dh-view-enter[data-enter-dir="backward"] {
+    animation: view-slide-from-left 230ms var(--spring-snappy) both;
+  }
+
+  .dh-view-enter[data-enter-dir="none"] {
+    animation: view-fade-in 210ms var(--spring-out) both;
+  }
+
+  .dh-panel-swap {
+    animation: view-fade-in 170ms var(--spring-out) both;
   }
 }
 
@@ -290,7 +239,6 @@ li {
 }
 
 .dh-stage-container {
-  view-transition-name: view-stage;
   margin-block-start: 1.2rem;
 }
 
@@ -1123,7 +1071,7 @@ li {
   color: var(--text-secondary);
 }
 
-/* Liquid Glass Element #2 of 2: Floating iOS 27 Bottom Dock with Morphing Active Pill */
+/* Liquid Glass Element #2 of 2: Floating iOS 27 Bottom Dock with Smooth Sliding Pill */
 .ios-dock {
   position: fixed;
   inset-inline: 0.75rem;
@@ -1140,11 +1088,32 @@ li {
   box-shadow: inset 0 1px 0 var(--specular-edge), 0 14px 34px rgba(4, 8, 22, 0.28);
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 0.2rem;
+  gap: 0;
+}
+
+.ios-dock-indicator {
+  position: absolute;
+  inset-block: 0.35rem;
+  inset-inline-start: 0.35rem;
+  inline-size: calc((100% - 0.7rem) / 5);
+  border-radius: var(--radius-capsule);
+  background: linear-gradient(135deg, var(--cobalt-solid) 0%, var(--violet-solid) 100%);
+  z-index: 0;
+  pointer-events: none;
+  transform: translate3d(calc(var(--active-idx, 0) * 100%), 0, 0);
+  transition: transform 280ms var(--spring-snappy);
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ios-dock-indicator {
+    transition-duration: 1ms;
+  }
 }
 
 .ios-dock-btn {
   position: relative;
+  z-index: 1;
   min-block-size: 48px;
   border-radius: var(--radius-capsule);
   border: none;
@@ -1159,20 +1128,16 @@ li {
   justify-content: center;
   gap: 0.15rem;
   padding-inline: 0.2rem;
+  transition: color 200ms ease, transform 140ms var(--spring-snappy);
+}
+
+.ios-dock-btn:active {
+  transform: scale(0.95);
 }
 
 .ios-dock-btn[aria-current="page"] {
   color: #FFFFFF;
   font-weight: 750;
-}
-
-.ios-dock-pill-bg {
-  position: absolute;
-  inset: 0;
-  border-radius: var(--radius-capsule);
-  background: linear-gradient(135deg, var(--cobalt-solid) 0%, var(--violet-solid) 100%);
-  z-index: -1;
-  view-transition-name: dock-pill;
 }
 
 /* Native <dialog> Smooth Entry & Exit Animations (@starting-style per Modern Web Guidance) */

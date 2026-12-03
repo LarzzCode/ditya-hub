@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
 import { DEFAULT_SCHEDULE_CSV, DEFAULT_SCHEDULE_LABEL } from './data/defaultScheduleCsv';
 import { parseDelimitedSchedule } from './lib/scheduleParser';
 import {
@@ -92,48 +91,6 @@ function shiftBadgeClass(code: ShiftCode): string {
   return 'badge-neutral';
 }
 
-type StartViewTransitionFn = (
-  callbackOptions:
-    | (() => void)
-    | {
-        update: () => void;
-        types?: string[];
-      }
-) => { finished: Promise<void> };
-
-function runViewTransition(
-  direction: 'forward' | 'backward' | 'tab',
-  updateDom: () => void,
-  onDone?: () => void
-) {
-  const doc = document as Document & { startViewTransition?: StartViewTransitionFn };
-  if (typeof doc.startViewTransition !== 'function') {
-    updateDom();
-    onDone?.();
-    return;
-  }
-
-  try {
-    const vt = doc.startViewTransition({
-      update: () => {
-        flushSync(() => {
-          updateDom();
-        });
-      },
-      types: [direction],
-    });
-    vt.finished.finally(() => onDone?.());
-  } catch {
-    // Fallback for browsers supporting startViewTransition(fn) without options object
-    const vt = doc.startViewTransition(() => {
-      flushSync(() => {
-        updateDom();
-      });
-    });
-    vt.finished.finally(() => onDone?.());
-  }
-}
-
 export const App: React.FC = () => {
   const dateInputId = useId();
   const whSelectId = useId();
@@ -147,36 +104,35 @@ export const App: React.FC = () => {
   const [activeView, setActiveView] = useState<HubView>(() =>
     typeof window !== 'undefined' ? parseHashToView(window.location.hash) : 'home'
   );
+  const [transitionDir, setTransitionDir] = useState<'forward' | 'backward' | 'none'>('none');
   const [shiftSubTab, setShiftSubTab] = useState<ShiftSubTab>('my_rhythm');
   const [toolFilter, setToolFilter] = useState<ToolCategoryFilter>('ALL');
 
   const navigateToView = useCallback(
     (target: HubView, forcedDir?: 'forward' | 'backward' | 'tab') => {
       if (target === activeView) return;
-      const dir: 'forward' | 'backward' | 'tab' =
-        forcedDir ||
-        (activeView === 'home'
-          ? 'forward'
-          : target === 'home'
-          ? 'backward'
-          : VIEW_INDEX[target] > VIEW_INDEX[activeView]
-          ? 'forward'
-          : 'backward');
+      const dir: 'forward' | 'backward' | 'none' =
+        forcedDir === 'tab'
+          ? 'none'
+          : forcedDir ||
+            (activeView === 'home'
+              ? 'forward'
+              : target === 'home'
+              ? 'backward'
+              : VIEW_INDEX[target] > VIEW_INDEX[activeView]
+              ? 'forward'
+              : 'backward');
 
-      runViewTransition(
-        dir,
-        () => {
-          setActiveView(target);
-          const nextHash = target === 'home' ? '#home' : `#${target}`;
-          if (window.location.hash !== nextHash) {
-            window.history.pushState(null, '', nextHash);
-          }
-          window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-        },
-        () => {
-          stageRef.current?.focus({ preventScroll: true });
-        }
-      );
+      setTransitionDir(dir);
+      setActiveView(target);
+      const nextHash = target === 'home' ? '#home' : `#${target}`;
+      if (window.location.hash !== nextHash) {
+        window.history.pushState(null, '', nextHash);
+      }
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      window.requestAnimationFrame(() => {
+        stageRef.current?.focus({ preventScroll: true });
+      });
     },
     [activeView]
   );
@@ -218,18 +174,16 @@ export const App: React.FC = () => {
   });
 
   const applySchemePref = useCallback((next: ColorSchemePref) => {
-    runViewTransition('tab', () => {
-      setSchemePref(next);
-      const meta = document.querySelector('meta[name="color-scheme"]');
-      if (meta) {
-        meta.setAttribute('content', next === 'system' ? 'light dark' : next);
-      }
-      try {
-        localStorage.setItem(COLOR_SCHEME_STORAGE_KEY, next);
-      } catch {
-        // Ignore storage error
-      }
-    });
+    setSchemePref(next);
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) {
+      meta.setAttribute('content', next === 'system' ? 'light dark' : next);
+    }
+    try {
+      localStorage.setItem(COLOR_SCHEME_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage error
+    }
   }, []);
 
   useEffect(() => {
@@ -363,11 +317,9 @@ export const App: React.FC = () => {
 
   const handleSelectDate = useCallback(
     (iso: string) => {
-      runViewTransition('tab', () => {
-        setSelectedDate(iso);
-        const nextOwnerCode = resolveOwnerShiftForDate(dataset, iso).code;
-        setRosterTab(recommendedRosterTab(iso, nextOwnerCode));
-      });
+      setSelectedDate(iso);
+      const nextOwnerCode = resolveOwnerShiftForDate(dataset, iso).code;
+      setRosterTab(recommendedRosterTab(iso, nextOwnerCode));
     },
     [dataset, recommendedRosterTab]
   );
@@ -757,6 +709,7 @@ export const App: React.FC = () => {
 
         <main id="main-content">
           <div ref={stageRef} tabIndex={-1} className="dh-stage-container">
+            <div key={activeView} className="dh-view-enter" data-enter-dir={transitionDir}>
             {/* =========================================================
                 VIEW 0: BERANDA UTAMA (ONLY THE 4 MAIN HUB MODULES!)
                ========================================================= */}
@@ -837,8 +790,8 @@ export const App: React.FC = () => {
                         <h2 className="hub-menu-title">Lar Finance</h2>
                         <p className="hub-menu-summary tabular">
                           {financeSummary
-                            ? `Selisih bulan ini: ${formatRupiah(financeSummary.monthlyNet, isStealth)}`
-                            : 'Pantau sisa anggaran bulanan, pengeluaran harian, dan progres tabungan usaha.'}
+                            ? `Sisa saldo: ${formatRupiah(financeSummary.totalBalance, isStealth)} • Hari ini: ${formatRupiah(financeSummary.todayExpense, isStealth)}`
+                            : 'Pantau sisa keseluruhan saldo dan pengeluaran hari ini langsung dari akun Lar Finance.'}
                         </p>
                       </div>
 
@@ -993,9 +946,7 @@ export const App: React.FC = () => {
                     type="button"
                     role="tab"
                     aria-selected={shiftSubTab === 'my_rhythm'}
-                    onClick={() =>
-                      runViewTransition('tab', () => setShiftSubTab('my_rhythm'))
-                    }
+                    onClick={() => setShiftSubTab('my_rhythm')}
                     className="ios-seg-btn"
                   >
                     Shift &amp; Ritme Gua
@@ -1004,9 +955,7 @@ export const App: React.FC = () => {
                     type="button"
                     role="tab"
                     aria-selected={shiftSubTab === 'warehouse_roster'}
-                    onClick={() =>
-                      runViewTransition('tab', () => setShiftSubTab('warehouse_roster'))
-                    }
+                    onClick={() => setShiftSubTab('warehouse_roster')}
                     className="ios-seg-btn tabular"
                   >
                     Personel Gudang ({dataset.people.length})
@@ -1232,7 +1181,7 @@ export const App: React.FC = () => {
                           type="button"
                           role="tab"
                           aria-selected={rosterTab === tab.id}
-                          onClick={() => runViewTransition('tab', () => setRosterTab(tab.id))}
+                          onClick={() => setRosterTab(tab.id)}
                           className="dh-tab tabular"
                         >
                           <span>{tab.label}</span>
@@ -1438,12 +1387,12 @@ export const App: React.FC = () => {
                   </h1>
                   <p className="subview-sub">
                     {financeSummary
-                      ? `Periode ${financeSummary.monthLabel} • Sinkronisasi terakhir pukul ${financeSummary.fetchedAt} WIB`
-                      : 'Pantau arus kas bulanan dan progres tabungan modal usaha tanpa mengubah data transaksi asli.'}
+                      ? `${financeSummary.userEmail}${financeSummary.walletCount > 0 ? ` • ${financeSummary.walletCount} dompet` : ''} • Sinkronisasi pukul ${financeSummary.fetchedAt} WIB`
+                      : 'Pantau sisa keseluruhan saldo dan pengeluaran hari ini tanpa mengubah data transaksi asli.'}
                   </p>
                 </div>
 
-                <div className="dh-card stagger-in" style={{ '--i': 2 } as React.CSSProperties}>
+                <div className="dh-card">
                   {!financeConfig || financeNeedsLogin ? (
                     <div className="dh-state-box">
                       <div className="dh-obsidian-tags" style={{ marginBottom: '0.65rem' }}>
@@ -1454,8 +1403,8 @@ export const App: React.FC = () => {
                       </div>
                       <p style={{ fontSize: '0.92rem', marginBottom: '0.9rem' }}>
                         {financeConfig
-                          ? 'Server Supabase Lar Finance sudah terpasang otomatis. Masuk sekali dengan email & kata sandi akun Lar Finance lu supaya ringkasan kas bulanan langsung muncul di sini.'
-                          : 'Belum terhubung ke database Supabase Lar Finance di perangkat ini. Hubungkan Project URL & Anon Key supaya ringkasan kas bulan ini langsung tampil di sini.'}
+                          ? 'Server Supabase Lar Finance sudah terpasang otomatis. Masuk sekali dengan email & kata sandi akun Lar Finance lu supaya sisa keseluruhan saldo dan pengeluaran hari ini langsung muncul di sini.'
+                          : 'Belum terhubung ke database Supabase Lar Finance di perangkat ini. Hubungkan Project URL & Anon Key supaya sisa saldo dan pengeluaran hari ini langsung tampil di sini.'}
                       </p>
                       <button
                         type="button"
@@ -1467,7 +1416,7 @@ export const App: React.FC = () => {
                     </div>
                   ) : financeLoading ? (
                     <div className="dh-state-box" role="status" aria-live="polite">
-                      Memuat ringkasan pemasukan, pengeluaran, dan pos anggaran dari Supabase...
+                      Memuat sisa keseluruhan saldo dan pengeluaran hari ini dari Supabase...
                     </div>
                   ) : financeError ? (
                     <div className="dh-state-box dh-state-error" role="alert">
@@ -1493,9 +1442,9 @@ export const App: React.FC = () => {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
                       <div className="dh-finance-grid">
                         <div className="dh-stat-cell">
-                          <div className="dh-stat-label">Selisih Kas Bulan Ini</div>
+                          <div className="dh-stat-label">Sisa Keseluruhan Saldo</div>
                           <div className="dh-stat-val tabular">
-                            {formatRupiah(financeSummary.monthlyNet, isStealth)}
+                            {formatRupiah(financeSummary.totalBalance, isStealth)}
                           </div>
                         </div>
                         <div className="dh-stat-cell">
@@ -1504,28 +1453,7 @@ export const App: React.FC = () => {
                             {formatRupiah(financeSummary.todayExpense, isStealth)}
                           </div>
                         </div>
-                        <div className="dh-stat-cell">
-                          <div className="dh-stat-label">Pemasukan Bulan Ini</div>
-                          <div className="dh-stat-val tabular">
-                            {formatRupiah(financeSummary.monthlyIncome, isStealth)}
-                          </div>
-                        </div>
-                        <div className="dh-stat-cell">
-                          <div className="dh-stat-label">Tabungan / Goals Modal Usaha</div>
-                          <div className="dh-stat-val tabular">
-                            {formatRupiah(financeSummary.goalsTotal, isStealth)}
-                          </div>
-                        </div>
                       </div>
-
-                      {financeSummary.topBudgetAlert ? (
-                        <div className="dh-state-box badge-amber tabular" style={{ fontSize: '0.86rem' }}>
-                          Pos anggaran tertinggi: <strong>{financeSummary.topBudgetAlert.categoryName}</strong>{' '}
-                          terpakai {financeSummary.topBudgetAlert.percent}% (
-                          {formatRupiah(financeSummary.topBudgetAlert.spent, isStealth)} dari{' '}
-                          {formatRupiah(financeSummary.topBudgetAlert.limit, isStealth)}).
-                        </div>
-                      ) : null}
 
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
                         <button
@@ -1770,7 +1698,7 @@ export const App: React.FC = () => {
                       type="button"
                       role="tab"
                       aria-selected={toolFilter === cat.id}
-                      onClick={() => runViewTransition('tab', () => setToolFilter(cat.id))}
+                      onClick={() => setToolFilter(cat.id)}
                       className="dh-tab"
                     >
                       {cat.label}
@@ -1779,14 +1707,13 @@ export const App: React.FC = () => {
                 </div>
 
                 <div className="dh-tools-grid">
-                  {filteredTools.map((tool, idx) => (
+                  {filteredTools.map((tool) => (
                     <a
                       key={tool.id}
                       href={tool.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="dh-tool-card stagger-in"
-                      style={{ '--i': idx + 2 } as React.CSSProperties}
+                      className="dh-tool-card"
                     >
                       <div>
                         <div
@@ -1824,6 +1751,7 @@ export const App: React.FC = () => {
                 </div>
               </section>
             ) : null}
+            </div>
           </div>
         </main>
 
@@ -1833,8 +1761,13 @@ export const App: React.FC = () => {
         </footer>
       </div>
 
-      {/* Liquid Glass Element #2: Persistent iOS 27 Bottom Dock with Morphing Active Pill */}
+      {/* Liquid Glass Element #2: Persistent iOS 27 Bottom Dock with Smooth Sliding Pill */}
       <nav className="ios-dock" aria-label="Navigasi ruang utama">
+        <span
+          className="ios-dock-indicator"
+          style={{ '--active-idx': VIEW_INDEX[activeView] } as React.CSSProperties}
+          aria-hidden="true"
+        />
         {(
           [
             {
@@ -1903,7 +1836,6 @@ export const App: React.FC = () => {
               onClick={() => navigateToView(item.id)}
               className="ios-dock-btn"
             >
-              {current ? <span className="ios-dock-pill-bg" aria-hidden="true" /> : null}
               <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 {item.icon}
               </svg>

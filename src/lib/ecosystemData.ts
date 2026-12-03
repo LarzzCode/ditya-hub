@@ -131,19 +131,9 @@ export interface FinanceConnectionConfig {
 
 export interface FinanceLiveSummary {
   userEmail: string;
-  monthLabel: string;
-  monthlyIncome: number;
-  monthlyExpense: number;
-  monthlyNet: number;
+  totalBalance: number;
   todayExpense: number;
-  goalsTotal: number;
   walletCount: number;
-  topBudgetAlert: {
-    categoryName: string;
-    spent: number;
-    limit: number;
-    percent: number;
-  } | null;
   fetchedAt: string;
 }
 
@@ -176,6 +166,80 @@ export function getFinanceSupabaseClient(config: FinanceConnectionConfig): Supab
   return cachedClient;
 }
 
+async function fetchAllRows<T>(
+  buildQuery: () => PromiseLike<{ data: T[] | null; error: { message: string } | null }> & {
+    range: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>;
+  },
+  pageSize = 1000
+): Promise<{ data: T[]; error: { message: string } | null }> {
+  const allRows: T[] = [];
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await buildQuery().range(from, from + pageSize - 1);
+    if (error) return { data: allRows, error };
+    const batch = data || [];
+    allRows.push(...batch);
+    if (batch.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return { data: allRows, error: null };
+}
+
+function isAfterReconciliation(
+  itemDate?: string | null,
+  itemCreatedAt?: string | null,
+  anchorDate?: string | null,
+  anchorCreatedAt?: string | null
+): boolean {
+  if (!anchorDate) return true;
+  if (!itemDate) return false;
+  if (itemDate > anchorDate) return true;
+  if (itemDate < anchorDate) return false;
+  if (itemCreatedAt && anchorCreatedAt) {
+    const itemTs = Date.parse(itemCreatedAt);
+    const anchorTs = Date.parse(anchorCreatedAt);
+    if (Number.isFinite(itemTs) && Number.isFinite(anchorTs)) {
+      return itemTs > anchorTs;
+    }
+  }
+  return false;
+}
+
+interface RawTxRow {
+  amount: number | string | null;
+  wallet_id: string | number | null;
+  transaction_date: string | null;
+  created_at: string | null;
+  categories: { type?: string } | { type?: string }[] | null;
+}
+
+interface RawWalletRow {
+  id: string | number;
+  saldo_awal?: number | string | null;
+}
+
+interface RawTransferRow {
+  amount: number | string | null;
+  from_wallet_id: string | number | null;
+  to_wallet_id: string | number | null;
+  transfer_date: string | null;
+  created_at: string | null;
+}
+
+interface RawAdjustmentRow {
+  wallet_id: string | number | null;
+  adjustment_date: string | null;
+  actual_balance: number | string | null;
+  created_at: string | null;
+}
+
+function getTxType(row: RawTxRow): string | undefined {
+  const catRel = Array.isArray(row.categories) ? row.categories[0] : row.categories;
+  return catRel?.type;
+}
+
 export async function fetchFinanceMonthlySummary(
   client: SupabaseClient,
   todayIso: string
@@ -189,28 +253,27 @@ export async function fetchFinanceMonthlySummary(
   if (!session?.user) return null;
 
   const user = session.user;
-  const yearMonth = todayIso.slice(0, 7);
-  const monthStart = `${yearMonth}-01`;
-  const monthEnd = `${yearMonth}-31`;
 
-  const [txRes, budgetRes, walletRes, goalRes] = await Promise.all([
-    client
-      .from('transactions')
-      .select('amount, category_id, transaction_date, categories(name, type)')
-      .eq('user_id', user.id)
-      .gte('transaction_date', monthStart)
-      .lte('transaction_date', monthEnd),
-    client
-      .from('budgets')
-      .select('id, amount, category_id, categories(name)')
-      .eq('user_id', user.id),
+  const [txRes, walletRes, transferRes, adjustmentRes] = await Promise.all([
+    fetchAllRows<RawTxRow>(() =>
+      client
+        .from('transactions')
+        .select('amount, wallet_id, transaction_date, created_at, categories(type)')
+        .eq('user_id', user.id)
+    ),
     client
       .from('wallets')
-      .select('id')
+      .select('id, saldo_awal')
       .eq('user_id', user.id),
+    fetchAllRows<RawTransferRow>(() =>
+      client
+        .from('transfers')
+        .select('amount, from_wallet_id, to_wallet_id, transfer_date, created_at')
+        .eq('user_id', user.id)
+    ),
     client
-      .from('goals')
-      .select('current_amount')
+      .from('wallet_adjustments')
+      .select('wallet_id, adjustment_date, actual_balance, created_at')
       .eq('user_id', user.id),
   ]);
 
@@ -218,64 +281,113 @@ export async function fetchFinanceMonthlySummary(
     throw new Error(`Gagal membaca transaksi Lar Finance: ${txRes.error.message}`);
   }
 
-  let monthlyIncome = 0;
-  let monthlyExpense = 0;
+  const transactions = txRes.data || [];
+  const wallets = (walletRes.data || []) as RawWalletRow[];
+  const transfers = transferRes.error ? [] : transferRes.data || [];
+  const adjustments = (adjustmentRes.error ? [] : adjustmentRes.data || []) as RawAdjustmentRow[];
+
   let todayExpense = 0;
-  const expenseByCategory: Record<string, number> = {};
+  let lifetimeIncome = 0;
+  let lifetimeExpense = 0;
 
-  for (const row of txRes.data || []) {
+  for (const row of transactions) {
     const amount = Number(row.amount || 0);
-    const catRel = Array.isArray(row.categories) ? row.categories[0] : row.categories;
-    const txType = (catRel as { type?: string } | null)?.type;
-
+    const txType = getTxType(row);
     if (txType === 'income') {
-      monthlyIncome += amount;
+      lifetimeIncome += amount;
     } else {
-      monthlyExpense += amount;
+      lifetimeExpense += amount;
       if (row.transaction_date === todayIso) {
         todayExpense += amount;
       }
-      if (row.category_id != null) {
-        const key = String(row.category_id);
-        expenseByCategory[key] = (expenseByCategory[key] || 0) + amount;
+    }
+  }
+
+  let totalBalance = lifetimeIncome - lifetimeExpense;
+
+  if (wallets.length > 0) {
+    const walletIds = new Set(wallets.map((w) => String(w.id)));
+    let walletsTotal = 0;
+
+    for (const wallet of wallets) {
+      const wid = String(wallet.id);
+      const walletTx = transactions.filter((tx) => String(tx.wallet_id) === wid);
+      const incoming = transfers.filter((item) => String(item.to_wallet_id) === wid);
+      const outgoing = transfers.filter((item) => String(item.from_wallet_id) === wid);
+      const walletAdjustments = adjustments
+        .filter(
+          (item) =>
+            String(item.wallet_id) === wid &&
+            (!item.adjustment_date || item.adjustment_date <= todayIso)
+        )
+        .sort((a, b) =>
+          `${a.adjustment_date || ''}|${a.created_at || ''}`.localeCompare(
+            `${b.adjustment_date || ''}|${b.created_at || ''}`
+          )
+        );
+
+      const latestReconciliation = walletAdjustments[walletAdjustments.length - 1] || null;
+
+      if (
+        latestReconciliation &&
+        latestReconciliation.actual_balance != null &&
+        Number.isFinite(Number(latestReconciliation.actual_balance))
+      ) {
+        const anchorDate = latestReconciliation.adjustment_date;
+        const anchorCreatedAt = latestReconciliation.created_at;
+        const txAfter = walletTx.filter((tx) =>
+          isAfterReconciliation(tx.transaction_date, tx.created_at, anchorDate, anchorCreatedAt)
+        );
+        const inAfter = incoming.filter((item) =>
+          isAfterReconciliation(item.transfer_date, item.created_at, anchorDate, anchorCreatedAt)
+        );
+        const outAfter = outgoing.filter((item) =>
+          isAfterReconciliation(item.transfer_date, item.created_at, anchorDate, anchorCreatedAt)
+        );
+
+        const walletBal =
+          Number(latestReconciliation.actual_balance || 0) +
+          txAfter
+            .filter((tx) => getTxType(tx) === 'income')
+            .reduce((sum, tx) => sum + Number(tx.amount || 0), 0) -
+          txAfter
+            .filter((tx) => getTxType(tx) !== 'income')
+            .reduce((sum, tx) => sum + Number(tx.amount || 0), 0) +
+          inAfter.reduce((sum, item) => sum + Number(item.amount || 0), 0) -
+          outAfter.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+
+        walletsTotal += walletBal;
+      } else {
+        const startBal = Number(wallet.saldo_awal || 0);
+        const wIncome = walletTx
+          .filter((tx) => getTxType(tx) === 'income')
+          .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+        const wExpense = walletTx
+          .filter((tx) => getTxType(tx) !== 'income')
+          .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+        const wIn = incoming.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+        const wOut = outgoing.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+        walletsTotal += startBal + wIncome - wExpense + wIn - wOut;
       }
     }
-  }
 
-  let topBudgetAlert: FinanceLiveSummary['topBudgetAlert'] = null;
-  for (const b of budgetRes.data || []) {
-    const limit = Number(b.amount || 0);
-    if (limit <= 0) continue;
-    const spent = expenseByCategory[String(b.category_id)] || 0;
-    const percent = Math.round((spent / limit) * 100);
-    const catRel = Array.isArray(b.categories) ? b.categories[0] : b.categories;
-    const categoryName = (catRel as { name?: string } | null)?.name || 'Kategori';
-    if (!topBudgetAlert || percent > topBudgetAlert.percent) {
-      topBudgetAlert = { categoryName, spent, limit, percent };
+    // Include any transactions without a matching wallet_id so totals stay consistent
+    let unlinkedNet = 0;
+    for (const tx of transactions) {
+      if (tx.wallet_id == null || !walletIds.has(String(tx.wallet_id))) {
+        const amount = Number(tx.amount || 0);
+        unlinkedNet += getTxType(tx) === 'income' ? amount : -amount;
+      }
     }
+
+    totalBalance = walletsTotal + unlinkedNet;
   }
-
-  const goalsTotal = (goalRes.data || []).reduce(
-    (sum, g) => sum + Number(g.current_amount || 0),
-    0
-  );
-
-  const [y, m] = yearMonth.split('-').map(Number);
-  const monthNames = [
-    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
-  ];
 
   return {
     userEmail: user.email || 'Akun Lar Finance',
-    monthLabel: `${monthNames[(m || 1) - 1]} ${y}`,
-    monthlyIncome,
-    monthlyExpense,
-    monthlyNet: monthlyIncome - monthlyExpense,
+    totalBalance,
     todayExpense,
-    goalsTotal,
-    walletCount: (walletRes.data || []).length,
-    topBudgetAlert: topBudgetAlert && topBudgetAlert.percent >= 50 ? topBudgetAlert : null,
+    walletCount: wallets.length,
     fetchedAt: new Date().toLocaleTimeString('id-ID', {
       hour: '2-digit',
       minute: '2-digit',
