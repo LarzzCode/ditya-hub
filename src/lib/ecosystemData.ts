@@ -1,9 +1,9 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { ShiftCode } from './shiftEngine';
 
-export const LAR_FINANCE_WEB_URL = 'https://larfinance.vercel.app';
+export const LAR_FINANCE_WEB_URL = 'https://lar-finance.wahidityagilar6.workers.dev';
 export const DITYA_TOOLS_WEB_URL = 'https://ditya-tools.vercel.app';
-export const DEFAULT_QURAN_WEB_URL = 'https://alquranpwa.vercel.app';
+export const DEFAULT_QURAN_WEB_URL = 'https://alquranpwa.wahidityagilar6.workers.dev';
 
 export const STEALTH_STORAGE_KEY = 'lar-finance-stealth-mode';
 export const FINANCE_CONFIG_STORAGE_KEY = 'ditya-hub-lar-finance-config-v1';

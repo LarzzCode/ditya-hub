@@ -22,6 +22,7 @@ import {
   type ShiftCode,
 } from './lib/shiftEngine';
 import {
+  DEFAULT_QURAN_WEB_URL,
   DITYA_TOOLS_WEB_URL,
   DITYA_TOOL_SHORTCUTS,
   FINANCE_CONFIG_STORAGE_KEY,
@@ -476,30 +477,56 @@ export const App: React.FC = () => {
 
   const [externalQuranUrl, setExternalQuranUrl] = useState<string>(() => {
     try {
-      return localStorage.getItem(QURAN_URL_STORAGE_KEY) || '';
+      const saved = localStorage.getItem(QURAN_URL_STORAGE_KEY);
+      if (saved && saved.trim()) return saved.trim();
     } catch {
-      return '';
+      // Ignore storage error
     }
+    return DEFAULT_QURAN_WEB_URL;
   });
   const [editingQuranUrl, setEditingQuranUrl] = useState(false);
   const [activeReaderRoutine, setActiveReaderRoutine] = useState<QuranRoutineItem | null>(null);
 
-  // Lar Finance live connection
+  const builtInEnvConfig = useMemo<FinanceConnectionConfig | null>(() => {
+    const envUrl = (
+      (import.meta.env.VITE_SUPABASE_URL as string | undefined) ||
+      (import.meta.env.VITE_LAR_FINANCE_SUPABASE_URL as string | undefined) ||
+      ''
+    ).trim();
+    const envKey = (
+      (import.meta.env.VITE_SUPABASE_KEY as string | undefined) ||
+      (import.meta.env.VITE_LAR_FINANCE_SUPABASE_KEY as string | undefined) ||
+      ''
+    ).trim();
+    if (envUrl && envKey) {
+      return { supabaseUrl: envUrl, supabaseAnonKey: envKey };
+    }
+    return null;
+  }, []);
+
+  // Lar Finance live connection (prefers built-in Cloudflare VITE_SUPABASE_* env vars)
   const [financeConfig, setFinanceConfig] = useState<FinanceConnectionConfig | null>(() => {
     try {
-      const envUrl = import.meta.env.VITE_LAR_FINANCE_SUPABASE_URL as string | undefined;
-      const envKey = import.meta.env.VITE_LAR_FINANCE_SUPABASE_KEY as string | undefined;
-      if (envUrl && envKey) {
-        return { supabaseUrl: envUrl, supabaseAnonKey: envKey };
-      }
       const saved = localStorage.getItem(FINANCE_CONFIG_STORAGE_KEY);
-      return saved ? (JSON.parse(saved) as FinanceConnectionConfig) : null;
+      if (saved) return JSON.parse(saved) as FinanceConnectionConfig;
     } catch {
-      return null;
+      // Ignore storage error
     }
+    const envUrl = (
+      (import.meta.env.VITE_SUPABASE_URL as string | undefined) ||
+      (import.meta.env.VITE_LAR_FINANCE_SUPABASE_URL as string | undefined) ||
+      ''
+    ).trim();
+    const envKey = (
+      (import.meta.env.VITE_SUPABASE_KEY as string | undefined) ||
+      (import.meta.env.VITE_LAR_FINANCE_SUPABASE_KEY as string | undefined) ||
+      ''
+    ).trim();
+    return envUrl && envKey ? { supabaseUrl: envUrl, supabaseAnonKey: envKey } : null;
   });
 
   const [financeSummary, setFinanceSummary] = useState<FinanceLiveSummary | null>(null);
+  const [financeNeedsLogin, setFinanceNeedsLogin] = useState(false);
   const [financeLoading, setFinanceLoading] = useState(false);
   const [financeError, setFinanceError] = useState<string | null>(null);
   const [financeDialogOpen, setFinanceDialogOpen] = useState(false);
@@ -508,18 +535,21 @@ export const App: React.FC = () => {
     async (cfg: FinanceConnectionConfig | null) => {
       if (!cfg) {
         setFinanceSummary(null);
+        setFinanceNeedsLogin(false);
         setFinanceError(null);
         return;
       }
       setFinanceLoading(true);
       setFinanceError(null);
+      setFinanceNeedsLogin(false);
       try {
         const client = getFinanceSupabaseClient(cfg);
         const summary = await fetchFinanceMonthlySummary(client, jakartaNow.isoDate);
         if (!summary) {
-          setFinanceError('Sesi akun Lar Finance belum login. Klik Hubungkan Ulang untuk masuk.');
+          setFinanceNeedsLogin(true);
           setFinanceSummary(null);
         } else {
+          setFinanceNeedsLogin(false);
           setFinanceSummary(summary);
         }
       } catch (err) {
@@ -814,7 +844,11 @@ export const App: React.FC = () => {
 
                       <div className="dh-obsidian-tags">
                         <span className="dh-obsidian-tag">
-                          {financeSummary ? 'Supabase Aktif' : 'Siap Sinkron'}
+                          {financeSummary
+                            ? 'Supabase Aktif'
+                            : financeConfig
+                            ? 'Server Siap'
+                            : 'Siap Sinkron'}
                         </span>
                         <span className="dh-obsidian-tag">
                           {isStealth ? 'Saldo Disensor' : 'Sensor Siap'}
@@ -1410,21 +1444,25 @@ export const App: React.FC = () => {
                 </div>
 
                 <div className="dh-card stagger-in" style={{ '--i': 2 } as React.CSSProperties}>
-                  {!financeConfig ? (
+                  {!financeConfig || financeNeedsLogin ? (
                     <div className="dh-state-box">
                       <div className="dh-obsidian-tags" style={{ marginBottom: '0.65rem' }}>
-                        <span className="dh-obsidian-tag">Read-Only Supabase</span>
-                        <span className="dh-obsidian-tag">Aman 100%</span>
+                        <span className="dh-obsidian-tag">
+                          {financeConfig ? 'Server Supabase Siap' : 'Read-Only Supabase'}
+                        </span>
+                        <span className="dh-obsidian-tag">Cloudflare Linked</span>
                       </div>
                       <p style={{ fontSize: '0.92rem', marginBottom: '0.9rem' }}>
-                        Belum terhubung ke database Supabase Lar Finance di perangkat ini. Hubungkan Project URL &amp; Anon Key supaya ringkasan kas bulan ini langsung tampil di sini.
+                        {financeConfig
+                          ? 'Server Supabase Lar Finance sudah terpasang otomatis. Masuk sekali dengan email & kata sandi akun Lar Finance lu supaya ringkasan kas bulanan langsung muncul di sini.'
+                          : 'Belum terhubung ke database Supabase Lar Finance di perangkat ini. Hubungkan Project URL & Anon Key supaya ringkasan kas bulan ini langsung tampil di sini.'}
                       </p>
                       <button
                         type="button"
                         onClick={() => setFinanceDialogOpen(true)}
                         className="dh-btn dh-btn-primary"
                       >
-                        Hubungkan Supabase Lar Finance
+                        {financeConfig ? 'Masuk Akun Lar Finance' : 'Hubungkan Supabase Lar Finance'}
                       </button>
                     </div>
                   ) : financeLoading ? (
@@ -1541,13 +1579,23 @@ export const App: React.FC = () => {
                     <span>Beranda</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setEditingQuranUrl((v) => !v)}
-                    className="dh-btn"
-                  >
-                    {editingQuranUrl ? 'Sembunyikan Pengaturan URL' : 'Atur URL Web AlQuranPWA'}
-                  </button>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => setEditingQuranUrl((v) => !v)}
+                      className="dh-btn"
+                    >
+                      {editingQuranUrl ? 'Tutup URL' : 'Atur URL'}
+                    </button>
+                    <a
+                      href={externalQuranUrl || DEFAULT_QURAN_WEB_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="dh-btn dh-btn-primary"
+                    >
+                      Buka App Quran PWA
+                    </a>
+                  </div>
                 </div>
 
                 <div className="stagger-in" style={{ '--i': 1, marginBottom: '1.1rem' } as React.CSSProperties}>
@@ -1636,13 +1684,23 @@ export const App: React.FC = () => {
                             </span>
                           </label>
 
-                          <button
-                            type="button"
-                            onClick={() => setActiveReaderRoutine(routine)}
-                            className="dh-btn dh-btn-primary"
-                          >
-                            Baca Surat Sekarang
-                          </button>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                            <button
+                              type="button"
+                              onClick={() => setActiveReaderRoutine(routine)}
+                              className="dh-btn dh-btn-primary"
+                            >
+                              Baca Cepat
+                            </button>
+                            <a
+                              href={`${(externalQuranUrl || DEFAULT_QURAN_WEB_URL).replace(/\/+$/, '')}/?routine=${routine.queryParam}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="dh-btn"
+                            >
+                              Buka di Quran PWA
+                            </a>
+                          </div>
                         </div>
                       </div>
                     );
@@ -1886,18 +1944,22 @@ export const App: React.FC = () => {
         open={financeDialogOpen}
         onClose={() => setFinanceDialogOpen(false)}
         initialConfig={financeConfig}
+        hasBuiltInEnvConfig={Boolean(builtInEnvConfig)}
         connectedEmail={financeSummary?.userEmail || null}
         onConnected={(cfg) => {
           setFinanceConfig(cfg);
+          setFinanceNeedsLogin(false);
           try {
             localStorage.setItem(FINANCE_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
           } catch {
             // Ignore storage errors
           }
+          void refreshFinanceSummary(cfg);
         }}
         onDisconnect={() => {
-          setFinanceConfig(null);
+          setFinanceConfig(builtInEnvConfig);
           setFinanceSummary(null);
+          setFinanceNeedsLogin(Boolean(builtInEnvConfig));
           setFinanceError(null);
           try {
             localStorage.removeItem(FINANCE_CONFIG_STORAGE_KEY);
