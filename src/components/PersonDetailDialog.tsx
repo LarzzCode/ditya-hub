@@ -2,6 +2,7 @@ import React from 'react';
 import { NativeDialog } from './NativeDialog';
 import {
   formatDateChip,
+  getInitials,
   getShiftMeta,
   resolveOwnerShiftForDate,
   type PersonSchedule,
@@ -18,8 +19,7 @@ interface PersonDetailDialogProps {
 }
 
 function shiftBadgeClass(code: ShiftCode): string {
-  if (code === '1') return 'badge-cobalt';
-  if (code === '2') return 'badge-cobalt';
+  if (code === '1' || code === '2') return 'badge-cobalt';
   if (code === '3') return 'badge-violet';
   if (code === 'OFF') return 'badge-emerald';
   if (code === 'MID' || code === 'BACKUP') return 'badge-amber';
@@ -45,14 +45,39 @@ export const PersonDetailDialog: React.FC<PersonDetailDialogProps> = ({
     <NativeDialog
       open={Boolean(person)}
       onClose={onClose}
-      title={person.name}
-      subtitle={`${person.position} • ${person.warehouse} • ${person.group} (${person.company})`}
+      title="Detail Jadwal Personel"
+      subtitle="Ketuk tanggal mana saja untuk melompat ke daftar shift hari tersebut"
     >
-      <div className="dh-state-box">
-        <p style={{ fontSize: '0.86rem' }}>
-          Satu jam kerja bareng lu di periode ini: <strong className="tabular">{sameShiftCount} hari</strong>.
-          Ketuk tanggal mana pun di bawah untuk melihat daftar penuh shift pada hari tersebut.
-        </p>
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          textAlign: 'center',
+          gap: '0.45rem',
+          paddingBottom: '0.75rem',
+          borderBottom: '1px solid var(--border-subtle)',
+        }}
+      >
+        <div
+          className="dh-blue-tile dh-violet-tile"
+          style={{ width: '52px', height: '52px', borderRadius: '15px', fontSize: '1rem' }}
+          aria-hidden="true"
+        >
+          {getInitials(person.name)}
+        </div>
+        <div style={{ fontSize: '1.14rem', fontWeight: 750 }}>{person.name}</div>
+        <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+          {person.position} • {person.source || person.company}
+        </div>
+        <div className="tabular" style={{ fontSize: '1.05rem', fontWeight: 800, marginTop: '0.15rem' }}>
+          {sameShiftCount} hari <span style={{ fontWeight: 500, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>/ satu shift bareng lu</span>
+        </div>
+        <div className="dh-obsidian-tags" style={{ justifyContent: 'center', marginTop: '0.25rem' }}>
+          <span className="dh-obsidian-tag">{person.warehouse}</span>
+          <span className="dh-obsidian-tag">{person.group}</span>
+          {person.company ? <span className="dh-obsidian-tag">{person.company}</span> : null}
+        </div>
       </div>
 
       <div
@@ -60,7 +85,7 @@ export const PersonDetailDialog: React.FC<PersonDetailDialogProps> = ({
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fill, minmax(76px, 1fr))',
           gap: '0.45rem',
-          maxHeight: '46dvh',
+          maxHeight: '42dvh',
           overflowY: 'auto',
           paddingRight: '0.2rem',
         }}
@@ -93,7 +118,7 @@ export const PersonDetailDialog: React.FC<PersonDetailDialogProps> = ({
               </span>
               <span style={{ fontSize: '0.9rem', fontWeight: 750 }}>{meta.shortLabel}</span>
               <span style={{ fontSize: '0.66rem', opacity: 0.9 }}>
-                Gilar: {ownerCode || '-'}
+                Lu: {ownerCode || '-'}
               </span>
             </button>
           );

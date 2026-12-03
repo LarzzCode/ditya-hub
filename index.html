@@ -3,22 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="light" />
     <script>
       try {
         const storedScheme = localStorage.getItem('ditya-hub-color-scheme');
-        if (storedScheme === 'light' || storedScheme === 'dark') {
-          const meta = document.querySelector('meta[name="color-scheme"]');
-          if (meta) meta.setAttribute('content', storedScheme);
+        const meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta) {
+          if (storedScheme === 'dark' || storedScheme === 'light') {
+            meta.setAttribute('content', storedScheme);
+          } else if (storedScheme === 'system') {
+            meta.setAttribute('content', 'light dark');
+          }
         }
       } catch {}
     </script>
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080B14" />
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F3F5FB" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#BBD8FF" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#132042" />
     <meta name="description" content="Beranda kendali pribadi Gilar Wahiditya untuk jadwal shift WH-A, ritme kuliah UT, kas Lar Finance, wirid AlQuranPWA, dan Ditya Tools." />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Ditya Hub" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
