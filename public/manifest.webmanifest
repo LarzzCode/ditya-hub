@@ -1,0 +1,26 @@
+{
+  "name": "Ditya Hub: Personal Command Center",
+  "short_name": "Ditya Hub",
+  "description": "Beranda jadwal shift WH-A, ritme harian adaptif, Lar Finance, AlQuranPWA, dan Ditya Tools.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#080B14",
+  "theme_color": "#080B14",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
