@@ -68,7 +68,7 @@ export const FinanceConnectDialog: React.FC<FinanceConnectDialogProps> = ({
         if (error) throw new Error(error.message);
         if (!data.session) {
           throw new Error(
-            'Isi email dan kata sandi akun Lar Finance lu untuk mengaktifkan sinkronisasi kas.'
+            'Isi email dan kata sandi akun Lar Finance Anda untuk mengaktifkan sinkronisasi kas.'
           );
         }
       }
@@ -104,7 +104,7 @@ export const FinanceConnectDialog: React.FC<FinanceConnectDialogProps> = ({
       open={open}
       onClose={onClose}
       title="Masuk Akun Lar Finance"
-      subtitle="Server Supabase Lar Finance sudah terhubung otomatis. Login sekali pakai email & sandi akun Lar Finance lu (mode baca-saja, transaksi asli 100% aman)."
+      subtitle="Server Supabase Lar Finance sudah terhubung otomatis. Login sekali pakai email & kata sandi akun Lar Finance Anda (mode baca-saja, transaksi asli 100% aman)."
     >
       <form onSubmit={handleSubmit} className="dh-dialog-body">
         <div className="dh-field">

@@ -71,7 +71,7 @@ export const PersonDetailDialog: React.FC<PersonDetailDialogProps> = ({
           {person.position} • {person.source || person.company}
         </div>
         <div className="tabular" style={{ fontSize: '1.05rem', fontWeight: 800, marginTop: '0.15rem' }}>
-          {sameShiftCount} hari <span style={{ fontWeight: 500, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>/ satu shift bareng lu</span>
+          {sameShiftCount} hari <span style={{ fontWeight: 500, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>/ satu shift bersama</span>
         </div>
         <div className="dh-obsidian-tags" style={{ justifyContent: 'center', marginTop: '0.25rem' }}>
           <span className="dh-obsidian-tag">{person.warehouse}</span>
@@ -118,7 +118,7 @@ export const PersonDetailDialog: React.FC<PersonDetailDialogProps> = ({
               </span>
               <span style={{ fontSize: '0.9rem', fontWeight: 750 }}>{meta.shortLabel}</span>
               <span style={{ fontSize: '0.66rem', opacity: 0.9 }}>
-                Lu: {ownerCode || '-'}
+                Anda: {ownerCode || '-'}
               </span>
             </button>
           );

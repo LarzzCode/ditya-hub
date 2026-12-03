@@ -300,7 +300,7 @@ export function buildOwnerHeadline(todayCode: ShiftCode, tomorrowCode: ShiftCode
   const tomorrowMeta = getShiftMeta(tomorrowCode);
   if (todayCode === 'OFF') {
     if (tomorrowCode === 'OFF') {
-      return 'Hari ini dan besok lu masih libur kerja';
+      return 'Hari ini dan besok jadwal libur kerja';
     }
     return `Hari ini libur kerja, besok masuk ${tomorrowMeta.title}`;
   }
@@ -424,7 +424,7 @@ export function buildDailyRhythm(shiftCode: ShiftCode): DailyRhythmBlock[] {
         startMinute: 840,
         endMinute: 1320,
         title: 'Kerja Admin WH-A (Shift 2)',
-        detail: 'Operasional gudang siang sampai malam bersama tim Group C.',
+        detail: 'Operasional gudang siang sampai malam bersama personel Group C.',
         category: 'work',
       },
       {
@@ -579,6 +579,70 @@ export function isBlockActiveAtMinute(block: DailyRhythmBlock, minuteOfDay: numb
     return minuteOfDay >= block.startMinute && minuteOfDay < block.endMinute;
   }
   return minuteOfDay >= block.startMinute || minuteOfDay < block.endMinute - 1440;
+}
+
+export interface NextUpAgenda {
+  activeBlock: DailyRhythmBlock | null;
+  activeRemainingMin: number;
+  nextBlock: DailyRhythmBlock;
+  minutesUntilNext: number;
+  isTomorrowNext: boolean;
+}
+
+export function formatDurationId(totalMinutes: number): string {
+  const mins = Math.max(0, Math.round(totalMinutes));
+  if (mins <= 0) return 'Sebentar lagi';
+  if (mins < 60) return `${mins} menit`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem === 0 ? `${hrs} jam` : `${hrs} jam ${rem} menit`;
+}
+
+export function getNextUpAgenda(
+  todayShift: ShiftCode,
+  tomorrowShift: ShiftCode,
+  minuteOfDay: number
+): NextUpAgenda {
+  const todayBlocks = buildDailyRhythm(todayShift);
+  const activeBlock =
+    todayBlocks.find((block) => isBlockActiveAtMinute(block, minuteOfDay)) || null;
+
+  let activeRemainingMin = 0;
+  if (activeBlock) {
+    if (activeBlock.endMinute <= 1440) {
+      activeRemainingMin = Math.max(0, activeBlock.endMinute - minuteOfDay);
+    } else if (minuteOfDay >= activeBlock.startMinute) {
+      activeRemainingMin = Math.max(0, activeBlock.endMinute - minuteOfDay);
+    } else {
+      activeRemainingMin = Math.max(0, activeBlock.endMinute - 1440 - minuteOfDay);
+    }
+  }
+
+  const upcomingToday = todayBlocks
+    .filter((block) => block.id !== activeBlock?.id && block.startMinute > minuteOfDay)
+    .sort((a, b) => a.startMinute - b.startMinute)[0];
+
+  if (upcomingToday) {
+    return {
+      activeBlock,
+      activeRemainingMin,
+      nextBlock: upcomingToday,
+      minutesUntilNext: Math.max(0, upcomingToday.startMinute - minuteOfDay),
+      isTomorrowNext: false,
+    };
+  }
+
+  const tomorrowBlocks = buildDailyRhythm(tomorrowShift).sort(
+    (a, b) => a.startMinute - b.startMinute
+  );
+  const firstTomorrow = tomorrowBlocks[0] || todayBlocks[0];
+  return {
+    activeBlock,
+    activeRemainingMin,
+    nextBlock: firstTomorrow,
+    minutesUntilNext: Math.max(0, 1440 - minuteOfDay + firstTomorrow.startMinute),
+    isTomorrowNext: true,
+  };
 }
 
 export const ROLE_ORDER = [

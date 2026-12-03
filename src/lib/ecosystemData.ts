@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { ShiftCode } from './shiftEngine';
+import type { ScheduleDataset, ShiftCode } from './shiftEngine';
 
 export const LAR_FINANCE_WEB_URL = 'https://lar-finance.wahidityagilar6.workers.dev';
 export const DITYA_TOOLS_WEB_URL = 'https://ditya-tools.vercel.app';
@@ -394,4 +394,204 @@ export async function fetchFinanceMonthlySummary(
       timeZone: 'Asia/Jakarta',
     }),
   };
+}
+
+export type CloudSyncStatus =
+  | 'idle'
+  | 'syncing'
+  | 'synced'
+  | 'needs_login'
+  | 'table_missing'
+  | 'error';
+
+export type QuranChecksMap = Record<string, Record<string, boolean>>;
+export type RhythmChecksMap = Record<string, boolean>;
+
+export interface DityaHubCloudState {
+  quranChecks: QuranChecksMap;
+  rhythmChecks: RhythmChecksMap;
+  customSchedule: ScheduleDataset | null;
+  remindersEnabled: boolean;
+  updatedAt: string;
+}
+
+export const DITYA_HUB_SYNC_SQL = `create table if not exists public.ditya_hub_state (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  quran_checks jsonb not null default '{}'::jsonb,
+  rhythm_checks jsonb not null default '{}'::jsonb,
+  custom_schedule jsonb,
+  reminders_enabled boolean not null default false,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.ditya_hub_state add column if not exists custom_schedule jsonb;
+alter table public.ditya_hub_state add column if not exists reminders_enabled boolean not null default false;
+
+alter table public.ditya_hub_state enable row level security;
+
+drop policy if exists "Users can read own Ditya Hub state" on public.ditya_hub_state;
+create policy "Users can read own Ditya Hub state"
+on public.ditya_hub_state
+for select
+to authenticated
+using ((select auth.uid()) = user_id);
+
+drop policy if exists "Users can insert own Ditya Hub state" on public.ditya_hub_state;
+create policy "Users can insert own Ditya Hub state"
+on public.ditya_hub_state
+for insert
+to authenticated
+with check ((select auth.uid()) = user_id);
+
+drop policy if exists "Users can update own Ditya Hub state" on public.ditya_hub_state;
+create policy "Users can update own Ditya Hub state"
+on public.ditya_hub_state
+for update
+to authenticated
+using ((select auth.uid()) = user_id)
+with check ((select auth.uid()) = user_id);`;
+
+function isMissingSyncTableError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  if (err.code === '42P01' || err.code === 'PGRST205') return true;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    msg.includes('ditya_hub_state') &&
+    (msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('not found'))
+  );
+}
+
+export function mergeQuranChecks(
+  local: QuranChecksMap,
+  remote: QuranChecksMap | null | undefined
+): QuranChecksMap {
+  if (!remote || typeof remote !== 'object') return local;
+  const merged: QuranChecksMap = { ...local };
+  for (const [dateKey, dayVal] of Object.entries(remote)) {
+    if (!dayVal || typeof dayVal !== 'object') continue;
+    const localDay = merged[dateKey] || {};
+    const combined: Record<string, boolean> = { ...localDay };
+    for (const [routineId, checked] of Object.entries(dayVal)) {
+      combined[routineId] = Boolean(localDay[routineId]) || Boolean(checked);
+    }
+    merged[dateKey] = combined;
+  }
+  return merged;
+}
+
+export function mergeRhythmChecks(
+  local: RhythmChecksMap,
+  remote: RhythmChecksMap | null | undefined
+): RhythmChecksMap {
+  if (!remote || typeof remote !== 'object') return local;
+  const merged: RhythmChecksMap = { ...local };
+  for (const [key, val] of Object.entries(remote)) {
+    merged[key] = Boolean(local[key]) || Boolean(val);
+  }
+  return merged;
+}
+
+export async function fetchDityaHubCloudState(client: SupabaseClient): Promise<{
+  status: CloudSyncStatus;
+  data: DityaHubCloudState | null;
+  errorMessage?: string;
+}> {
+  const {
+    data: { session },
+    error: sessionErr,
+  } = await client.auth.getSession();
+
+  if (sessionErr) {
+    return { status: 'error', data: null, errorMessage: sessionErr.message };
+  }
+  if (!session?.user) {
+    return { status: 'needs_login', data: null };
+  }
+
+  const { data, error } = await client
+    .from('ditya_hub_state')
+    .select('quran_checks, rhythm_checks, custom_schedule, reminders_enabled, updated_at')
+    .eq('user_id', session.user.id)
+    .maybeSingle();
+
+  if (error) {
+    if (isMissingSyncTableError(error)) {
+      return { status: 'table_missing', data: null };
+    }
+    return { status: 'error', data: null, errorMessage: error.message };
+  }
+
+  if (!data) {
+    return {
+      status: 'synced',
+      data: {
+        quranChecks: {},
+        rhythmChecks: {},
+        customSchedule: null,
+        remindersEnabled: false,
+        updatedAt: '',
+      },
+    };
+  }
+
+  const rawSchedule = data.custom_schedule as ScheduleDataset | null;
+  const validSchedule =
+    rawSchedule && Array.isArray(rawSchedule.dates) && Array.isArray(rawSchedule.people)
+      ? rawSchedule
+      : null;
+
+  return {
+    status: 'synced',
+    data: {
+      quranChecks: (data.quran_checks as QuranChecksMap) || {},
+      rhythmChecks: (data.rhythm_checks as RhythmChecksMap) || {},
+      customSchedule: validSchedule,
+      remindersEnabled: Boolean(data.reminders_enabled),
+      updatedAt: String(data.updated_at || ''),
+    },
+  };
+}
+
+export async function upsertDityaHubCloudState(
+  client: SupabaseClient,
+  payload: {
+    quranChecks: QuranChecksMap;
+    rhythmChecks: RhythmChecksMap;
+    customSchedule: ScheduleDataset | null;
+    remindersEnabled: boolean;
+  }
+): Promise<{ status: CloudSyncStatus; updatedAt?: string; errorMessage?: string }> {
+  const {
+    data: { session },
+    error: sessionErr,
+  } = await client.auth.getSession();
+
+  if (sessionErr) {
+    return { status: 'error', errorMessage: sessionErr.message };
+  }
+  if (!session?.user) {
+    return { status: 'needs_login' };
+  }
+
+  const updatedAt = new Date().toISOString();
+  const { error } = await client.from('ditya_hub_state').upsert(
+    {
+      user_id: session.user.id,
+      quran_checks: payload.quranChecks,
+      rhythm_checks: payload.rhythmChecks,
+      custom_schedule: payload.customSchedule,
+      reminders_enabled: payload.remindersEnabled,
+      updated_at: updatedAt,
+    },
+    { onConflict: 'user_id' }
+  );
+
+  if (error) {
+    if (isMissingSyncTableError(error)) {
+      return { status: 'table_missing' };
+    }
+    return { status: 'error', errorMessage: error.message };
+  }
+
+  return { status: 'synced', updatedAt };
 }

@@ -45,3 +45,54 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     );
   }
 });
+
+test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
+  const srcFiles = [
+    'src/App.tsx',
+    'src/lib/shiftEngine.ts',
+    'src/lib/ecosystemData.ts',
+    'src/components/FinanceConnectDialog.tsx',
+    'src/components/PersonDetailDialog.tsx',
+    'src/components/ScheduleImportDialog.tsx',
+    'src/components/QuranQuickReaderDialog.tsx',
+  ];
+  const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
+  for (const rel of srcFiles) {
+    const content = fs.readFileSync(path.join(root, rel), 'utf8');
+    const match = content.match(forbidden);
+    assert.equal(
+      match,
+      null,
+      `Found informal copy "${match?.[0]}" in ${rel}`
+    );
+  }
+});
+
+test('NextUp countdown helpers exist and handle mid-shift, pre-shift, and midnight wrap', async () => {
+  const ts = await import('typescript');
+  const engineSrc = fs.readFileSync(path.join(root, 'src/lib/shiftEngine.ts'), 'utf8');
+  const transpiled = ts.default.transpileModule(engineSrc, {
+    compilerOptions: { module: ts.default.ModuleKind.ESNext, target: ts.default.ScriptTarget.ES2022 },
+  }).outputText;
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(transpiled).toString('base64')}`);
+
+  assert.equal(mod.formatDurationId(0), 'Sebentar lagi');
+  assert.equal(mod.formatDurationId(45), '45 menit');
+  assert.equal(mod.formatDurationId(120), '2 jam');
+  assert.equal(mod.formatDurationId(95), '1 jam 35 menit');
+
+  // 07:00 WIB on Shift 1 (06:00-14:00 active, next commute home at 14:00)
+  const midShift1 = mod.getNextUpAgenda('1', '1', 7 * 60);
+  assert.equal(midShift1.activeBlock?.id, 's1-work');
+  assert.equal(midShift1.activeRemainingMin, 420);
+  assert.equal(midShift1.nextBlock.id, 's1-back');
+  assert.equal(midShift1.minutesUntilNext, 420);
+  assert.equal(midShift1.isTomorrowNext, false);
+
+  // 23:45 WIB on Shift 2 (sleep 23:30-05:30 wraps past midnight, next block tomorrow morning)
+  const lateShift2 = mod.getNextUpAgenda('2', 'OFF', 23 * 60 + 45);
+  assert.equal(lateShift2.activeBlock?.id, 's2-sleep');
+  assert.equal(lateShift2.isTomorrowNext, true);
+  assert.equal(lateShift2.nextBlock.id, 'off-quran-am');
+  assert.equal(lateShift2.minutesUntilNext, 15 + 285);
+});

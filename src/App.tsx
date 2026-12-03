@@ -11,8 +11,10 @@ import {
   formatDateChip,
   formatDateIdLong,
   formatDateIdShort,
+  formatDurationId,
   getInitials,
   getJakartaNow,
+  getNextUpAgenda,
   getShiftMeta,
   isBlockActiveAtMinute,
   resolveOwnerShiftForDate,
@@ -22,6 +24,7 @@ import {
 } from './lib/shiftEngine';
 import {
   DEFAULT_QURAN_WEB_URL,
+  DITYA_HUB_SYNC_SQL,
   DITYA_TOOLS_WEB_URL,
   DITYA_TOOL_SHORTCUTS,
   FINANCE_CONFIG_STORAGE_KEY,
@@ -30,10 +33,15 @@ import {
   QURAN_ROUTINES,
   QURAN_URL_STORAGE_KEY,
   STEALTH_STORAGE_KEY,
+  fetchDityaHubCloudState,
   fetchFinanceMonthlySummary,
   formatRupiah,
   getFinanceSupabaseClient,
   getRoutineTimingForShift,
+  mergeQuranChecks,
+  mergeRhythmChecks,
+  upsertDityaHubCloudState,
+  type CloudSyncStatus,
   type DityaToolShortcut,
   type FinanceConnectionConfig,
   type FinanceLiveSummary,
@@ -47,6 +55,8 @@ import { QuranQuickReaderDialog } from './components/QuranQuickReaderDialog';
 const CUSTOM_SCHEDULE_STORAGE_KEY = 'ditya-hub-custom-schedule-v1';
 const RHYTHM_CHECK_STORAGE_KEY = 'ditya-hub-rhythm-checks-v1';
 const COLOR_SCHEME_STORAGE_KEY = 'ditya-hub-color-scheme';
+const REMINDERS_STORAGE_KEY = 'ditya-hub-reminders-v1';
+const NOTIFIED_LOG_STORAGE_KEY = 'ditya-hub-notified-v1';
 
 type HubView = 'home' | 'shift' | 'finance' | 'quran' | 'tools';
 type ShiftSubTab = 'my_rhythm' | 'warehouse_roster';
@@ -483,12 +493,258 @@ export const App: React.FC = () => {
   const [financeError, setFinanceError] = useState<string | null>(null);
   const [financeDialogOpen, setFinanceDialogOpen] = useState(false);
 
+  // Feature #2: Opt-in Local PWA Reminders & Live Next Up Countdown
+  const [remindersEnabled, setRemindersEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(REMINDERS_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [reminderNotice, setReminderNotice] = useState<string | null>(null);
+
+  const nextUp = useMemo(
+    () =>
+      getNextUpAgenda(
+        todayShiftInfo.code,
+        todayStreakInfo.tomorrowShift,
+        jakartaNow.minuteOfDay
+      ),
+    [todayShiftInfo.code, todayStreakInfo.tomorrowShift, jakartaNow.minuteOfDay]
+  );
+
+  const dispatchLocalNotification = useCallback(async (title: string, body: string, tag: string) => {
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        if (reg && typeof reg.showNotification === 'function') {
+          await reg.showNotification(title, {
+            body,
+            tag,
+            icon: '/icon-192.png',
+            badge: '/icon-192.png',
+          });
+          return;
+        }
+      }
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification(title, { body, tag, icon: '/icon-192.png' });
+      }
+    } catch {
+      // Ignore notification permission edge cases
+    }
+  }, []);
+
+  const handleToggleReminders = useCallback(async () => {
+    setReminderNotice(null);
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setReminderNotice('Browser ini belum mendukung notifikasi lokal.');
+      return;
+    }
+
+    if (remindersEnabled) {
+      setRemindersEnabled(false);
+      try {
+        localStorage.setItem(REMINDERS_STORAGE_KEY, '0');
+      } catch {
+        // Ignore storage error
+      }
+      return;
+    }
+
+    if (Notification.permission === 'denied') {
+      setReminderNotice('Izin notifikasi diblokir di pengaturan browser.');
+      return;
+    }
+
+    let permission: NotificationPermission = Notification.permission;
+    if (permission === 'default') {
+      try {
+        permission = await Notification.requestPermission();
+      } catch {
+        setReminderNotice('Gagal meminta izin notifikasi.');
+        return;
+      }
+    }
+
+    if (permission === 'granted') {
+      setRemindersEnabled(true);
+      try {
+        localStorage.setItem(REMINDERS_STORAGE_KEY, '1');
+      } catch {
+        // Ignore storage error
+      }
+      void dispatchLocalNotification(
+        'Pengingat Ditya Hub Aktif',
+        `Berikutnya: ${nextUp.nextBlock.title} (${formatDurationId(nextUp.minutesUntilNext)}).`,
+        'ditya-hub-welcome'
+      );
+    } else if (permission === 'denied') {
+      setReminderNotice('Izin notifikasi diblokir di pengaturan browser.');
+    }
+  }, [dispatchLocalNotification, nextUp.minutesUntilNext, nextUp.nextBlock.title, remindersEnabled]);
+
+  useEffect(() => {
+    if (!remindersEnabled || typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+
+    const todayBlocks = buildDailyRhythm(todayShiftInfo.code);
+    const eligibleCategories = new Set(['commute', 'work', 'quran', 'study']);
+    let notifiedMap: Record<string, boolean> = {};
+    try {
+      const saved = localStorage.getItem(NOTIFIED_LOG_STORAGE_KEY);
+      if (saved) notifiedMap = JSON.parse(saved) as Record<string, boolean>;
+    } catch {
+      notifiedMap = {};
+    }
+
+    let changed = false;
+    const cleanedMap: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(notifiedMap)) {
+      if (k.startsWith(`${jakartaNow.isoDate}:`) && v) {
+        cleanedMap[k] = true;
+      }
+    }
+
+    for (const block of todayBlocks) {
+      if (!eligibleCategories.has(block.category)) continue;
+      const delta = block.startMinute - jakartaNow.minuteOfDay;
+      if (delta >= 0 && delta <= 15) {
+        const dedupKey = `${jakartaNow.isoDate}:${block.id}`;
+        if (!cleanedMap[dedupKey]) {
+          cleanedMap[dedupKey] = true;
+          changed = true;
+          const timingText = delta === 0 ? 'Dimulai sekarang' : `Dalam ${delta} menit`;
+          void dispatchLocalNotification(
+            `${block.title} (${block.timeRange} WIB)`,
+            `${timingText}. ${block.detail}`,
+            dedupKey
+          );
+        }
+      }
+    }
+
+    if (changed) {
+      try {
+        localStorage.setItem(NOTIFIED_LOG_STORAGE_KEY, JSON.stringify(cleanedMap));
+      } catch {
+        // Ignore storage error
+      }
+    }
+  }, [
+    dispatchLocalNotification,
+    jakartaNow.isoDate,
+    jakartaNow.minuteOfDay,
+    remindersEnabled,
+    todayShiftInfo.code,
+  ]);
+
+  // Feature #5: Cross-Device Supabase Cloud Sync (ditya_hub_state)
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
+  const [cloudSyncAt, setCloudSyncAt] = useState<string>('');
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [sqlCopied, setSqlCopied] = useState(false);
+  const cloudHydratedRef = useRef(false);
+
+  const quranChecksRef = useRef(quranChecks);
+  quranChecksRef.current = quranChecks;
+  const rhythmChecksRef = useRef(rhythmChecks);
+  rhythmChecksRef.current = rhythmChecks;
+  const customDatasetRef = useRef(customDataset);
+  customDatasetRef.current = customDataset;
+  const remindersEnabledRef = useRef(remindersEnabled);
+  remindersEnabledRef.current = remindersEnabled;
+
+  const pullAndSyncCloudState = useCallback(async (cfg: FinanceConnectionConfig | null) => {
+    if (!cfg) {
+      setCloudSyncStatus('needs_login');
+      return;
+    }
+    setCloudSyncStatus('syncing');
+    setCloudSyncError(null);
+    try {
+      const client = getFinanceSupabaseClient(cfg);
+      const res = await fetchDityaHubCloudState(client);
+      if (res.status === 'needs_login') {
+        setCloudSyncStatus('needs_login');
+        return;
+      }
+      if (res.status === 'table_missing') {
+        setCloudSyncStatus('table_missing');
+        return;
+      }
+      if (res.status === 'error' || !res.data) {
+        setCloudSyncStatus('error');
+        setCloudSyncError(res.errorMessage || 'Gagal menyinkronkan status cloud.');
+        return;
+      }
+
+      const mergedQuran = mergeQuranChecks(quranChecksRef.current, res.data.quranChecks);
+      const mergedRhythm = mergeRhythmChecks(rhythmChecksRef.current, res.data.rhythmChecks);
+      const adoptedSchedule = customDatasetRef.current || res.data.customSchedule;
+      const mergedReminders = remindersEnabledRef.current || res.data.remindersEnabled;
+
+      setQuranChecks(mergedQuran);
+      setRhythmChecks(mergedRhythm);
+      if (!customDatasetRef.current && res.data.customSchedule) {
+        setCustomDataset(res.data.customSchedule);
+      }
+      if (!remindersEnabledRef.current && res.data.remindersEnabled) {
+        setRemindersEnabled(true);
+      }
+
+      try {
+        localStorage.setItem(QURAN_CHECK_STORAGE_KEY, JSON.stringify(mergedQuran));
+        localStorage.setItem(RHYTHM_CHECK_STORAGE_KEY, JSON.stringify(mergedRhythm));
+        if (adoptedSchedule) {
+          localStorage.setItem(CUSTOM_SCHEDULE_STORAGE_KEY, JSON.stringify(adoptedSchedule));
+        }
+        if (mergedReminders) {
+          localStorage.setItem(REMINDERS_STORAGE_KEY, '1');
+        }
+      } catch {
+        // Ignore storage error
+      }
+
+      cloudHydratedRef.current = true;
+      const pushRes = await upsertDityaHubCloudState(client, {
+        quranChecks: mergedQuran,
+        rhythmChecks: mergedRhythm,
+        customSchedule: adoptedSchedule,
+        remindersEnabled: mergedReminders,
+      });
+
+      if (pushRes.status === 'table_missing') {
+        setCloudSyncStatus('table_missing');
+        return;
+      }
+      if (pushRes.status === 'error') {
+        setCloudSyncStatus('error');
+        setCloudSyncError(pushRes.errorMessage || 'Gagal menyimpan status cloud.');
+        return;
+      }
+
+      setCloudSyncStatus('synced');
+      setCloudSyncAt(
+        new Date().toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+          timeZone: 'Asia/Jakarta',
+        })
+      );
+    } catch (err) {
+      setCloudSyncStatus('error');
+      setCloudSyncError(err instanceof Error ? err.message : 'Gagal menyinkronkan status cloud.');
+    }
+  }, []);
+
   const refreshFinanceSummary = useCallback(
     async (cfg: FinanceConnectionConfig | null) => {
       if (!cfg) {
         setFinanceSummary(null);
         setFinanceNeedsLogin(false);
         setFinanceError(null);
+        setCloudSyncStatus('needs_login');
         return;
       }
       setFinanceLoading(true);
@@ -500,9 +756,11 @@ export const App: React.FC = () => {
         if (!summary) {
           setFinanceNeedsLogin(true);
           setFinanceSummary(null);
+          setCloudSyncStatus('needs_login');
         } else {
           setFinanceNeedsLogin(false);
           setFinanceSummary(summary);
+          void pullAndSyncCloudState(cfg);
         }
       } catch (err) {
         setFinanceError(
@@ -512,8 +770,55 @@ export const App: React.FC = () => {
         setFinanceLoading(false);
       }
     },
-    [jakartaNow.isoDate]
+    [jakartaNow.isoDate, pullAndSyncCloudState]
   );
+
+  // Debounced auto-save to Supabase Cloud Sync after initial hydration
+  useEffect(() => {
+    if (!financeConfig || !financeSummary || !cloudHydratedRef.current) return;
+    if (cloudSyncStatus !== 'synced') return;
+
+    const timer = window.setTimeout(async () => {
+      const client = getFinanceSupabaseClient(financeConfig);
+      const res = await upsertDityaHubCloudState(client, {
+        quranChecks,
+        rhythmChecks,
+        customSchedule: customDataset,
+        remindersEnabled,
+      });
+      if (res.status === 'synced') {
+        setCloudSyncAt(
+          new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+            timeZone: 'Asia/Jakarta',
+          })
+        );
+      } else if (res.status === 'table_missing') {
+        setCloudSyncStatus('table_missing');
+      }
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    cloudSyncStatus,
+    customDataset,
+    financeConfig,
+    financeSummary,
+    quranChecks,
+    remindersEnabled,
+    rhythmChecks,
+  ]);
+
+  const handleCopySyncSql = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(DITYA_HUB_SYNC_SQL);
+      setSqlCopied(true);
+      window.setTimeout(() => setSqlCopied(false), 2600);
+    } catch {
+      setSqlCopied(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (financeConfig) {
@@ -720,8 +1025,53 @@ export const App: React.FC = () => {
                     {greetingByMinute(jakartaNow.minuteOfDay)}
                   </h1>
                   <p className="home-subtitle">
-                     Empat ruang utama lu hari ini sudah siap. Ketuk salah satu modul untuk membuka detailnya.
+                    Empat modul utama hari ini sudah siap. Ketuk salah satu modul untuk membuka detailnya.
                   </p>
+                </div>
+
+                {/* Feature #2: Live Next Up Agenda Strip + Opt-in PWA Notification Reminder */}
+                <div className="dh-nextup-strip stagger-in" style={{ '--i': 0 } as React.CSSProperties}>
+                  <div className="dh-nextup-main">
+                    <div className="dh-nextup-eyebrow">
+                      <span className="dh-nextup-dot" aria-hidden="true" />
+                      <span>
+                        {nextUp.activeBlock ? 'Sedang Berlangsung' : 'Agenda Berikutnya'}
+                      </span>
+                    </div>
+                    <div className="dh-nextup-title">
+                      {nextUp.activeBlock ? nextUp.activeBlock.title : nextUp.nextBlock.title}
+                    </div>
+                    <div className="dh-nextup-meta tabular">
+                      {nextUp.activeBlock ? (
+                        <>
+                          Sisa {formatDurationId(nextUp.activeRemainingMin)} • Berikutnya:{' '}
+                          <strong>{nextUp.nextBlock.title}</strong> ({nextUp.isTomorrowNext ? 'Besok ' : ''}
+                          {nextUp.nextBlock.timeRange.split(' - ')[0]} WIB, {formatDurationId(nextUp.minutesUntilNext)} lagi)
+                        </>
+                      ) : (
+                        <>
+                          {nextUp.isTomorrowNext ? 'Besok ' : 'Mulai '}
+                          {nextUp.nextBlock.timeRange} WIB • Dalam {formatDurationId(nextUp.minutesUntilNext)}
+                        </>
+                      )}
+                    </div>
+                    {reminderNotice ? (
+                      <div className="dh-nextup-meta" role="status" style={{ color: 'var(--amber-tint-text)' }}>
+                        {reminderNotice}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="dh-nextup-actions">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleReminders()}
+                      aria-pressed={remindersEnabled}
+                      className={`dh-btn ${remindersEnabled ? 'dh-btn-primary' : ''}`}
+                    >
+                      {remindersEnabled ? 'Pengingat Aktif' : 'Aktifkan Pengingat'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="hub-layout">
@@ -949,7 +1299,7 @@ export const App: React.FC = () => {
                     onClick={() => setShiftSubTab('my_rhythm')}
                     className="ios-seg-btn"
                   >
-                    Shift &amp; Ritme Gua
+                    Shift &amp; Ritme Pribadi
                   </button>
                   <button
                     type="button"
@@ -1218,7 +1568,7 @@ export const App: React.FC = () => {
                           <option value="ALL_WH">Semua Gudang</option>
                           {warehouseOptions.map((wh) => (
                             <option key={wh} value={wh}>
-                              {wh === 'WH-A' ? 'WH-A (Gudang Utama Lu)' : wh}
+                              {wh === 'WH-A' ? 'WH-A (Gudang Utama)' : wh}
                             </option>
                           ))}
                         </select>
@@ -1237,7 +1587,7 @@ export const App: React.FC = () => {
                           <option value="ALL_GROUPS">Semua Grup</option>
                           {groupOptions.map((grp) => (
                             <option key={grp} value={grp}>
-                              {grp === OWNER_GROUP ? `${grp} (Tim Lu)` : grp}
+                              {grp === OWNER_GROUP ? `${grp} (Grup Pribadi)` : grp}
                             </option>
                           ))}
                         </select>
@@ -1319,7 +1669,7 @@ export const App: React.FC = () => {
                                         <span>
                                           <div className="dh-person-name">
                                             {person.name}
-                                            {isOwner ? ' (Lu)' : ''}
+                                            {isOwner ? ' (Saya)' : ''}
                                           </div>
                                           <div className="dh-person-sub">{person.position}</div>
                                         </span>
@@ -1332,7 +1682,7 @@ export const App: React.FC = () => {
                                     <div className="dh-obsidian-tags">
                                       <span className="dh-obsidian-tag">{person.warehouse}</span>
                                       <span className="dh-obsidian-tag">
-                                        {isSameGroup ? `${person.group} • Tim Lu` : person.group}
+                                        {isSameGroup ? `${person.group} • Satu Grup` : person.group}
                                       </span>
                                     </div>
                                   </button>
@@ -1403,8 +1753,8 @@ export const App: React.FC = () => {
                       </div>
                       <p style={{ fontSize: '0.92rem', marginBottom: '0.9rem' }}>
                         {financeConfig
-                          ? 'Server Supabase Lar Finance sudah terpasang otomatis. Masuk sekali dengan email & kata sandi akun Lar Finance lu supaya sisa keseluruhan saldo dan pengeluaran hari ini langsung muncul di sini.'
-                          : 'Belum terhubung ke database Supabase Lar Finance di perangkat ini. Hubungkan Project URL & Anon Key supaya sisa saldo dan pengeluaran hari ini langsung tampil di sini.'}
+                          ? 'Server Supabase Lar Finance sudah terpasang otomatis. Masuk sekali dengan email & kata sandi akun Lar Finance Anda agar sisa keseluruhan saldo, pengeluaran hari ini, dan sinkronisasi lintas perangkat langsung aktif.'
+                          : 'Belum terhubung ke database Supabase Lar Finance di perangkat ini. Hubungkan Project URL & Anon Key agar sisa saldo dan pengeluaran hari ini langsung tampil di sini.'}
                       </p>
                       <button
                         type="button"
@@ -1478,6 +1828,56 @@ export const App: React.FC = () => {
                           Pengaturan Koneksi
                         </button>
                       </div>
+
+                      {/* Feature #5: Cross-Device Supabase Cloud Sync Status */}
+                      <div className="dh-state-box" style={{ marginTop: '0.2rem' }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '0.6rem',
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontSize: '0.86rem', fontWeight: 740 }}>
+                              Cloud Sync Lintas Perangkat (Supabase)
+                            </div>
+                            <div className="tabular" style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>
+                              {cloudSyncStatus === 'synced'
+                                ? `Aktif • Sinkronisasi wirid, ritme harian & jadwal custom${cloudSyncAt ? ` (${cloudSyncAt} WIB)` : ''}`
+                                : cloudSyncStatus === 'syncing'
+                                ? 'Sedang menyinkronkan data ke Supabase...'
+                                : cloudSyncStatus === 'table_missing'
+                                ? 'Tabel public.ditya_hub_state belum dibuat di Supabase SQL Editor.'
+                                : cloudSyncStatus === 'error'
+                                ? cloudSyncError || 'Terjadi kendala saat sinkronisasi cloud.'
+                                : 'Siap menyinkronkan ceklis wirid & ritme lintas perangkat.'}
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                            {cloudSyncStatus === 'table_missing' ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleCopySyncSql()}
+                                className="dh-btn dh-btn-primary"
+                              >
+                                {sqlCopied ? 'SQL Disalin' : 'Salin SQL Tabel Sync'}
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() => void pullAndSyncCloudState(financeConfig)}
+                              disabled={cloudSyncStatus === 'syncing'}
+                              className="dh-btn"
+                            >
+                              {cloudSyncStatus === 'table_missing' ? 'Cek Ulang Sync' : 'Sinkronkan Sekarang'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   ) : null}
                 </div>
@@ -1531,7 +1931,8 @@ export const App: React.FC = () => {
                     Rutinitas Quran PWA
                   </h1>
                   <p className="subview-sub tabular">
-                    Hari ini selesai {completedQuranTodayCount}/3 bacaan • Konsisten {quranStreakDays} hari berturut-turut • Waktu baca menyesuaikan {todayMeta.title}.
+                    Hari ini selesai {completedQuranTodayCount}/3 bacaan • Konsisten {quranStreakDays} hari berturut-turut • Waktu baca menyesuaikan {todayMeta.title}
+                    {cloudSyncStatus === 'synced' ? ' • Cloud Sync Aktif' : ''}.
                   </p>
                 </div>
 
@@ -1889,6 +2290,9 @@ export const App: React.FC = () => {
           void refreshFinanceSummary(cfg);
         }}
         onDisconnect={() => {
+          cloudHydratedRef.current = false;
+          setCloudSyncStatus('needs_login');
+          setCloudSyncAt('');
           setFinanceConfig(builtInEnvConfig);
           setFinanceSummary(null);
           setFinanceNeedsLogin(Boolean(builtInEnvConfig));
