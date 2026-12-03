@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { DEFAULT_SCHEDULE_CSV, DEFAULT_SCHEDULE_LABEL } from './data/defaultScheduleCsv';
 import { parseDelimitedSchedule } from './lib/scheduleParser';
 import {
@@ -33,6 +34,7 @@ import {
   formatRupiah,
   getFinanceSupabaseClient,
   getRoutineTimingForShift,
+  type DityaToolShortcut,
   type FinanceConnectionConfig,
   type FinanceLiveSummary,
   type QuranRoutineItem,
@@ -46,8 +48,34 @@ const CUSTOM_SCHEDULE_STORAGE_KEY = 'ditya-hub-custom-schedule-v1';
 const RHYTHM_CHECK_STORAGE_KEY = 'ditya-hub-rhythm-checks-v1';
 const COLOR_SCHEME_STORAGE_KEY = 'ditya-hub-color-scheme';
 
-type ColorSchemePref = 'light' | 'dark' | 'system';
+type HubView = 'home' | 'shift' | 'finance' | 'quran' | 'tools';
+type ShiftSubTab = 'my_rhythm' | 'warehouse_roster';
+type ColorSchemePref = 'dark' | 'light' | 'system';
 type RosterTabFilter = '1' | '2' | '3' | 'MID_BACKUP' | 'OFF' | 'ALL';
+type ToolCategoryFilter = 'ALL' | DityaToolShortcut['category'];
+
+const VIEW_INDEX: Record<HubView, number> = {
+  home: 0,
+  shift: 1,
+  finance: 2,
+  quran: 3,
+  tools: 4,
+};
+
+function parseHashToView(hash: string): HubView {
+  const clean = hash.replace(/^#/, '').trim().toLowerCase();
+  if (clean === 'shift' || clean === 'finance' || clean === 'quran' || clean === 'tools') {
+    return clean;
+  }
+  return 'home';
+}
+
+function greetingByMinute(minuteOfDay: number): string {
+  if (minuteOfDay >= 180 && minuteOfDay < 660) return 'Selamat pagi, Gilar';
+  if (minuteOfDay >= 660 && minuteOfDay < 900) return 'Selamat siang, Gilar';
+  if (minuteOfDay >= 900 && minuteOfDay < 1110) return 'Selamat sore, Gilar';
+  return 'Selamat malam, Gilar';
+}
 
 function activeWarehouseShiftAtMinute(minuteOfDay: number): '1' | '2' | '3' {
   if (minuteOfDay >= 360 && minuteOfDay < 840) return '1';
@@ -63,14 +91,110 @@ function shiftBadgeClass(code: ShiftCode): string {
   return 'badge-neutral';
 }
 
+type StartViewTransitionFn = (
+  callbackOptions:
+    | (() => void)
+    | {
+        update: () => void;
+        types?: string[];
+      }
+) => { finished: Promise<void> };
+
+function runViewTransition(
+  direction: 'forward' | 'backward' | 'tab',
+  updateDom: () => void,
+  onDone?: () => void
+) {
+  const doc = document as Document & { startViewTransition?: StartViewTransitionFn };
+  if (typeof doc.startViewTransition !== 'function') {
+    updateDom();
+    onDone?.();
+    return;
+  }
+
+  try {
+    const vt = doc.startViewTransition({
+      update: () => {
+        flushSync(() => {
+          updateDom();
+        });
+      },
+      types: [direction],
+    });
+    vt.finished.finally(() => onDone?.());
+  } catch {
+    // Fallback for browsers supporting startViewTransition(fn) without options object
+    const vt = doc.startViewTransition(() => {
+      flushSync(() => {
+        updateDom();
+      });
+    });
+    vt.finished.finally(() => onDone?.());
+  }
+}
+
 export const App: React.FC = () => {
-  const topSearchId = useId();
   const dateInputId = useId();
   const whSelectId = useId();
   const groupSelectId = useId();
+  const searchInputId = useId();
   const quranUrlInputId = useId();
-  const rosterSectionRef = useRef<HTMLElement | null>(null);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const chipScrollerRef = useRef<HTMLDivElement | null>(null);
+
+  const [activeView, setActiveView] = useState<HubView>(() =>
+    typeof window !== 'undefined' ? parseHashToView(window.location.hash) : 'home'
+  );
+  const [shiftSubTab, setShiftSubTab] = useState<ShiftSubTab>('my_rhythm');
+  const [toolFilter, setToolFilter] = useState<ToolCategoryFilter>('ALL');
+
+  const navigateToView = useCallback(
+    (target: HubView, forcedDir?: 'forward' | 'backward' | 'tab') => {
+      if (target === activeView) return;
+      const dir: 'forward' | 'backward' | 'tab' =
+        forcedDir ||
+        (activeView === 'home'
+          ? 'forward'
+          : target === 'home'
+          ? 'backward'
+          : VIEW_INDEX[target] > VIEW_INDEX[activeView]
+          ? 'forward'
+          : 'backward');
+
+      runViewTransition(
+        dir,
+        () => {
+          setActiveView(target);
+          const nextHash = target === 'home' ? '#home' : `#${target}`;
+          if (window.location.hash !== nextHash) {
+            window.history.pushState(null, '', nextHash);
+          }
+          window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        },
+        () => {
+          stageRef.current?.focus({ preventScroll: true });
+        }
+      );
+    },
+    [activeView]
+  );
+
+  useEffect(() => {
+    const onHashOrPop = () => {
+      const target = parseHashToView(window.location.hash);
+      setActiveView((current) => {
+        if (current === target) return current;
+        return target;
+      });
+    };
+    window.addEventListener('popstate', onHashOrPop);
+    window.addEventListener('hashchange', onHashOrPop);
+    return () => {
+      window.removeEventListener('popstate', onHashOrPop);
+      window.removeEventListener('hashchange', onHashOrPop);
+    };
+  }, []);
 
   const [jakartaNow, setJakartaNow] = useState(() => getJakartaNow());
 
@@ -81,28 +205,30 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Light airy cloud mode default per Gilar's visual reference, with full Dark & System support
+  // Calm Dark Spatial default with Soft Light & System override
   const [schemePref, setSchemePref] = useState<ColorSchemePref>(() => {
     try {
       const saved = localStorage.getItem(COLOR_SCHEME_STORAGE_KEY);
       if (saved === 'dark' || saved === 'light' || saved === 'system') return saved;
     } catch {
-      // Ignore blocked storage
+      // Ignore storage error
     }
-    return 'light';
+    return 'dark';
   });
 
   const applySchemePref = useCallback((next: ColorSchemePref) => {
-    setSchemePref(next);
-    const meta = document.querySelector('meta[name="color-scheme"]');
-    if (meta) {
-      meta.setAttribute('content', next === 'system' ? 'light dark' : next);
-    }
-    try {
-      localStorage.setItem(COLOR_SCHEME_STORAGE_KEY, next);
-    } catch {
-      // Ignore blocked storage
-    }
+    runViewTransition('tab', () => {
+      setSchemePref(next);
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      if (meta) {
+        meta.setAttribute('content', next === 'system' ? 'light dark' : next);
+      }
+      try {
+        localStorage.setItem(COLOR_SCHEME_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage error
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -110,7 +236,7 @@ export const App: React.FC = () => {
       if (e.key === COLOR_SCHEME_STORAGE_KEY) {
         const val = e.newValue;
         const next: ColorSchemePref =
-          val === 'dark' || val === 'light' || val === 'system' ? val : 'light';
+          val === 'dark' || val === 'light' || val === 'system' ? val : 'dark';
         setSchemePref(next);
         const meta = document.querySelector('meta[name="color-scheme"]');
         if (meta) meta.setAttribute('content', next === 'system' ? 'light dark' : next);
@@ -204,6 +330,21 @@ export const App: React.FC = () => {
     [streakInfo.tomorrowShift]
   );
 
+  // Today's own shift summary (specifically for Beranda greeting even if selectedDate changed inside Shift view)
+  const todayShiftInfo = useMemo(
+    () => resolveOwnerShiftForDate(dataset, jakartaNow.isoDate),
+    [dataset, jakartaNow.isoDate]
+  );
+  const todayStreakInfo = useMemo(
+    () => computeOwnerStreakAndNextOff(dataset, jakartaNow.isoDate),
+    [dataset, jakartaNow.isoDate]
+  );
+  const todayMeta = useMemo(() => getShiftMeta(todayShiftInfo.code), [todayShiftInfo.code]);
+  const todayTomorrowMeta = useMemo(
+    () => getShiftMeta(todayStreakInfo.tomorrowShift),
+    [todayStreakInfo.tomorrowShift]
+  );
+
   const recommendedRosterTab = useCallback(
     (iso: string, code: ShiftCode): RosterTabFilter => {
       if (code === '1' || code === '2' || code === '3') return code;
@@ -221,12 +362,25 @@ export const App: React.FC = () => {
 
   const handleSelectDate = useCallback(
     (iso: string) => {
-      setSelectedDate(iso);
-      const nextOwnerCode = resolveOwnerShiftForDate(dataset, iso).code;
-      setRosterTab(recommendedRosterTab(iso, nextOwnerCode));
+      runViewTransition('tab', () => {
+        setSelectedDate(iso);
+        const nextOwnerCode = resolveOwnerShiftForDate(dataset, iso).code;
+        setRosterTab(recommendedRosterTab(iso, nextOwnerCode));
+      });
     },
     [dataset, recommendedRosterTab]
   );
+
+  useEffect(() => {
+    if (activeView !== 'shift' || shiftSubTab !== 'my_rhythm') return;
+    const container = chipScrollerRef.current;
+    if (!container) return;
+    const activeChip = container.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (activeChip) {
+      const offset = activeChip.offsetLeft - container.offsetLeft;
+      container.scrollTo({ left: Math.max(0, offset - 4), behavior: 'auto' });
+    }
+  }, [activeView, shiftSubTab, selectedDate]);
 
   const targetDutyShift: '1' | '2' | '3' =
     ownerShiftInfo.code === '1' || ownerShiftInfo.code === '2' || ownerShiftInfo.code === '3'
@@ -285,12 +439,12 @@ export const App: React.FC = () => {
     }
   });
 
-  const toggleQuranRoutine = (routineId: QuranRoutineItem['id']) => {
+  const toggleQuranRoutine = (routineId: QuranRoutineItem['id'], dateKey: string = jakartaNow.isoDate) => {
     setQuranChecks((prev) => {
-      const dayRecord = prev[selectedDate] || {};
+      const dayRecord = prev[dateKey] || {};
       const next = {
         ...prev,
-        [selectedDate]: {
+        [dateKey]: {
           ...dayRecord,
           [routineId]: !dayRecord[routineId],
         },
@@ -391,9 +545,6 @@ export const App: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedPerson, setSelectedPerson] = useState<PersonSchedule | null>(null);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
-  const [activeNavSection, setActiveNavSection] = useState<'beranda' | 'ritme' | 'jadwal' | 'tools'>(
-    'beranda'
-  );
 
   const isDateInDataset = dataset.dates.includes(selectedDate);
 
@@ -470,32 +621,27 @@ export const App: React.FC = () => {
     [filteredGroupedPeople]
   );
 
+  const filteredTools = useMemo(() => {
+    if (toolFilter === 'ALL') return DITYA_TOOL_SHORTCUTS;
+    return DITYA_TOOL_SHORTCUTS.filter((t) => t.category === toolFilter);
+  }, [toolFilter]);
+
   const cycleSchemeLabel =
-    schemePref === 'light'
-      ? 'Tema: Terang'
-      : schemePref === 'dark'
+    schemePref === 'dark'
       ? 'Tema: Gelap'
+      : schemePref === 'light'
+      ? 'Tema: Terang'
       : 'Tema: Sistem';
 
   const handleCycleScheme = () => {
     const next: ColorSchemePref =
-      schemePref === 'light' ? 'dark' : schemePref === 'dark' ? 'system' : 'light';
+      schemePref === 'dark' ? 'light' : schemePref === 'light' ? 'system' : 'dark';
     applySchemePref(next);
   };
 
   const isViewingToday = selectedDate === jakartaNow.isoDate;
-  const dayQuranChecks = quranChecks[selectedDate] || {};
-  const completedQuranCount = QURAN_ROUTINES.filter((r) => Boolean(dayQuranChecks[r.id])).length;
-
-  useEffect(() => {
-    const container = chipScrollerRef.current;
-    if (!container) return;
-    const activeChip = container.querySelector<HTMLElement>('[aria-pressed="true"]');
-    if (activeChip) {
-      const offset = activeChip.offsetLeft - container.offsetLeft;
-      container.scrollTo({ left: Math.max(0, offset - 4), behavior: 'auto' });
-    }
-  }, [selectedDate]);
+  const todayQuranRecord = quranChecks[jakartaNow.isoDate] || {};
+  const completedQuranTodayCount = QURAN_ROUTINES.filter((r) => Boolean(todayQuranRecord[r.id])).length;
 
   return (
     <>
@@ -504,35 +650,28 @@ export const App: React.FC = () => {
       </a>
 
       <div className="dh-shell">
-        {/* Top Cloud Bar modeled on Left Screen of Reference Image */}
-        <header className="dh-header">
-          <span className="dh-avatar-circle" aria-hidden="true" title="Gilar Wahiditya Eka Putra">
-            GW
-          </span>
-
-          <div className="dh-loc-center">
-            <span className="dh-loc-eyebrow tabular">
-              {formatDateIdShort(jakartaNow.isoDate)} • {jakartaNow.timeLabel}
+        {/* Liquid Glass Element #1: Floating Top Status Capsule */}
+        <header className="ios-topbar">
+          <div className="ios-brand">
+            <span className="ios-monogram" aria-hidden="true">
+              DH
             </span>
-            <span className="dh-loc-main">
-              <svg width="13" height="13" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <path
-                  d="M17.5 2.5L9.2 18.3L7.6 11.4L1.7 9.8L17.5 2.5Z"
-                  fill="var(--cobalt-solid)"
-                />
-              </svg>
-              <span>Ditya Hub • WH-A {OWNER_GROUP}</span>
-            </span>
+            <div>
+              <div className="ios-brand-name">Ditya Hub</div>
+              <div className="ios-brand-time tabular">
+                {formatDateIdShort(jakartaNow.isoDate)} • {jakartaNow.timeLabel}
+              </div>
+            </div>
           </div>
 
-          <div className="dh-header-right">
+          <div className="ios-top-actions">
             <button
               type="button"
               onClick={toggleStealth}
               aria-pressed={isStealth}
-              aria-label={isStealth ? 'Saldo disensor, ketuk untuk tampilkan' : 'Sensor nominal saldo (tombol B)'}
+              aria-label={isStealth ? 'Nominal saldo disensor, ketuk untuk tampilkan' : 'Sensor nominal saldo (tombol B)'}
               title="Sensor nominal saldo (tombol B)"
-              className="dh-circle-btn"
+              className="ios-round-btn"
             >
               <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 {isStealth ? (
@@ -558,20 +697,11 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={handleCycleScheme}
-              className="dh-circle-btn"
-              aria-label={`Ubah tampilan (${cycleSchemeLabel})`}
+              className="ios-round-btn"
+              aria-label={`Ganti tema tampilan, saat ini ${cycleSchemeLabel}`}
               title={cycleSchemeLabel}
             >
-              {schemePref === 'dark' ? (
-                <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <path
-                    d="M15.8 12.6A6.5 6.5 0 017.4 4.2a6.6 6.6 0 108.4 8.4z"
-                    stroke="currentColor"
-                    strokeWidth="1.7"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              ) : (
+              {schemePref === 'light' ? (
                 <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                   <circle cx="10" cy="10" r="3.6" stroke="currentColor" strokeWidth="1.7" />
                   <path
@@ -581,923 +711,1148 @@ export const App: React.FC = () => {
                     strokeLinecap="round"
                   />
                 </svg>
+              ) : (
+                <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path
+                    d="M15.8 12.6A6.5 6.5 0 017.4 4.2a6.6 6.6 0 108.4 8.4z"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               )}
             </button>
           </div>
         </header>
 
-        {/* Desktop Nav Bar */}
-        <div className="dh-desktop-bar">
-          <nav className="dh-desktop-nav" aria-label="Navigasi utama">
-            <a
-              href="#beranda"
-              className="dh-nav-link"
-              aria-current={activeNavSection === 'beranda' ? 'true' : undefined}
-              onClick={() => setActiveNavSection('beranda')}
-            >
-              Status Shift
-            </a>
-            <a
-              href="#ritme"
-              className="dh-nav-link"
-              aria-current={activeNavSection === 'ritme' ? 'true' : undefined}
-              onClick={() => setActiveNavSection('ritme')}
-            >
-              Ritme &amp; Kas
-            </a>
-            <a
-              href="#jadwal"
-              className="dh-nav-link"
-              aria-current={activeNavSection === 'jadwal' ? 'true' : undefined}
-              onClick={() => setActiveNavSection('jadwal')}
-            >
-              Personel WH
-            </a>
-            <a
-              href="#tools"
-              className="dh-nav-link"
-              aria-current={activeNavSection === 'tools' ? 'true' : undefined}
-              onClick={() => setActiveNavSection('tools')}
-            >
-              Ditya Tools
-            </a>
-          </nav>
-
-          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.82rem', color: 'var(--text-sky-sub)', fontWeight: 600 }}>
-              {cycleSchemeLabel}
-            </span>
-            <button
-              type="button"
-              onClick={() => setImportDialogOpen(true)}
-              className="dh-btn dh-btn-primary"
-            >
-              Unggah Jadwal Excel
-            </button>
-          </div>
-        </div>
-
         <main id="main-content">
-          {/* White Search Capsule + Circular Blue Filter Button (Exact Reference Top Block) */}
-          <section id="beranda" aria-labelledby="stage-heading">
-            <div className="dh-top-search-wrap">
-              <label
-                htmlFor={topSearchId}
-                style={{
-                  display: 'block',
-                  fontSize: '0.78rem',
-                  fontWeight: 650,
-                  color: 'var(--text-sky-sub)',
-                  marginBottom: '0.3rem',
-                }}
-              >
-                Cari personel satu shift, jabatan, atau grup
-              </label>
-              <div className="dh-search-shell">
-                <span className="dh-search-icon" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
-                    <circle cx="9" cy="9" r="5.8" stroke="currentColor" strokeWidth="1.8" />
-                    <path
-                      d="M13.5 13.5L17.2 17.2"
-                      stroke="currentColor"
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                </span>
-                <input
-                  id={topSearchId}
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    if (e.target.value.trim() && rosterTab !== 'ALL') {
-                      setRosterTab('ALL');
-                    }
-                  }}
-                  placeholder="Ketik nama rekan kerja (misal: Ajeng, Burhan, Checker)..."
-                  className="dh-search-input"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveNavSection('jadwal');
-                    rosterSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
-                  }}
-                  className="dh-search-action"
-                  aria-label="Lompat ke filter daftar personel shift"
-                  title="Filter personel shift"
-                >
-                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <path
-                      d="M4 6H16M6.5 10H13.5M9 14H11"
-                      stroke="currentColor"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                </button>
-              </div>
-
-              {searchQuery.trim() ? (
-                <div style={{ marginTop: '0.45rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <a href="#jadwal" className="dh-btn dh-btn-primary">
-                    Lihat {totalFilteredCount} hasil pencarian di daftar personel
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="dh-btn"
-                  >
-                    Bersihkan Cari
-                  </button>
+          <div ref={stageRef} tabIndex={-1} className="dh-stage-container">
+            {/* =========================================================
+                VIEW 0: BERANDA UTAMA (ONLY THE 4 MAIN HUB MODULES!)
+               ========================================================= */}
+            {activeView === 'home' ? (
+              <section aria-labelledby="home-heading">
+                <div className="home-hero-greeting stagger-in" style={{ '--i': 0 } as React.CSSProperties}>
+                  <h1 id="home-heading" className="home-h1">
+                    {greetingByMinute(jakartaNow.minuteOfDay)}
+                  </h1>
+                  <p className="home-subtitle">
+                     Empat ruang utama lu hari ini sudah siap. Ketuk salah satu modul untuk membuka detailnya.
+                  </p>
                 </div>
-              ) : null}
-            </div>
 
-            {/* Horizontal Pill Chips Row (Matching [All Jobs] [App Design] [Web Design]) */}
-            <div
-              ref={chipScrollerRef}
-              className="dh-chip-scroller"
-              role="region"
-              aria-label="Pilih tanggal jadwal"
-              tabIndex={0}
-            >
-              {!isViewingToday ? (
-                <button
-                  type="button"
-                  onClick={() => handleSelectDate(jakartaNow.isoDate)}
-                  className="dh-pill-chip"
-                >
-                  Kembali ke Hari Ini
-                </button>
-              ) : null}
-
-              {dataset.dates.map((iso) => {
-                const chip = formatDateChip(iso);
-                const code = resolveOwnerShiftForDate(dataset, iso).code;
-                const meta = getShiftMeta(code);
-                const selected = iso === selectedDate;
-                const isTodayChip = iso === jakartaNow.isoDate;
-
-                return (
+                <div className="hub-layout">
+                  {/* MENU 1: JADWAL KERJA (Featured Spatial Stage) */}
                   <button
-                    key={iso}
                     type="button"
-                    onClick={() => handleSelectDate(iso)}
-                    aria-pressed={selected}
-                    aria-label={`${formatDateIdLong(iso)}, status ${meta.title}`}
-                    className="dh-pill-chip tabular"
+                    onClick={() => navigateToView('shift', 'forward')}
+                    className="hub-tile hub-tile-featured stagger-in"
+                    style={{ '--i': 1 } as React.CSSProperties}
                   >
-                    <span>
-                      {isTodayChip ? 'Hari Ini' : `${chip.dow} ${chip.dayNum} ${chip.monthShort}`}
-                    </span>
-                    <span style={{ opacity: 0.9 }}>• {meta.shortLabel}</span>
-                  </button>
-                );
-              })}
-            </div>
+                    <div className="hub-tile-top">
+                      <span className="hub-icon-well hub-icon-well-featured" aria-hidden="true">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                          <rect x="3" y="5" width="18" height="16" rx="4" stroke="currentColor" strokeWidth="1.9" />
+                          <path d="M8 3V7M16 3V7M3 10H21" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+                        </svg>
+                      </span>
+                      <span className="hub-open-cue">Buka Jadwal</span>
+                    </div>
 
-            {/* Section Header ("Suggested Works" + Date Jump) */}
-            <div className="dh-sec-bar">
-              <div className="dh-sec-heading">Panggung Shift Utama</div>
-              <label
-                htmlFor={dateInputId}
-                className="dh-btn"
-                style={{ paddingBlock: '0.2rem', borderRadius: '999px' }}
-              >
-                <span style={{ fontSize: '0.8rem' }}>Kalender:</span>
-                <input
-                  id={dateInputId}
-                  type="date"
-                  value={selectedDate}
-                  onChange={(e) => {
-                    if (e.target.value) handleSelectDate(e.target.value);
-                  }}
-                  style={{
-                    background: 'transparent',
-                    border: 'none',
-                    color: 'inherit',
-                    fontFamily: 'inherit',
-                    fontWeight: 700,
-                    fontSize: '0.82rem',
-                    minHeight: '38px',
-                  }}
-                />
-              </label>
-            </div>
-
-            {/* Stacked 3D Royal-Blue & Violet Hero Card (Centerpiece from Reference Image) */}
-            <div className="dh-deck-stack">
-              <div className="dh-deck-layer-back" aria-hidden="true" />
-              <div className="dh-deck-layer-mid" aria-hidden="true" />
-
-              <div className="dh-hero-card">
-                <div className="dh-hero-top">
-                  <div className="dh-hero-identity">
-                    <span className="dh-hero-emblem tabular" aria-hidden="true">
-                      {shiftMeta.shortLabel}
-                    </span>
                     <div>
-                      <div className="dh-hero-kicker tabular">
-                        {formatDateIdLong(selectedDate)} • Siklus 6-2
+                      <div className="hub-menu-kicker tabular">
+                        01 • WH-A {OWNER_GROUP} • Siklus 6-2
                       </div>
-                      <h1 id="stage-heading" className="dh-hero-h1">
-                        {isViewingToday
-                          ? buildOwnerHeadline(ownerShiftInfo.code, streakInfo.tomorrowShift)
-                          : `${shiftMeta.title} (${shiftMeta.hours})`}
-                      </h1>
-                    </div>
-                  </div>
-                </div>
-
-                <p className="dh-hero-sub">
-                  {ownerShiftInfo.isProjected
-                    ? `Proyeksi otomatis pola 6-2 Group C (di luar rentang file Excel aktif). Besoknya: ${tomorrowMeta.title}.`
-                    : ownerShiftInfo.code === 'OFF'
-                    ? `Waktu pemulihan stamina, fokus 2 jam kuliah Sistem Informasi UT, dan persiapan sebelum besok (${tomorrowMeta.title}).`
-                    : `Berangkat dari Pilangsari pukul ${shiftMeta.departTime}, jam kerja ${shiftMeta.hours}, tiba di rumah sekitar ${shiftMeta.arriveHomeTime}.`}
-                </p>
-
-                <div className="dh-hero-pills tabular">
-                  <span className="dh-hero-pill">
-                    {ownerShiftInfo.code === 'OFF'
-                      ? `Libur ke-${streakInfo.streakIndex} dari ${streakInfo.streakTotal}`
-                      : `Hari kerja ke-${streakInfo.streakIndex} dari ${streakInfo.streakTotal}`}
-                  </span>
-                  <span className="dh-hero-pill">
-                    {ownerShiftInfo.code === 'OFF' && streakInfo.tomorrowShift === 'OFF'
-                      ? `Besok masih OFF`
-                      : `OFF lagi: ${streakInfo.daysUntilNextOff} hari (${formatDateIdShort(streakInfo.nextOffIso)})`}
-                  </span>
-                  <span className="dh-hero-pill">
-                    {isDateInDataset && dutyLeads.spv.length
-                      ? `Spv S${targetDutyShift}: ${dutyLeads.spv.join(', ')}`
-                      : `Shift pantau: S${targetDutyShift}`}
-                  </span>
-                  {isDateInDataset && dutyLeads.leaders.length ? (
-                    <span className="dh-hero-pill">
-                      Leader: {dutyLeads.leaders.join(', ')}
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="dh-hero-bottom">
-                  <div>
-                    <div className="dh-hero-stat-main tabular">
-                      {ownerShiftInfo.code === 'OFF'
-                        ? `Besok: ${tomorrowMeta.hours}`
-                        : shiftMeta.hours}
-                    </div>
-                    <div className="dh-hero-stat-sub">
-                      {ownerShiftInfo.code === 'OFF'
-                        ? `${tomorrowMeta.title} mulai besok`
-                        : `Berangkat ${shiftMeta.departTime} dari Pilangsari`}
-                    </div>
-                  </div>
-
-                  <a
-                    href="#jadwal"
-                    onClick={() => setActiveNavSection('jadwal')}
-                    className="dh-hero-white-cta"
-                  >
-                    <span>Lihat Tim Shift</span>
-                  </a>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Section 2: Asymmetric Daily Rhythm + Quran & Lar Finance White Cards */}
-          <section id="ritme" className="dh-asymmetric-grid" aria-label="Ritme harian dan ekosistem pribadi">
-            <div className="dh-card">
-              <div className="dh-card-head">
-                <div className="dh-card-head-left">
-                  <span className="dh-blue-tile tabular" aria-hidden="true">
-                    24J
-                  </span>
-                  <div>
-                    <h2 className="dh-card-title">Timeline Ritme Harian</h2>
-                    <p className="dh-card-sub">
-                      Menyesuaikan otomatis jam kerja {shiftMeta.title}, PP 2 jam, kuliah UT 2 jam, dan tidur 6 jam.
-                    </p>
-                  </div>
-                </div>
-                <span className={`dh-shift-mini ${shiftBadgeClass(ownerShiftInfo.code)}`}>
-                  Mode {shiftMeta.shortLabel}
-                </span>
-              </div>
-
-              <ul className="dh-timeline">
-                {rhythmBlocks.map((block) => {
-                  const isDone = Boolean(rhythmChecks[`${selectedDate}::${block.id}`]);
-                  const isLiveNow =
-                    isViewingToday && isBlockActiveAtMinute(block, jakartaNow.minuteOfDay);
-
-                  return (
-                    <li
-                      key={block.id}
-                      className="dh-timeline-item"
-                      data-active={isLiveNow ? 'true' : 'false'}
-                    >
-                      <label className="dh-timeline-label">
-                        <input
-                          type="checkbox"
-                          checked={isDone}
-                          onChange={() => toggleRhythmBlock(block.id)}
-                          className="dh-checkbox"
-                        />
-                        <span className="dh-timeline-content">
-                          <span className="dh-timeline-meta">
-                            <span className="dh-timeline-time tabular">{block.timeRange} WIB</span>
-                            {isLiveNow ? <span className="dh-live-pill">Jam Sekarang</span> : null}
-                          </span>
-                          <div className="dh-timeline-title" data-done={isDone ? 'true' : 'false'}>
-                            {block.title}
-                          </div>
-                          <p className="dh-timeline-detail">{block.detail}</p>
-                        </span>
-                      </label>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-
-            <div className="dh-side-stack">
-              {/* AlQuranPWA Card styled like "Job List" item with Obsidian Pills */}
-              <div className="dh-card">
-                <div className="dh-card-head">
-                  <div className="dh-card-head-left">
-                    <span className="dh-blue-tile dh-violet-tile" aria-hidden="true">
-                      QR
-                    </span>
-                    <div>
-                      <h2 className="dh-card-title">Rutinitas Al-Quran</h2>
-                      <p className="dh-card-sub tabular">
-                        Selesai {completedQuranCount}/3 surat • Konsisten {quranStreakDays} hari penuh
+                      <h2 className="hub-menu-title">Jadwal Kerja</h2>
+                      <p className="hub-menu-summary">
+                        {buildOwnerHeadline(todayShiftInfo.code, todayStreakInfo.tomorrowShift)}. Cek timeline hidup 24 jam, daftar 120 personel satu shift, atau unggah Excel baru.
                       </p>
                     </div>
+
+                    <div className="hub-meta-pills tabular">
+                      <span className="hub-featured-pill">
+                        Hari ini: {todayMeta.shortLabel} ({todayMeta.hours})
+                      </span>
+                      <span className="hub-featured-pill">
+                        Besok: {todayTomorrowMeta.title}
+                      </span>
+                      <span className="hub-featured-pill">
+                        OFF lagi: {todayStreakInfo.daysUntilNextOff} hari
+                      </span>
+                    </div>
+                  </button>
+
+                  {/* DUET ROW: LAR FINANCE + QURAN PWA */}
+                  <div className="hub-duet-row">
+                    {/* MENU 2: LAR FINANCE */}
+                    <button
+                      type="button"
+                      onClick={() => navigateToView('finance', 'forward')}
+                      className="hub-tile stagger-in"
+                      style={{ '--i': 2 } as React.CSSProperties}
+                    >
+                      <div className="hub-tile-top">
+                        <span className="hub-icon-well" aria-hidden="true">
+                          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                            <rect x="3" y="6" width="18" height="13" rx="3.5" stroke="currentColor" strokeWidth="1.9" />
+                            <path d="M16 12.5H18.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+                            <path d="M3 10H21" stroke="currentColor" strokeWidth="1.7" />
+                          </svg>
+                        </span>
+                        <span className="hub-open-cue">Buka Kas</span>
+                      </div>
+
+                      <div>
+                        <div className="hub-menu-kicker">02 • Arus Kas &amp; Modal Usaha</div>
+                        <h2 className="hub-menu-title">Lar Finance</h2>
+                        <p className="hub-menu-summary tabular">
+                          {financeSummary
+                            ? `Selisih bulan ini: ${formatRupiah(financeSummary.monthlyNet, isStealth)}`
+                            : 'Pantau sisa anggaran bulanan, pengeluaran harian, dan progres tabungan usaha.'}
+                        </p>
+                      </div>
+
+                      <div className="dh-obsidian-tags">
+                        <span className="dh-obsidian-tag">
+                          {financeSummary ? 'Supabase Aktif' : 'Siap Sinkron'}
+                        </span>
+                        <span className="dh-obsidian-tag">
+                          {isStealth ? 'Saldo Disensor' : 'Sensor Siap'}
+                        </span>
+                      </div>
+                    </button>
+
+                    {/* MENU 3: QURAN PWA */}
+                    <button
+                      type="button"
+                      onClick={() => navigateToView('quran', 'forward')}
+                      className="hub-tile stagger-in"
+                      style={{ '--i': 3 } as React.CSSProperties}
+                    >
+                      <div className="hub-tile-top">
+                        <span className="hub-icon-well hub-icon-well-violet" aria-hidden="true">
+                          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                            <path
+                              d="M4 6.5C4 5.4 4.9 4.5 6 4.5H11.2C12 4.5 12.5 5 12.5 5.8V19.2C12.5 18.5 11.9 18 11.2 18H6C4.9 18 4 17.1 4 16V6.5Z"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                            />
+                            <path
+                              d="M20 6.5C20 5.4 19.1 4.5 18 4.5H12.8C12 4.5 11.5 5 11.5 5.8V19.2C11.5 18.5 12.1 18 12.8 18H18C19.1 18 20 17.1 20 16V6.5Z"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                            />
+                          </svg>
+                        </span>
+                        <span className="hub-open-cue">Buka Wirid</span>
+                      </div>
+
+                      <div>
+                        <div className="hub-menu-kicker tabular">
+                          03 • Progres Hari Ini: {completedQuranTodayCount}/3 Surat
+                        </div>
+                        <h2 className="hub-menu-title">Quran PWA</h2>
+                        <p className="hub-menu-summary">
+                          Bacaan rutin Al-Waqi'ah, Al-Mulk, dan 3 ayat terakhir Al-Baqarah lengkap dengan teks offline.
+                        </p>
+                      </div>
+
+                      <div className="dh-obsidian-tags tabular">
+                        <span className="dh-obsidian-tag">
+                          {completedQuranTodayCount === 3 ? 'Tuntas Hari Ini' : `${3 - completedQuranTodayCount} Belum Dibaca`}
+                        </span>
+                        <span className="dh-obsidian-tag">Streak {quranStreakDays} Hari</span>
+                      </div>
+                    </button>
                   </div>
+
+                  {/* MENU 4: DITYA TOOLS (Wide Utility Strip) */}
+                  <button
+                    type="button"
+                    onClick={() => navigateToView('tools', 'forward')}
+                    className="hub-tile hub-tile-wide stagger-in"
+                    style={{ '--i': 4 } as React.CSSProperties}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flex: '1 1 260px' }}>
+                      <span className="hub-icon-well" aria-hidden="true">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                          <rect x="4" y="4" width="6.5" height="6.5" rx="1.8" stroke="currentColor" strokeWidth="1.8" />
+                          <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8" stroke="currentColor" strokeWidth="1.8" />
+                          <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8" stroke="currentColor" strokeWidth="1.8" />
+                          <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8" stroke="currentColor" strokeWidth="1.8" />
+                        </svg>
+                      </span>
+                      <div>
+                        <div className="hub-menu-kicker">04 • Utilitas Browser Tanpa Iklan</div>
+                        <h2 className="hub-menu-title">Ditya Tools</h2>
+                        <p className="hub-menu-summary">
+                          Gabung/pecah PDF, kompres foto, hapus background, pembuat QR, dan tautan cepat WhatsApp.
+                        </p>
+                      </div>
+                    </div>
+                    <span className="hub-open-cue">Buka 7 Tools</span>
+                  </button>
+                </div>
+              </section>
+            ) : null}
+
+            {/* =========================================================
+                VIEW 1: JADWAL KERJA (Dedicated Shift, Rhythm, & Roster)
+               ========================================================= */}
+            {activeView === 'shift' ? (
+              <section aria-labelledby="shift-view-heading">
+                <div className="subview-bar stagger-in" style={{ '--i': 0 } as React.CSSProperties}>
+                  <button
+                    type="button"
+                    onClick={() => navigateToView('home', 'backward')}
+                    className="dh-back-btn"
+                  >
+                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                      <path
+                        d="M12.5 4.5L7 10L12.5 15.5"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span>Beranda</span>
+                  </button>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    {!isViewingToday ? (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectDate(jakartaNow.isoDate)}
+                        className="dh-btn"
+                      >
+                        Hari Ini
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => setImportDialogOpen(true)}
+                      className="dh-btn dh-btn-primary"
+                    >
+                      Unggah Excel Baru
+                    </button>
+                  </div>
+                </div>
+
+                <div className="stagger-in" style={{ '--i': 1, marginBottom: '1rem' } as React.CSSProperties}>
+                  <h1 id="shift-view-heading" className="subview-h1">
+                    Jadwal Kerja WH-A ({OWNER_GROUP})
+                  </h1>
+                  <p className="subview-sub">
+                    {formatDateIdLong(selectedDate)} • {shiftMeta.title} ({shiftMeta.hours}) • Besoknya: {tomorrowMeta.title}
+                  </p>
+                </div>
+
+                {/* Inner Sub-Mode Switcher so Rhythm & 120-Person Roster stay clean */}
+                <div
+                  role="tablist"
+                  aria-label="Pilih tampilan jadwal kerja"
+                  className="ios-segmented stagger-in"
+                  style={{ '--i': 2 } as React.CSSProperties}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={shiftSubTab === 'my_rhythm'}
+                    onClick={() =>
+                      runViewTransition('tab', () => setShiftSubTab('my_rhythm'))
+                    }
+                    className="ios-seg-btn"
+                  >
+                    Shift &amp; Ritme Gua
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={shiftSubTab === 'warehouse_roster'}
+                    onClick={() =>
+                      runViewTransition('tab', () => setShiftSubTab('warehouse_roster'))
+                    }
+                    className="ios-seg-btn tabular"
+                  >
+                    Personel Gudang ({dataset.people.length})
+                  </button>
+                </div>
+
+                {/* Date Scroller shared across both sub-modes */}
+                <div className="dh-card stagger-in" style={{ '--i': 3, marginBottom: '1rem' } as React.CSSProperties}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '0.5rem',
+                      marginBottom: '0.55rem',
+                    }}
+                  >
+                    <span style={{ fontSize: '0.84rem', fontWeight: 700 }}>
+                      Pilih Tanggal Shift
+                    </span>
+                    <label
+                      htmlFor={dateInputId}
+                      className="dh-btn"
+                      style={{ paddingBlock: '0.2rem', borderRadius: '999px' }}
+                    >
+                      <span style={{ fontSize: '0.78rem' }}>Kalender:</span>
+                      <input
+                        id={dateInputId}
+                        type="date"
+                        value={selectedDate}
+                        onChange={(e) => {
+                          if (e.target.value) handleSelectDate(e.target.value);
+                        }}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          color: 'inherit',
+                          fontFamily: 'inherit',
+                          fontWeight: 700,
+                          fontSize: '0.82rem',
+                          minHeight: '38px',
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  <div
+                    ref={chipScrollerRef}
+                    className="dh-chip-scroller"
+                    role="region"
+                    aria-label="Daftar tanggal jadwal"
+                    tabIndex={0}
+                  >
+                    {dataset.dates.map((iso) => {
+                      const chip = formatDateChip(iso);
+                      const code = resolveOwnerShiftForDate(dataset, iso).code;
+                      const meta = getShiftMeta(code);
+                      const selected = iso === selectedDate;
+                      const isTodayChip = iso === jakartaNow.isoDate;
+
+                      return (
+                        <button
+                          key={iso}
+                          type="button"
+                          onClick={() => handleSelectDate(iso)}
+                          aria-pressed={selected}
+                          aria-label={`${formatDateIdLong(iso)}, status ${meta.title}`}
+                          className="dh-pill-chip tabular"
+                        >
+                          <span>
+                            {isTodayChip ? 'Hari Ini' : `${chip.dow} ${chip.dayNum} ${chip.monthShort}`}
+                          </span>
+                          <span>• {meta.shortLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {shiftSubTab === 'my_rhythm' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                    <div className="dh-card stagger-in" style={{ '--i': 4 } as React.CSSProperties}>
+                      <div className="dh-finance-grid">
+                        <div className="dh-stat-cell">
+                          <div className="dh-stat-label">Status &amp; Jam Operasional</div>
+                          <div className="dh-stat-val tabular">
+                            {shiftMeta.shortLabel} • {shiftMeta.hours}
+                          </div>
+                        </div>
+                        <div className="dh-stat-cell">
+                          <div className="dh-stat-label">Urutan Siklus 6-2</div>
+                          <div className="dh-stat-val tabular">
+                            {ownerShiftInfo.code === 'OFF'
+                              ? `Libur ke-${streakInfo.streakIndex} dari ${streakInfo.streakTotal}`
+                              : `Hari ke-${streakInfo.streakIndex} dari ${streakInfo.streakTotal}`}
+                          </div>
+                        </div>
+                        <div className="dh-stat-cell">
+                          <div className="dh-stat-label">Jadwal OFF Berikutnya</div>
+                          <div className="dh-stat-val tabular">
+                            {ownerShiftInfo.code === 'OFF' && streakInfo.tomorrowShift === 'OFF'
+                              ? `Besok masih OFF`
+                              : `${streakInfo.daysUntilNextOff} hari lagi (${formatDateIdShort(streakInfo.nextOffIso)})`}
+                          </div>
+                        </div>
+                        <div className="dh-stat-cell">
+                          <div className="dh-stat-label">Pengawas Shift {targetDutyShift}</div>
+                          <div style={{ marginTop: '0.25rem', fontSize: '0.92rem', fontWeight: 700 }}>
+                            {isDateInDataset
+                              ? [
+                                  dutyLeads.spv.length ? `Spv: ${dutyLeads.spv.join(', ')}` : 'Spv: -',
+                                  dutyLeads.leaders.length ? `Ldr: ${dutyLeads.leaders.join(', ')}` : 'Ldr: -',
+                                ].join(' | ')
+                              : 'Proyeksi siklus 6-2'}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="dh-card stagger-in" style={{ '--i': 5 } as React.CSSProperties}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '0.5rem',
+                          marginBottom: '0.9rem',
+                        }}
+                      >
+                        <div>
+                          <h2 style={{ fontSize: '1.08rem', fontWeight: 750 }}>
+                            Timeline Harian ({shiftMeta.title})
+                          </h2>
+                          <p style={{ fontSize: '0.83rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>
+                            Otomatis mengatur jam berangkat Pilangsari, kuliah UT 2 jam, dan tidur 6 jam.
+                          </p>
+                        </div>
+                        <span className={`dh-shift-mini ${shiftBadgeClass(ownerShiftInfo.code)}`}>
+                          Mode {shiftMeta.shortLabel}
+                        </span>
+                      </div>
+
+                      <ul className="dh-timeline">
+                        {rhythmBlocks.map((block) => {
+                          const isDone = Boolean(rhythmChecks[`${selectedDate}::${block.id}`]);
+                          const isLiveNow =
+                            isViewingToday && isBlockActiveAtMinute(block, jakartaNow.minuteOfDay);
+
+                          return (
+                            <li
+                              key={block.id}
+                              className="dh-timeline-item"
+                              data-active={isLiveNow ? 'true' : 'false'}
+                            >
+                              <label className="dh-timeline-label">
+                                <input
+                                  type="checkbox"
+                                  checked={isDone}
+                                  onChange={() => toggleRhythmBlock(block.id)}
+                                  className="dh-checkbox"
+                                />
+                                <span className="dh-timeline-content">
+                                  <span className="dh-timeline-meta">
+                                    <span className="dh-timeline-time tabular">{block.timeRange} WIB</span>
+                                    {isLiveNow ? <span className="dh-live-pill">Jam Sekarang</span> : null}
+                                  </span>
+                                  <div className="dh-timeline-title" data-done={isDone ? 'true' : 'false'}>
+                                    {block.title}
+                                  </div>
+                                  <p className="dh-timeline-detail">{block.detail}</p>
+                                </span>
+                              </label>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="dh-card stagger-in" style={{ '--i': 4 } as React.CSSProperties}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.5rem',
+                        marginBottom: '0.75rem',
+                      }}
+                    >
+                      <div>
+                        <h2 style={{ fontSize: '1.08rem', fontWeight: 750 }}>
+                          Personel Shift pada {formatDateIdShort(selectedDate)}
+                        </h2>
+                        <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                          Ketuk nama siapa saja untuk membandingkan jadwal sebulan penuh.
+                        </p>
+                      </div>
+                      <span className="dh-shift-mini badge-cobalt tabular">
+                        {totalFilteredCount} personel
+                      </span>
+                    </div>
+
+                    <div
+                      role="tablist"
+                      aria-label="Filter jam shift personel"
+                      className="dh-tablist"
+                    >
+                      {(
+                        [
+                          { id: '1', label: `Shift 1 (06-14)`, count: shiftCountsOnDate['1'] },
+                          { id: '2', label: `Shift 2 (14-22)`, count: shiftCountsOnDate['2'] },
+                          { id: '3', label: `Shift 3 (22-06)`, count: shiftCountsOnDate['3'] },
+                          { id: 'MID_BACKUP', label: `MID & Backup`, count: shiftCountsOnDate.MID_BACKUP },
+                          { id: 'OFF', label: `Sedang OFF`, count: shiftCountsOnDate.OFF },
+                          { id: 'ALL', label: `Semua`, count: shiftCountsOnDate.ALL },
+                        ] as Array<{ id: RosterTabFilter; label: string; count: number }>
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={rosterTab === tab.id}
+                          onClick={() => runViewTransition('tab', () => setRosterTab(tab.id))}
+                          className="dh-tab tabular"
+                        >
+                          <span>{tab.label}</span>
+                          <span>({tab.count})</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="dh-filter-bar">
+                      <div className="dh-field">
+                        <label htmlFor={searchInputId} className="dh-label">
+                          Cari nama atau posisi
+                        </label>
+                        <input
+                          id={searchInputId}
+                          type="search"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Ketik nama (misal: Ajeng, Burhan)..."
+                          className="dh-input"
+                        />
+                      </div>
+
+                      <div className="dh-field">
+                        <label htmlFor={whSelectId} className="dh-label">
+                          Area Gudang
+                        </label>
+                        <select
+                          id={whSelectId}
+                          value={warehouseFilter}
+                          onChange={(e) => setWarehouseFilter(e.target.value)}
+                          className="dh-select"
+                        >
+                          <option value="ALL_WH">Semua Gudang</option>
+                          {warehouseOptions.map((wh) => (
+                            <option key={wh} value={wh}>
+                              {wh === 'WH-A' ? 'WH-A (Gudang Utama Lu)' : wh}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="dh-field">
+                        <label htmlFor={groupSelectId} className="dh-label">
+                          Grup Kerja
+                        </label>
+                        <select
+                          id={groupSelectId}
+                          value={groupFilter}
+                          onChange={(e) => setGroupFilter(e.target.value)}
+                          className="dh-select"
+                        >
+                          <option value="ALL_GROUPS">Semua Grup</option>
+                          {groupOptions.map((grp) => (
+                            <option key={grp} value={grp}>
+                              {grp === OWNER_GROUP ? `${grp} (Tim Lu)` : grp}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {!isDateInDataset ? (
+                      <div className="dh-state-box" style={{ marginTop: '1rem' }}>
+                        <p style={{ fontSize: '0.88rem', marginBottom: '0.75rem' }}>
+                          Tanggal <strong>{formatDateIdLong(selectedDate)}</strong> berada di luar rentang file Excel aktif. Unggah file jadwal bulan baru untuk melihat daftar personel penuh.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setImportDialogOpen(true)}
+                          className="dh-btn dh-btn-primary"
+                        >
+                          Unggah File Excel Baru
+                        </button>
+                      </div>
+                    ) : filteredGroupedPeople.length === 0 ? (
+                      <div className="dh-state-box" style={{ marginTop: '1rem' }}>
+                        <p style={{ fontSize: '0.88rem', marginBottom: '0.75rem' }}>
+                          Tidak ada personel yang cocok dengan filter pencarian tersebut.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery('');
+                            setWarehouseFilter('ALL_WH');
+                            setGroupFilter('ALL_GROUPS');
+                            setRosterTab('ALL');
+                          }}
+                          className="dh-btn dh-btn-primary"
+                        >
+                          Reset Semua Filter
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ marginTop: '1.15rem', display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
+                        {filteredGroupedPeople.map(([roleName, people]) => (
+                          <div key={roleName}>
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                marginBottom: '0.55rem',
+                              }}
+                            >
+                              <h3 style={{ fontSize: '0.95rem', fontWeight: 750 }}>{roleName}</h3>
+                              <span className="tabular" style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                                {people.length} orang
+                              </span>
+                            </div>
+
+                            <div className="dh-people-grid">
+                              {people.map((person) => {
+                                const pShift = person.shifts[selectedDate] || '';
+                                const pMeta = getShiftMeta(pShift);
+                                const isOwner = person.name.toLowerCase().includes('gilar wahiditya');
+                                const isSameGroup = person.group === OWNER_GROUP;
+
+                                return (
+                                  <button
+                                    key={person.id}
+                                    type="button"
+                                    onClick={() => setSelectedPerson(person)}
+                                    data-owner={isOwner ? 'true' : 'false'}
+                                    className="dh-person-card"
+                                  >
+                                    <div className="dh-person-top">
+                                      <span className="dh-person-left">
+                                        <span
+                                          className={`dh-avatar-init ${isSameGroup ? 'dh-violet-tile' : ''}`}
+                                          aria-hidden="true"
+                                        >
+                                          {getInitials(person.name)}
+                                        </span>
+                                        <span>
+                                          <div className="dh-person-name">
+                                            {person.name}
+                                            {isOwner ? ' (Lu)' : ''}
+                                          </div>
+                                          <div className="dh-person-sub">{person.position}</div>
+                                        </span>
+                                      </span>
+                                      <span className={`dh-shift-mini tabular ${shiftBadgeClass(pShift)}`}>
+                                        {pMeta.shortLabel}
+                                      </span>
+                                    </div>
+
+                                    <div className="dh-obsidian-tags">
+                                      <span className="dh-obsidian-tag">{person.warehouse}</span>
+                                      <span className="dh-obsidian-tag">
+                                        {isSameGroup ? `${person.group} • Tim Lu` : person.group}
+                                      </span>
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            ) : null}
+
+            {/* =========================================================
+                VIEW 2: LAR FINANCE (Dedicated Cashflow & Modal Usaha)
+               ========================================================= */}
+            {activeView === 'finance' ? (
+              <section aria-labelledby="finance-view-heading">
+                <div className="subview-bar stagger-in" style={{ '--i': 0 } as React.CSSProperties}>
+                  <button
+                    type="button"
+                    onClick={() => navigateToView('home', 'backward')}
+                    className="dh-back-btn"
+                  >
+                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                      <path
+                        d="M12.5 4.5L7 10L12.5 15.5"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span>Beranda</span>
+                  </button>
+
+                  <a
+                    href={LAR_FINANCE_WEB_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="dh-btn dh-btn-primary"
+                  >
+                    Buka App Lar Finance Penuh
+                  </a>
+                </div>
+
+                <div className="stagger-in" style={{ '--i': 1, marginBottom: '1.1rem' } as React.CSSProperties}>
+                  <h1 id="finance-view-heading" className="subview-h1">
+                    Lar Finance
+                  </h1>
+                  <p className="subview-sub">
+                    {financeSummary
+                      ? `Periode ${financeSummary.monthLabel} • Sinkronisasi terakhir pukul ${financeSummary.fetchedAt} WIB`
+                      : 'Pantau arus kas bulanan dan progres tabungan modal usaha tanpa mengubah data transaksi asli.'}
+                  </p>
+                </div>
+
+                <div className="dh-card stagger-in" style={{ '--i': 2 } as React.CSSProperties}>
+                  {!financeConfig ? (
+                    <div className="dh-state-box">
+                      <div className="dh-obsidian-tags" style={{ marginBottom: '0.65rem' }}>
+                        <span className="dh-obsidian-tag">Read-Only Supabase</span>
+                        <span className="dh-obsidian-tag">Aman 100%</span>
+                      </div>
+                      <p style={{ fontSize: '0.92rem', marginBottom: '0.9rem' }}>
+                        Belum terhubung ke database Supabase Lar Finance di perangkat ini. Hubungkan Project URL &amp; Anon Key supaya ringkasan kas bulan ini langsung tampil di sini.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setFinanceDialogOpen(true)}
+                        className="dh-btn dh-btn-primary"
+                      >
+                        Hubungkan Supabase Lar Finance
+                      </button>
+                    </div>
+                  ) : financeLoading ? (
+                    <div className="dh-state-box" role="status" aria-live="polite">
+                      Memuat ringkasan pemasukan, pengeluaran, dan pos anggaran dari Supabase...
+                    </div>
+                  ) : financeError ? (
+                    <div className="dh-state-box dh-state-error" role="alert">
+                      <p style={{ fontSize: '0.9rem', marginBottom: '0.75rem' }}>{financeError}</p>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                        <button
+                          type="button"
+                          onClick={() => refreshFinanceSummary(financeConfig)}
+                          className="dh-btn"
+                        >
+                          Coba Muat Ulang
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFinanceDialogOpen(true)}
+                          className="dh-btn dh-btn-primary"
+                        >
+                          Atur Ulang Koneksi
+                        </button>
+                      </div>
+                    </div>
+                  ) : financeSummary ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
+                      <div className="dh-finance-grid">
+                        <div className="dh-stat-cell">
+                          <div className="dh-stat-label">Selisih Kas Bulan Ini</div>
+                          <div className="dh-stat-val tabular">
+                            {formatRupiah(financeSummary.monthlyNet, isStealth)}
+                          </div>
+                        </div>
+                        <div className="dh-stat-cell">
+                          <div className="dh-stat-label">Pengeluaran Hari Ini</div>
+                          <div className="dh-stat-val tabular">
+                            {formatRupiah(financeSummary.todayExpense, isStealth)}
+                          </div>
+                        </div>
+                        <div className="dh-stat-cell">
+                          <div className="dh-stat-label">Pemasukan Bulan Ini</div>
+                          <div className="dh-stat-val tabular">
+                            {formatRupiah(financeSummary.monthlyIncome, isStealth)}
+                          </div>
+                        </div>
+                        <div className="dh-stat-cell">
+                          <div className="dh-stat-label">Tabungan / Goals Modal Usaha</div>
+                          <div className="dh-stat-val tabular">
+                            {formatRupiah(financeSummary.goalsTotal, isStealth)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {financeSummary.topBudgetAlert ? (
+                        <div className="dh-state-box badge-amber tabular" style={{ fontSize: '0.86rem' }}>
+                          Pos anggaran tertinggi: <strong>{financeSummary.topBudgetAlert.categoryName}</strong>{' '}
+                          terpakai {financeSummary.topBudgetAlert.percent}% (
+                          {formatRupiah(financeSummary.topBudgetAlert.spent, isStealth)} dari{' '}
+                          {formatRupiah(financeSummary.topBudgetAlert.limit, isStealth)}).
+                        </div>
+                      ) : null}
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
+                        <button
+                          type="button"
+                          onClick={() => refreshFinanceSummary(financeConfig)}
+                          className="dh-btn"
+                        >
+                          Segarkan Data Kas
+                        </button>
+                        <button
+                          type="button"
+                          onClick={toggleStealth}
+                          className="dh-btn"
+                        >
+                          {isStealth ? 'Tampilkan Angka Rupiah' : 'Sensor Angka Rupiah (B)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFinanceDialogOpen(true)}
+                          className="dh-btn"
+                        >
+                          Pengaturan Koneksi
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              </section>
+            ) : null}
+
+            {/* =========================================================
+                VIEW 3: QURAN PWA (Dedicated Daily Wirid & Offline Reader)
+               ========================================================= */}
+            {activeView === 'quran' ? (
+              <section aria-labelledby="quran-view-heading">
+                <div className="subview-bar stagger-in" style={{ '--i': 0 } as React.CSSProperties}>
+                  <button
+                    type="button"
+                    onClick={() => navigateToView('home', 'backward')}
+                    className="dh-back-btn"
+                  >
+                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                      <path
+                        d="M12.5 4.5L7 10L12.5 15.5"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span>Beranda</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => setEditingQuranUrl((v) => !v)}
                     className="dh-btn"
                   >
-                    {editingQuranUrl ? 'Tutup Tautan' : 'Atur URL'}
+                    {editingQuranUrl ? 'Sembunyikan Pengaturan URL' : 'Atur URL Web AlQuranPWA'}
                   </button>
                 </div>
 
+                <div className="stagger-in" style={{ '--i': 1, marginBottom: '1.1rem' } as React.CSSProperties}>
+                  <h1 id="quran-view-heading" className="subview-h1">
+                    Rutinitas Quran PWA
+                  </h1>
+                  <p className="subview-sub tabular">
+                    Hari ini selesai {completedQuranTodayCount}/3 bacaan • Konsisten {quranStreakDays} hari berturut-turut • Waktu baca menyesuaikan {todayMeta.title}.
+                  </p>
+                </div>
+
                 {editingQuranUrl ? (
-                  <div className="dh-field" style={{ marginBottom: '0.85rem' }}>
-                    <label htmlFor={quranUrlInputId} className="dh-label">
-                      URL Web AlQuranPWA (opsional untuk membuka aplikasi penuh)
-                    </label>
-                    <input
-                      id={quranUrlInputId}
-                      type="url"
-                      value={externalQuranUrl}
-                      onChange={(e) => {
-                        setExternalQuranUrl(e.target.value);
-                        try {
-                          localStorage.setItem(QURAN_URL_STORAGE_KEY, e.target.value.trim());
-                        } catch {
-                          // Ignore storage error
-                        }
-                      }}
-                      placeholder="https://alquran-lar.vercel.app"
-                      className="dh-input"
-                    />
+                  <div className="dh-card stagger-in" style={{ '--i': 2, marginBottom: '1rem' } as React.CSSProperties}>
+                    <div className="dh-field">
+                      <label htmlFor={quranUrlInputId} className="dh-label">
+                        Alamat Web AlQuranPWA (opsional untuk membuka aplikasi penuh)
+                      </label>
+                      <input
+                        id={quranUrlInputId}
+                        type="url"
+                        value={externalQuranUrl}
+                        onChange={(e) => {
+                          setExternalQuranUrl(e.target.value);
+                          try {
+                            localStorage.setItem(QURAN_URL_STORAGE_KEY, e.target.value.trim());
+                          } catch {
+                            // Ignore storage error
+                          }
+                        }}
+                        placeholder="https://alquran-lar.vercel.app"
+                        className="dh-input"
+                      />
+                    </div>
                   </div>
                 ) : null}
 
-                <div className="dh-routine-list">
-                  {QURAN_ROUTINES.map((routine) => {
-                    const checked = Boolean(dayQuranChecks[routine.id]);
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                  {QURAN_ROUTINES.map((routine, idx) => {
+                    const checked = Boolean(todayQuranRecord[routine.id]);
                     return (
-                      <div key={routine.id} className="dh-routine-card">
-                        <label
+                      <div
+                        key={routine.id}
+                        className="dh-card stagger-in"
+                        style={{ '--i': idx + 2 } as React.CSSProperties}
+                      >
+                        <div
                           style={{
                             display: 'flex',
-                            alignItems: 'flex-start',
-                            gap: '0.65rem',
-                            minHeight: '44px',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '0.85rem',
                           }}
                         >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleQuranRoutine(routine.id)}
-                            className="dh-checkbox"
-                          />
-                          <span style={{ flex: 1 }}>
-                            <div
-                              style={{
-                                fontWeight: 750,
-                                fontSize: '0.94rem',
-                                textDecoration: checked ? 'line-through' : 'none',
-                              }}
-                            >
-                              {routine.title}
-                            </div>
-                            <div className="dh-obsidian-tags" style={{ marginTop: '0.4rem' }}>
-                              <span className="dh-obsidian-tag">{routine.surahLabel}</span>
-                              <span className="dh-obsidian-tag">
-                                {getRoutineTimingForShift(routine, ownerShiftInfo.code)}
-                              </span>
-                            </div>
-                          </span>
-                        </label>
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              gap: '0.75rem',
+                              flex: '1 1 240px',
+                              minHeight: '44px',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleQuranRoutine(routine.id, jakartaNow.isoDate)}
+                              className="dh-checkbox"
+                            />
+                            <span>
+                              <div
+                                style={{
+                                  fontSize: '1.05rem',
+                                  fontWeight: 750,
+                                  textDecoration: checked ? 'line-through' : 'none',
+                                }}
+                              >
+                                {routine.title}
+                              </div>
+                              <div className="dh-obsidian-tags" style={{ marginTop: '0.45rem' }}>
+                                <span className="dh-obsidian-tag">{routine.surahLabel}</span>
+                                <span className="dh-obsidian-tag">
+                                  {getRoutineTimingForShift(routine, todayShiftInfo.code)}
+                                </span>
+                              </div>
+                            </span>
+                          </label>
 
-                        <div className="dh-routine-bottom">
-                          <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                            {checked ? 'Tercatat tuntas hari ini' : 'Belum ditandai selesai'}
-                          </span>
                           <button
                             type="button"
                             onClick={() => setActiveReaderRoutine(routine)}
                             className="dh-btn dh-btn-primary"
-                            style={{ borderRadius: '999px' }}
                           >
-                            Baca Surat
+                            Baca Surat Sekarang
                           </button>
                         </div>
                       </div>
                     );
                   })}
                 </div>
-              </div>
+              </section>
+            ) : null}
 
-              {/* Lar Finance Card */}
-              <div className="dh-card">
-                <div className="dh-card-head">
-                  <div className="dh-card-head-left">
-                    <span className="dh-blue-tile" aria-hidden="true">
-                      RP
-                    </span>
-                    <div>
-                      <h2 className="dh-card-title">Kas Lar Finance</h2>
-                      <p className="dh-card-sub">
-                        {financeSummary
-                          ? `${financeSummary.monthLabel} • Sinkron ${financeSummary.fetchedAt} WIB`
-                          : 'Pantau sisa anggaran & tabungan modal usaha'}
-                      </p>
-                    </div>
-                  </div>
+            {/* =========================================================
+                VIEW 4: DITYA TOOLS (Dedicated Ad-Free Utility Launcher)
+               ========================================================= */}
+            {activeView === 'tools' ? (
+              <section aria-labelledby="tools-view-heading">
+                <div className="subview-bar stagger-in" style={{ '--i': 0 } as React.CSSProperties}>
+                  <button
+                    type="button"
+                    onClick={() => navigateToView('home', 'backward')}
+                    className="dh-back-btn"
+                  >
+                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                      <path
+                        d="M12.5 4.5L7 10L12.5 15.5"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span>Beranda</span>
+                  </button>
+
                   <a
-                    href={LAR_FINANCE_WEB_URL}
+                    href={DITYA_TOOLS_WEB_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="dh-btn"
+                    className="dh-btn dh-btn-primary"
                   >
-                    Buka App
+                    Buka Web Ditya Tools Penuh
                   </a>
                 </div>
 
-                {!financeConfig ? (
-                  <div className="dh-state-box">
-                    <div className="dh-obsidian-tags" style={{ marginBottom: '0.6rem' }}>
-                      <span className="dh-obsidian-tag">Read-Only Sync</span>
-                      <span className="dh-obsidian-tag">Stealth Mode Ready</span>
-                    </div>
-                    <p style={{ fontSize: '0.86rem', marginBottom: '0.8rem', color: 'var(--text-secondary)' }}>
-                      Belum terhubung ke Supabase Lar Finance. Sambungkan URL project &amp; Anon Key
-                      agar saldo bersih, pengeluaran harian, dan progres modal usaha tampil otomatis.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setFinanceDialogOpen(true)}
-                      className="dh-btn dh-btn-primary"
-                      style={{ borderRadius: '999px' }}
-                    >
-                      Hubungkan Supabase Lar Finance
-                    </button>
-                  </div>
-                ) : financeLoading ? (
-                  <div className="dh-state-box" role="status" aria-live="polite">
-                    Memuat transaksi dan anggaran bulan berjalan dari Supabase Lar Finance...
-                  </div>
-                ) : financeError ? (
-                  <div className="dh-state-box dh-state-error" role="alert">
-                    <p style={{ fontSize: '0.86rem', marginBottom: '0.7rem' }}>{financeError}</p>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                      <button
-                        type="button"
-                        onClick={() => refreshFinanceSummary(financeConfig)}
-                        className="dh-btn"
-                      >
-                        Muat Ulang
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFinanceDialogOpen(true)}
-                        className="dh-btn dh-btn-primary"
-                      >
-                        Hubungkan Ulang
-                      </button>
-                    </div>
-                  </div>
-                ) : financeSummary ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
-                    <div className="dh-finance-grid">
-                      <div className="dh-stat-cell">
-                        <div className="dh-stat-label">Selisih Kas Bulan Ini</div>
-                        <div className="dh-stat-val tabular">
-                          {formatRupiah(financeSummary.monthlyNet, isStealth)}
-                        </div>
-                      </div>
-                      <div className="dh-stat-cell">
-                        <div className="dh-stat-label">Keluar Hari Ini</div>
-                        <div className="dh-stat-val tabular">
-                          {formatRupiah(financeSummary.todayExpense, isStealth)}
-                        </div>
-                      </div>
-                      <div className="dh-stat-cell">
-                        <div className="dh-stat-label">Pemasukan Bulan Ini</div>
-                        <div className="dh-stat-val tabular">
-                          {formatRupiah(financeSummary.monthlyIncome, isStealth)}
-                        </div>
-                      </div>
-                      <div className="dh-stat-cell">
-                        <div className="dh-stat-label">Tabungan / Goals</div>
-                        <div className="dh-stat-val tabular">
-                          {formatRupiah(financeSummary.goalsTotal, isStealth)}
-                        </div>
-                      </div>
-                    </div>
-
-                    {financeSummary.topBudgetAlert ? (
-                      <div className="dh-state-box badge-amber tabular" style={{ fontSize: '0.83rem' }}>
-                        Pos anggaran tertinggi: <strong>{financeSummary.topBudgetAlert.categoryName}</strong>{' '}
-                        terpakai {financeSummary.topBudgetAlert.percent}% (
-                        {formatRupiah(financeSummary.topBudgetAlert.spent, isStealth)} dari{' '}
-                        {formatRupiah(financeSummary.topBudgetAlert.limit, isStealth)}).
-                      </div>
-                    ) : null}
-
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                      <button
-                        type="button"
-                        onClick={() => refreshFinanceSummary(financeConfig)}
-                        className="dh-btn"
-                      >
-                        Segarkan Kas
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFinanceDialogOpen(true)}
-                        className="dh-btn"
-                      >
-                        Pengaturan Koneksi
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </section>
-
-          {/* Section 3: Full Warehouse Shift Roster */}
-          <section
-            id="jadwal"
-            ref={rosterSectionRef}
-            className="dh-roster-section"
-            aria-labelledby="roster-heading"
-          >
-            <div className="dh-sec-bar">
-              <div>
-                <h2 id="roster-heading" className="dh-sec-heading">
-                  Daftar Penuh Personel Shift ({formatDateIdShort(selectedDate)})
-                </h2>
-                <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                  Ketuk kartu siapa saja untuk membandingkan jadwal penuh sebulan dengan jadwal lu.
-                </p>
-              </div>
-              <span className="dh-shift-mini badge-cobalt tabular">
-                {totalFilteredCount} personel aktif
-              </span>
-            </div>
-
-            <div
-              role="tablist"
-              aria-label="Filter shift pada tanggal terpilih"
-              className="dh-tablist"
-            >
-              {(
-                [
-                  { id: '1', label: `Shift 1 (06-14)`, count: shiftCountsOnDate['1'] },
-                  { id: '2', label: `Shift 2 (14-22)`, count: shiftCountsOnDate['2'] },
-                  { id: '3', label: `Shift 3 (22-06)`, count: shiftCountsOnDate['3'] },
-                  { id: 'MID_BACKUP', label: `MID & Backup`, count: shiftCountsOnDate.MID_BACKUP },
-                  { id: 'OFF', label: `Sedang OFF`, count: shiftCountsOnDate.OFF },
-                  { id: 'ALL', label: `Semua`, count: shiftCountsOnDate.ALL },
-                ] as Array<{ id: RosterTabFilter; label: string; count: number }>
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={rosterTab === tab.id}
-                  onClick={() => setRosterTab(tab.id)}
-                  className="dh-tab tabular"
-                >
-                  <span>{tab.label}</span>
-                  <span>({tab.count})</span>
-                </button>
-              ))}
-            </div>
-
-            <div className="dh-filter-bar">
-              <div className="dh-field">
-                <label htmlFor={whSelectId} className="dh-label">
-                  Area Gudang
-                </label>
-                <select
-                  id={whSelectId}
-                  value={warehouseFilter}
-                  onChange={(e) => setWarehouseFilter(e.target.value)}
-                  className="dh-select"
-                >
-                  <option value="ALL_WH">Semua Gudang (WH-A, WH-CE, All)</option>
-                  {warehouseOptions.map((wh) => (
-                    <option key={wh} value={wh}>
-                      {wh === 'WH-A' ? 'WH-A (Gudang Utama Lu)' : wh}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="dh-field">
-                <label htmlFor={groupSelectId} className="dh-label">
-                  Grup Kerja
-                </label>
-                <select
-                  id={groupSelectId}
-                  value={groupFilter}
-                  onChange={(e) => setGroupFilter(e.target.value)}
-                  className="dh-select"
-                >
-                  <option value="ALL_GROUPS">Semua Grup (A s/d H &amp; Non)</option>
-                  {groupOptions.map((grp) => (
-                    <option key={grp} value={grp}>
-                      {grp === OWNER_GROUP ? `${grp} (Tim Group C Lu)` : grp}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {!isDateInDataset ? (
-              <div className="dh-card" style={{ marginTop: '1rem' }}>
-                <p style={{ fontSize: '0.9rem', marginBottom: '0.8rem' }}>
-                  Tanggal <strong>{formatDateIdLong(selectedDate)}</strong> belum ada di file jadwal
-                  Excel yang dimuat ({dataset.dates[0]} s/d {dataset.dates[dataset.dates.length - 1]}).
-                  Unggah file jadwal bulan terbaru untuk melihat daftar penuh personel gudang.
-                </p>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                  <button
-                    type="button"
-                    onClick={() => setImportDialogOpen(true)}
-                    className="dh-btn dh-btn-primary"
-                  >
-                    Unggah File Excel Baru
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectDate(dataset.dates[dataset.dates.length - 1])}
-                    className="dh-btn"
-                  >
-                    Lihat Tanggal Terakhir di File
-                  </button>
+                <div className="stagger-in" style={{ '--i': 1, marginBottom: '1rem' } as React.CSSProperties}>
+                  <h1 id="tools-view-heading" className="subview-h1">
+                    Ditya Tools
+                  </h1>
+                  <p className="subview-sub">
+                    Kumpulan utilitas browser bebas iklan untuk mengolah berkas PDF, foto dokumen WH, maupun tugas kuliah UT.
+                  </p>
                 </div>
-              </div>
-            ) : filteredGroupedPeople.length === 0 ? (
-              <div className="dh-card" style={{ marginTop: '1rem' }}>
-                <p style={{ fontSize: '0.9rem', marginBottom: '0.8rem' }}>
-                  Tidak ada personel yang cocok dengan kombinasi shift dan pencarian saat ini.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setWarehouseFilter('ALL_WH');
-                    setGroupFilter('ALL_GROUPS');
-                    setRosterTab('ALL');
-                  }}
-                  className="dh-btn dh-btn-primary"
+
+                <div
+                  role="tablist"
+                  aria-label="Filter kategori Ditya Tools"
+                  className="dh-tablist stagger-in"
+                  style={{ '--i': 2, marginBottom: '0.85rem' } as React.CSSProperties}
                 >
-                  Reset Semua Filter
-                </button>
-              </div>
-            ) : (
-              <div className="dh-role-groups">
-                {filteredGroupedPeople.map(([roleName, people]) => (
-                  <div key={roleName}>
-                    <div className="dh-role-heading">
-                      <h3 className="dh-role-title">{roleName}</h3>
-                      <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }} className="tabular">
-                        {people.length} orang
+                  {(
+                    [
+                      { id: 'ALL', label: 'Semua (7)' },
+                      { id: 'PDF', label: 'PDF (3)' },
+                      { id: 'Gambar', label: 'Gambar (2)' },
+                      { id: 'Tautan', label: 'Tautan (2)' },
+                    ] as Array<{ id: ToolCategoryFilter; label: string }>
+                  ).map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={toolFilter === cat.id}
+                      onClick={() => runViewTransition('tab', () => setToolFilter(cat.id))}
+                      className="dh-tab"
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="dh-tools-grid">
+                  {filteredTools.map((tool, idx) => (
+                    <a
+                      key={tool.id}
+                      href={tool.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="dh-tool-card stagger-in"
+                      style={{ '--i': idx + 2 } as React.CSSProperties}
+                    >
+                      <div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '0.5rem',
+                          }}
+                        >
+                          <span style={{ fontSize: '1rem', fontWeight: 750 }}>{tool.name}</span>
+                          <span className="dh-obsidian-tag">{tool.category}</span>
+                        </div>
+                        <p
+                          style={{
+                            fontSize: '0.84rem',
+                            color: 'var(--text-secondary)',
+                            marginTop: '0.45rem',
+                          }}
+                        >
+                          {tool.purpose}
+                        </p>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: '0.82rem',
+                          fontWeight: 700,
+                          color: 'var(--cobalt-tint-text)',
+                        }}
+                      >
+                        Jalankan Tool
                       </span>
-                    </div>
-
-                    <div className="dh-people-grid">
-                      {people.map((person) => {
-                        const pShift = person.shifts[selectedDate] || '';
-                        const pMeta = getShiftMeta(pShift);
-                        const isOwner = person.name.toLowerCase().includes('gilar wahiditya');
-                        const isSameGroup = person.group === OWNER_GROUP;
-
-                        return (
-                          <button
-                            key={person.id}
-                            type="button"
-                            onClick={() => setSelectedPerson(person)}
-                            data-owner={isOwner ? 'true' : 'false'}
-                            className="dh-person-card"
-                          >
-                            <div className="dh-person-top">
-                              <span className="dh-person-left">
-                                <span
-                                  className={`dh-avatar-init ${isSameGroup ? 'dh-violet-tile' : ''}`}
-                                  aria-hidden="true"
-                                >
-                                  {getInitials(person.name)}
-                                </span>
-                                <span>
-                                  <div className="dh-person-name">
-                                    {person.name}
-                                    {isOwner ? ' (Lu)' : ''}
-                                  </div>
-                                  <div className="dh-person-sub">{person.position}</div>
-                                </span>
-                              </span>
-                              <span className={`dh-shift-mini tabular ${shiftBadgeClass(pShift)}`}>
-                                {pMeta.shortLabel}
-                              </span>
-                            </div>
-
-                            <div className="dh-obsidian-tags">
-                              <span className="dh-obsidian-tag">{person.warehouse}</span>
-                              <span className="dh-obsidian-tag">
-                                {isSameGroup ? `${person.group} • Tim Lu` : person.group}
-                              </span>
-                              {person.company ? (
-                                <span className="dh-obsidian-tag">{person.company}</span>
-                              ) : null}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Section 4: Ditya Tools Launchpad */}
-          <section id="tools" style={{ marginTop: '1.6rem' }} aria-labelledby="tools-heading">
-            <div className="dh-sec-bar">
-              <div>
-                <h2 id="tools-heading" className="dh-sec-heading">
-                  Pintasan Cepat Ditya Tools
-                </h2>
-                <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                  Utilitas harian bebas iklan untuk dokumen gudang WH maupun modul kuliah UT.
-                </p>
-              </div>
-              <a
-                href={DITYA_TOOLS_WEB_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="dh-sec-link"
-              >
-                <span>Buka Semua Tools</span>
-              </a>
-            </div>
-
-            <div className="dh-tools-grid">
-              {DITYA_TOOL_SHORTCUTS.map((tool) => (
-                <a
-                  key={tool.id}
-                  href={tool.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="dh-tool-card"
-                >
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', alignItems: 'center' }}>
-                      <span style={{ fontWeight: 750, fontSize: '0.95rem' }}>{tool.name}</span>
-                      <span className="dh-obsidian-tag">{tool.category}</span>
-                    </div>
-                    <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.4rem' }}>
-                      {tool.purpose}
-                    </p>
-                  </div>
-                  <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--cobalt-tint-text)' }}>
-                    Jalankan Tool
-                  </span>
-                </a>
-              ))}
-            </div>
-          </section>
+                    </a>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+          </div>
         </main>
 
         <footer className="dh-footer">
-          <span>Ditya Hub • Ruang kendali pribadi Gilar Wahiditya Eka Putra (WH-A Group C)</span>
-          <span className="tabular">Data aktif: {dataset.label}</span>
+          <span>Ditya Hub • Ruang kendali pribadi Gilar Wahiditya Eka Putra</span>
+          <span className="tabular">{dataset.label}</span>
         </footer>
       </div>
 
-      {/* Curved Bottom Bar with Center Elevated Royal-Blue '+' Button (Modeled on Reference Image) */}
-      <nav className="dh-dock" aria-label="Navigasi layar bawah">
-        <a
-          href="#beranda"
-          className="dh-dock-item"
-          aria-current={activeNavSection === 'beranda' ? 'true' : undefined}
-          onClick={() => setActiveNavSection('beranda')}
-        >
-          <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path
-              d="M3 8.5L10 3L17 8.5V16.5H12.2V11.8H7.8V16.5H3V8.5Z"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span>Shift</span>
-        </a>
-
-        <a
-          href="#ritme"
-          className="dh-dock-item"
-          aria-current={activeNavSection === 'ritme' ? 'true' : undefined}
-          onClick={() => setActiveNavSection('ritme')}
-        >
-          <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <circle cx="10" cy="10" r="6.8" stroke="currentColor" strokeWidth="1.7" />
-            <path
-              d="M10 6.2V10.2L12.8 12"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-            />
-          </svg>
-          <span>Ritme</span>
-        </a>
-
-        <div className="dh-dock-fab-wrap">
-          <button
-            type="button"
-            onClick={() => setImportDialogOpen(true)}
-            className="dh-dock-fab"
-            aria-label="Unggah atau perbarui jadwal Excel WH"
-            title="Unggah jadwal Excel WH"
-          >
-            <svg width="22" height="22" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path
-                d="M10 4.2V15.8M4.2 10H15.8"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
-        </div>
-
-        <a
-          href="#jadwal"
-          className="dh-dock-item"
-          aria-current={activeNavSection === 'jadwal' ? 'true' : undefined}
-          onClick={() => setActiveNavSection('jadwal')}
-        >
-          <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <circle cx="7.5" cy="7" r="2.6" stroke="currentColor" strokeWidth="1.6" />
-            <circle cx="13.5" cy="7.8" r="2.1" stroke="currentColor" strokeWidth="1.6" />
-            <path
-              d="M3 15.8C3 13.4 5 11.8 7.5 11.8C10 11.8 12 13.4 12 15.8M12.2 15.8C12.4 14 13.7 12.8 15.6 12.8C16.5 12.8 17.3 13.1 17.8 13.7"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-            />
-          </svg>
-          <span>Personel</span>
-        </a>
-
-        <a
-          href="#tools"
-          className="dh-dock-item"
-          aria-current={activeNavSection === 'tools' ? 'true' : undefined}
-          onClick={() => setActiveNavSection('tools')}
-        >
-          <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <rect x="3.2" y="3.2" width="5.6" height="5.6" rx="1.4" stroke="currentColor" strokeWidth="1.6" />
-            <rect x="11.2" y="3.2" width="5.6" height="5.6" rx="1.4" stroke="currentColor" strokeWidth="1.6" />
-            <rect x="3.2" y="11.2" width="5.6" height="5.6" rx="1.4" stroke="currentColor" strokeWidth="1.6" />
-            <rect x="11.2" y="11.2" width="5.6" height="5.6" rx="1.4" stroke="currentColor" strokeWidth="1.6" />
-          </svg>
-          <span>Tools</span>
-        </a>
+      {/* Liquid Glass Element #2: Persistent iOS 27 Bottom Dock with Morphing Active Pill */}
+      <nav className="ios-dock" aria-label="Navigasi ruang utama">
+        {(
+          [
+            {
+              id: 'home',
+              label: 'Beranda',
+              icon: (
+                <path
+                  d="M3.2 8.6L10 3.2L16.8 8.6V16.5H12.2V12H7.8V16.5H3.2V8.6Z"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinejoin="round"
+                />
+              ),
+            },
+            {
+              id: 'shift',
+              label: 'Jadwal',
+              icon: (
+                <>
+                  <rect x="3.2" y="4.5" width="13.6" height="12.3" rx="2.6" stroke="currentColor" strokeWidth="1.7" />
+                  <path d="M7 3V6M13 3V6M3.2 8.4H16.8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+                </>
+              ),
+            },
+            {
+              id: 'finance',
+              label: 'Finance',
+              icon: (
+                <>
+                  <rect x="2.8" y="5" width="14.4" height="10.5" rx="2.6" stroke="currentColor" strokeWidth="1.7" />
+                  <path d="M2.8 8.5H17.2M13 11.8H15" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+                </>
+              ),
+            },
+            {
+              id: 'quran',
+              label: 'Quran',
+              icon: (
+                <path
+                  d="M3.5 5.8C3.5 4.8 4.3 4 5.3 4H9.2C9.8 4 10 4.4 10 5V16C10 15.4 9.6 15 9 15H5.3C4.3 15 3.5 14.2 3.5 13.2V5.8ZM16.5 5.8C16.5 4.8 15.7 4 14.7 4H10.8C10.2 4 10 4.4 10 5V16C10 15.4 10.4 15 11 15H14.7C15.7 15 16.5 14.2 16.5 13.2V5.8Z"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                />
+              ),
+            },
+            {
+              id: 'tools',
+              label: 'Tools',
+              icon: (
+                <>
+                  <rect x="3.3" y="3.3" width="5.4" height="5.4" rx="1.3" stroke="currentColor" strokeWidth="1.6" />
+                  <rect x="11.3" y="3.3" width="5.4" height="5.4" rx="1.3" stroke="currentColor" strokeWidth="1.6" />
+                  <rect x="3.3" y="11.3" width="5.4" height="5.4" rx="1.3" stroke="currentColor" strokeWidth="1.6" />
+                  <rect x="11.3" y="11.3" width="5.4" height="5.4" rx="1.3" stroke="currentColor" strokeWidth="1.6" />
+                </>
+              ),
+            },
+          ] as Array<{ id: HubView; label: string; icon: React.ReactNode }>
+        ).map((item) => {
+          const current = activeView === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={current ? 'page' : undefined}
+              onClick={() => navigateToView(item.id)}
+              className="ios-dock-btn"
+            >
+              {current ? <span className="ios-dock-pill-bg" aria-hidden="true" /> : null}
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                {item.icon}
+              </svg>
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
       </nav>
 
       {/* Modals */}
@@ -1564,10 +1919,10 @@ export const App: React.FC = () => {
         routine={activeReaderRoutine}
         externalQuranUrl={externalQuranUrl}
         isCheckedToday={
-          activeReaderRoutine ? Boolean(dayQuranChecks[activeReaderRoutine.id]) : false
+          activeReaderRoutine ? Boolean(todayQuranRecord[activeReaderRoutine.id]) : false
         }
         onToggleCheckedToday={() => {
-          if (activeReaderRoutine) toggleQuranRoutine(activeReaderRoutine.id);
+          if (activeReaderRoutine) toggleQuranRoutine(activeReaderRoutine.id, jakartaNow.isoDate);
         }}
         onClose={() => setActiveReaderRoutine(null)}
       />

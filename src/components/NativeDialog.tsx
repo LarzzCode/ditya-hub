@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useCallback, useEffect, useId, useRef } from 'react';
 
 interface NativeDialogProps {
   open: boolean;
@@ -6,6 +6,25 @@ interface NativeDialogProps {
   title: string;
   subtitle?: string;
   children: React.ReactNode;
+}
+
+let cachedDisplayTransitionSupport: boolean | undefined;
+function supportsTopLayerExit(): boolean {
+  if (typeof window === 'undefined' || !document.body) return false;
+  if (!window.CSS?.supports?.('overlay', 'auto')) return false;
+  if (cachedDisplayTransitionSupport !== undefined) return cachedDisplayTransitionSupport;
+  if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete')) {
+    cachedDisplayTransitionSupport = false;
+    return false;
+  }
+  const probe = document.createElement('div');
+  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+  document.body.appendChild(probe);
+  void getComputedStyle(probe).display;
+  probe.style.display = 'none';
+  cachedDisplayTransitionSupport = getComputedStyle(probe).display === 'block';
+  probe.remove();
+  return cachedDisplayTransitionSupport;
 }
 
 export const NativeDialog: React.FC<NativeDialogProps> = ({
@@ -18,17 +37,41 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
   const pressedOutsideRef = useRef(false);
+  const closingRef = useRef(false);
+
+  const requestAnimatedClose = useCallback(async () => {
+    const dialog = dialogRef.current;
+    if (!dialog || !dialog.open || closingRef.current) return;
+    closingRef.current = true;
+
+    if (!supportsTopLayerExit()) {
+      dialog.setAttribute('data-closing', '');
+      const animations = dialog.getAnimations({ subtree: true });
+      if (animations.length > 0) {
+        await Promise.race([
+          Promise.allSettled(animations.map((a) => a.finished)),
+          new Promise((resolve) => window.setTimeout(resolve, 260)),
+        ]);
+      }
+      dialog.removeAttribute('data-closing');
+    }
+
+    closingRef.current = false;
+    if (dialog.open) dialog.close();
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
     if (open && !dialog.open) {
+      dialog.removeAttribute('data-closing');
+      closingRef.current = false;
       dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
+    } else if (!open && dialog.open && !closingRef.current) {
+      void requestAnimatedClose();
     }
-  }, [open]);
+  }, [open, requestAnimatedClose]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -36,12 +79,19 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
 
     const handleNativeClose = () => {
       dialog.returnValue = '';
+      dialog.removeAttribute('data-closing');
+      closingRef.current = false;
       onClose();
     };
 
-    dialog.addEventListener('close', handleNativeClose);
+    const handleCancel = (e: Event) => {
+      e.preventDefault();
+      void requestAnimatedClose();
+    };
 
-    // Fallback light-dismiss for Safari / browsers without HTMLDialogElement.prototype.closedBy
+    dialog.addEventListener('close', handleNativeClose);
+    dialog.addEventListener('cancel', handleCancel);
+
     const hasNativeClosedBy = 'closedBy' in HTMLDialogElement.prototype;
     const isOutside = (e: PointerEvent) => {
       const r = dialog.getBoundingClientRect();
@@ -54,7 +104,7 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
 
     const handlePointerUp = (e: PointerEvent) => {
       if (pressedOutsideRef.current && isOutside(e)) {
-        dialog.close();
+        void requestAnimatedClose();
       }
       pressedOutsideRef.current = false;
     };
@@ -66,12 +116,13 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
 
     return () => {
       dialog.removeEventListener('close', handleNativeClose);
+      dialog.removeEventListener('cancel', handleCancel);
       if (!hasNativeClosedBy) {
         dialog.removeEventListener('pointerdown', handlePointerDown);
         dialog.removeEventListener('pointerup', handlePointerUp);
       }
     };
-  }, [onClose]);
+  }, [onClose, requestAnimatedClose]);
 
   return (
     <dialog
@@ -90,9 +141,9 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => dialogRef.current?.close()}
+            onClick={() => void requestAnimatedClose()}
             className="dh-icon-btn"
-            aria-label="Tutup dialog"
+            aria-label="Tutup jendela"
           >
             <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
               <path
