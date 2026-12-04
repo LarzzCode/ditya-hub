@@ -51,6 +51,9 @@ import { ScheduleImportDialog } from './components/ScheduleImportDialog';
 import { FinanceConnectDialog } from './components/FinanceConnectDialog';
 import { PersonDetailDialog } from './components/PersonDetailDialog';
 import { QuranQuickReaderDialog } from './components/QuranQuickReaderDialog';
+import { SpotlightDialog } from './components/SpotlightDialog';
+import { fetchPilangsariWeather, type CommuteWeatherSummary } from './lib/commuteWeather';
+import type { SpotlightAction, SpotlightContext } from './lib/spotlightEngine';
 
 const CUSTOM_SCHEDULE_STORAGE_KEY = 'ditya-hub-custom-schedule-v1';
 const RHYTHM_CHECK_STORAGE_KEY = 'ditya-hub-rhythm-checks-v1';
@@ -235,9 +238,17 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const [spotlightOpen, setSpotlightOpen] = useState(false);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== 'b' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSpotlightOpen((prev) => !prev);
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -248,6 +259,14 @@ export const App: React.FC = () => {
       ) {
         return;
       }
+
+      if (e.key === '/') {
+        e.preventDefault();
+        setSpotlightOpen(true);
+        return;
+      }
+
+      if (e.key.toLowerCase() !== 'b') return;
       e.preventDefault();
       toggleStealth();
     };
@@ -920,11 +939,92 @@ export const App: React.FC = () => {
       ? 'Tema: Terang'
       : 'Tema: Sistem';
 
-  const handleCycleScheme = () => {
+  const handleCycleScheme = useCallback(() => {
     const next: ColorSchemePref =
       schemePref === 'dark' ? 'light' : schemePref === 'light' ? 'system' : 'dark';
     applySchemePref(next);
-  };
+  }, [applySchemePref, schemePref]);
+
+  // Feature #1: Pilangsari <-> WH-A Commute Weather Radar
+  const [commuteWeather, setCommuteWeather] = useState<CommuteWeatherSummary | null>(null);
+  const currentHourWib = Math.floor(jakartaNow.minuteOfDay / 60);
+  const tomorrowIsoWib = useMemo(
+    () => addDaysIso(jakartaNow.isoDate, 1),
+    [jakartaNow.isoDate]
+  );
+
+  useEffect(() => {
+    let active = true;
+    void fetchPilangsariWeather(
+      todayShiftInfo.code,
+      jakartaNow.isoDate,
+      tomorrowIsoWib,
+      currentHourWib
+    ).then((summary) => {
+      if (active) setCommuteWeather(summary);
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentHourWib, jakartaNow.isoDate, todayShiftInfo.code, tomorrowIsoWib]);
+
+  // Feature #2: Spotlight Search Context & Action Executor
+  const spotlightContext = useMemo<SpotlightContext>(
+    () => ({
+      dataset,
+      todayIso: jakartaNow.isoDate,
+      tomorrowIso: tomorrowIsoWib,
+      financeSummary,
+      isStealth,
+      remindersEnabled,
+    }),
+    [dataset, financeSummary, isStealth, jakartaNow.isoDate, remindersEnabled, tomorrowIsoWib]
+  );
+
+  const handleExecuteSpotlightAction = useCallback(
+    (action: SpotlightAction) => {
+      switch (action.type) {
+        case 'navigate':
+          navigateToView(action.view);
+          break;
+        case 'person': {
+          const person = dataset.people.find((p) => p.id === action.personId) || null;
+          setSelectedDate(action.dateIso);
+          if (person) {
+            navigateToView('shift');
+            setShiftSubTab('warehouse_roster');
+            setSelectedPerson(person);
+          }
+          break;
+        }
+        case 'roster_filter':
+          setSelectedDate(action.dateIso);
+          setRosterTab(action.rosterTab);
+          setShiftSubTab('warehouse_roster');
+          navigateToView('shift');
+          break;
+        case 'quran_reader': {
+          const found = QURAN_ROUTINES.find((r) => r.id === action.routineId) || null;
+          navigateToView('quran');
+          if (found) setActiveReaderRoutine(found);
+          break;
+        }
+        case 'external_url':
+          window.open(action.url, '_blank', 'noopener,noreferrer');
+          break;
+        case 'toggle_stealth':
+          toggleStealth();
+          break;
+        case 'cycle_theme':
+          handleCycleScheme();
+          break;
+        case 'toggle_reminders':
+          void handleToggleReminders();
+          break;
+      }
+    },
+    [dataset.people, handleCycleScheme, handleToggleReminders, navigateToView, toggleStealth]
+  );
 
   const isViewingToday = selectedDate === jakartaNow.isoDate;
   const todayQuranRecord = quranChecks[jakartaNow.isoDate] || {};
@@ -952,6 +1052,19 @@ export const App: React.FC = () => {
           </div>
 
           <div className="ios-top-actions">
+            <button
+              type="button"
+              onClick={() => setSpotlightOpen(true)}
+              aria-label="Buka Spotlight pencarian cepat (Ctrl+K)"
+              title="Spotlight pencarian cepat (Ctrl+K atau /)"
+              className="ios-round-btn"
+            >
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="9" cy="9" r="5.5" stroke="currentColor" strokeWidth="1.7" />
+                <path d="M13.2 13.2L17 17" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+              </svg>
+            </button>
+
             <button
               type="button"
               onClick={toggleStealth}
@@ -1072,6 +1185,29 @@ export const App: React.FC = () => {
                       {remindersEnabled ? 'Pengingat Aktif' : 'Aktifkan Pengingat'}
                     </button>
                   </div>
+
+                  {commuteWeather && commuteWeather.slots.length > 0 ? (
+                    <div className="dh-weather-row">
+                      <div className="dh-weather-slots">
+                        {commuteWeather.slots.map((slot) => (
+                          <span key={slot.label} className="dh-weather-chip tabular">
+                            <strong>{slot.label}</strong>
+                            <span>({slot.timeLabel})</span>
+                            <span>
+                              {slot.tempC}°C • {slot.condition} ({slot.rainProb}% hujan)
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                      <span
+                        className={`dh-weather-alert ${
+                          commuteWeather.needsRaincoat ? 'badge-amber' : 'badge-emerald'
+                        }`}
+                      >
+                        {commuteWeather.advice}
+                      </span>
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="hub-layout">
@@ -2323,6 +2459,13 @@ export const App: React.FC = () => {
           if (activeReaderRoutine) toggleQuranRoutine(activeReaderRoutine.id, jakartaNow.isoDate);
         }}
         onClose={() => setActiveReaderRoutine(null)}
+      />
+
+      <SpotlightDialog
+        open={spotlightOpen}
+        onClose={() => setSpotlightOpen(false)}
+        context={spotlightContext}
+        onExecuteAction={handleExecuteSpotlightAction}
       />
     </>
   );

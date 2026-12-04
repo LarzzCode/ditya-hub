@@ -1,0 +1,267 @@
+import {
+  formatDateIdShort,
+  getShiftMeta,
+  type ScheduleDataset,
+} from './shiftEngine';
+import {
+  DITYA_TOOL_SHORTCUTS,
+  QURAN_ROUTINES,
+  formatRupiah,
+  type FinanceLiveSummary,
+} from './ecosystemData';
+
+export type SpotlightAction =
+  | { type: 'navigate'; view: 'home' | 'shift' | 'finance' | 'quran' | 'tools' }
+  | { type: 'person'; personId: string; dateIso: string }
+  | { type: 'roster_filter'; rosterTab: '1' | '2' | '3' | 'OFF' | 'ALL'; dateIso: string }
+  | { type: 'quran_reader'; routineId: 'waqiah' | 'mulk' | 'baqarah_last3' }
+  | { type: 'external_url'; url: string }
+  | { type: 'toggle_stealth' }
+  | { type: 'cycle_theme' }
+  | { type: 'toggle_reminders' };
+
+export interface SpotlightResultItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  action: SpotlightAction;
+}
+
+export interface SpotlightContext {
+  dataset: ScheduleDataset;
+  todayIso: string;
+  tomorrowIso: string;
+  financeSummary: FinanceLiveSummary | null;
+  isStealth: boolean;
+  remindersEnabled: boolean;
+}
+
+function addUnique(list: SpotlightResultItem[], seen: Set<string>, item: SpotlightResultItem): void {
+  if (seen.has(item.id)) return;
+  seen.add(item.id);
+  list.push(item);
+}
+
+export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightResultItem[] {
+  const raw = query.trim();
+  const q = raw.toLowerCase();
+  const isTomorrow = q.includes('besok');
+  const targetDate = isTomorrow ? ctx.tomorrowIso : ctx.todayIso;
+  const dateLabel = isTomorrow ? `Besok (${formatDateIdShort(targetDate)})` : `Hari Ini (${formatDateIdShort(targetDate)})`;
+
+  if (!raw) {
+    return [
+      {
+        id: 'quick-shift-today',
+        title: 'Jadwal Kerja Hari Ini',
+        subtitle: `Lihat ritme pribadi & daftar shift gudang WH-A (${formatDateIdShort(ctx.todayIso)})`,
+        badge: 'Jadwal',
+        action: { type: 'navigate', view: 'shift' },
+      },
+      {
+        id: 'quick-finance',
+        title: 'Sisa Saldo Lar Finance',
+        subtitle: ctx.financeSummary
+          ? `Saldo: ${formatRupiah(ctx.financeSummary.totalBalance, ctx.isStealth)} • Hari ini: ${formatRupiah(ctx.financeSummary.todayExpense, ctx.isStealth)}`
+          : 'Buka ringkasan saldo dan pengeluaran hari ini',
+        badge: 'Finance',
+        action: { type: 'navigate', view: 'finance' },
+      },
+      {
+        id: 'quick-waqiah',
+        title: "Baca Surat Al-Waqi'ah",
+        subtitle: 'Buka pembaca cepat atau lanjut ke Quran PWA',
+        badge: 'Quran',
+        action: { type: 'quran_reader', routineId: 'waqiah' },
+      },
+      {
+        id: 'quick-mulk',
+        title: 'Baca Surat Al-Mulk',
+        subtitle: 'Buka pembaca cepat atau lanjut ke Quran PWA',
+        badge: 'Quran',
+        action: { type: 'quran_reader', routineId: 'mulk' },
+      },
+      {
+        id: 'quick-tools',
+        title: 'Buka Ditya Tools',
+        subtitle: 'Utilitas PDF, kompres foto, hapus latar, dan QR generator',
+        badge: 'Tools',
+        action: { type: 'navigate', view: 'tools' },
+      },
+    ];
+  }
+
+  const results: SpotlightResultItem[] = [];
+  const seen = new Set<string>();
+
+  // 1. Shift & roster filter commands
+  const shiftQueries: Array<{ keys: string[]; tab: '1' | '2' | '3' | 'OFF'; label: string }> = [
+    { keys: ['shift 1', 's1', 'pagi'], tab: '1', label: 'Shift 1 Pagi (06:00 - 14:00)' },
+    { keys: ['shift 2', 's2', 'siang'], tab: '2', label: 'Shift 2 Siang (14:00 - 22:00)' },
+    { keys: ['shift 3', 's3', 'malam'], tab: '3', label: 'Shift 3 Malam (22:00 - 06:00)' },
+    { keys: ['off', 'libur'], tab: 'OFF', label: 'Personel Libur (OFF)' },
+  ];
+
+  for (const sq of shiftQueries) {
+    if (sq.keys.some((k) => q.includes(k))) {
+      const count = ctx.dataset.people.filter((p) => p.shifts[targetDate] === sq.tab).length;
+      addUnique(results, seen, {
+        id: `roster-${sq.tab}-${targetDate}`,
+        title: `${sq.label} • ${dateLabel}`,
+        subtitle: `${count} personel terjadwal • Ketuk untuk filter daftar gudang`,
+        badge: 'Filter Shift',
+        action: { type: 'roster_filter', rosterTab: sq.tab, dateIso: targetDate },
+      });
+    }
+  }
+
+  // 2. Finance queries
+  if (/(saldo|pengeluaran|kas|uang|finance|duit|belanja)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'finance-summary',
+      title: 'Ringkasan Kas Lar Finance',
+      subtitle: ctx.financeSummary
+        ? `Sisa saldo: ${formatRupiah(ctx.financeSummary.totalBalance, ctx.isStealth)} • Pengeluaran hari ini: ${formatRupiah(ctx.financeSummary.todayExpense, ctx.isStealth)}`
+        : 'Buka tab Lar Finance untuk masuk dan memuat saldo',
+      badge: 'Finance',
+      action: { type: 'navigate', view: 'finance' },
+    });
+  }
+
+  // 3. Quran wirid queries
+  for (const routine of QURAN_ROUTINES) {
+    const tokens =
+      routine.id === 'waqiah'
+        ? ['waqiah', "waqi'ah", 'wakiah', 'quran', 'wirid']
+        : routine.id === 'mulk'
+        ? ['mulk', 'quran', 'wirid']
+        : ['baqarah', 'bakarah', '284', '285', '286', 'ayat', 'quran', 'wirid'];
+    if (tokens.some((t) => q.includes(t))) {
+      addUnique(results, seen, {
+        id: `quran-${routine.id}`,
+        title: `Baca ${routine.title}`,
+        subtitle: `${routine.surahLabel} • Pembaca cepat Ditya Hub`,
+        badge: 'Quran',
+        action: { type: 'quran_reader', routineId: routine.id },
+      });
+    }
+  }
+
+  // 4. Ditya Tools queries
+  for (const tool of DITYA_TOOL_SHORTCUTS) {
+    const hay = `${tool.name} ${tool.purpose} ${tool.category}`.toLowerCase();
+    const cleanedTokens = q
+      .replace(/\b(buka|jalankan|tolong|cari|tool|tools|file|ke)\b/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+    const aliasHit =
+      (q.includes('kompres') && tool.id === 'image-compressor') ||
+      (q.includes('compress') && tool.id === 'image-compressor') ||
+      ((q.includes('bg') || q.includes('background') || q.includes('latar')) &&
+        tool.id === 'remove-background') ||
+      (q.includes('wa') && tool.id === 'whatsapp-link') ||
+      (q.includes('qr') && tool.id === 'qr-generator') ||
+      ((q.includes('gabung') || q.includes('merge')) && tool.id === 'pdf-merge') ||
+      ((q.includes('pisah') || q.includes('split')) && tool.id === 'pdf-split');
+
+    if (aliasHit || (cleanedTokens.length > 0 && cleanedTokens.some((t) => hay.includes(t)))) {
+      addUnique(results, seen, {
+        id: `tool-${tool.id}`,
+        title: tool.name,
+        subtitle: tool.purpose,
+        badge: `Tool • ${tool.category}`,
+        action: { type: 'external_url', url: tool.url },
+      });
+    }
+  }
+
+  // 5. Personnel matching (strip command words like "besok", "masuk", "apa", "shift", "siapa", "jadwal")
+  const personTokens = q
+    .replace(/\b(besok|hari|ini|masuk|apa|shift|siapa|jadwal|cek|cari|lihat|tolong|di|ke)\b/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+
+  if (personTokens.length > 0) {
+    let personMatches = 0;
+    for (const person of ctx.dataset.people) {
+      const hay = `${person.name} ${person.position} ${person.group} ${person.warehouse}`.toLowerCase();
+      if (personTokens.every((t) => hay.includes(t))) {
+        const code = person.shifts[targetDate] || '';
+        const meta = getShiftMeta(code);
+        addUnique(results, seen, {
+          id: `person-${person.id}-${targetDate}`,
+          title: person.name,
+          subtitle: `${dateLabel}: ${meta.title} (${meta.hours}) • ${person.position} • ${person.group}`,
+          badge: meta.shortLabel || '-',
+          action: { type: 'person', personId: person.id, dateIso: targetDate },
+        });
+        personMatches += 1;
+        if (personMatches >= 4) break;
+      }
+    }
+  }
+
+  // 6. Navigation & system controls
+  if (/(tema|gelap|terang|dark|light|mode)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-theme',
+      title: 'Ganti Tema Tampilan',
+      subtitle: 'Beralih antara mode Gelap, Terang, dan Sistem',
+      badge: 'Kontrol',
+      action: { type: 'cycle_theme' },
+    });
+  }
+
+  if (/(sensor|stealth|sembunyi|privasi)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-stealth',
+      title: ctx.isStealth ? 'Tampilkan Nominal Rupiah' : 'Sensor Nominal Rupiah',
+      subtitle: 'Sembunyikan atau tampilkan angka saldo di semua layar',
+      badge: 'Privasi',
+      action: { type: 'toggle_stealth' },
+    });
+  }
+
+  if (/(pengingat|notif|alarm|reminder)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-reminders',
+      title: ctx.remindersEnabled ? 'Nonaktifkan Pengingat Lokal' : 'Aktifkan Pengingat Lokal',
+      subtitle: 'Notifikasi 15 menit sebelum jadwal berangkat, kuliah, atau wirid',
+      badge: 'Pengingat',
+      action: { type: 'toggle_reminders' },
+    });
+  }
+
+  if (/(beranda|home|utama)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'nav-home',
+      title: 'Kembali ke Beranda',
+      subtitle: 'Tampilkan empat modul utama Ditya Hub',
+      badge: 'Navigasi',
+      action: { type: 'navigate', view: 'home' },
+    });
+  }
+
+  if (/(jadwal|ritme|roster|gudang)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'nav-shift',
+      title: 'Buka Modul Jadwal Kerja',
+      subtitle: `Lihat ritme pribadi & ${ctx.dataset.people.length} personel WH-A`,
+      badge: 'Navigasi',
+      action: { type: 'navigate', view: 'shift' },
+    });
+  }
+
+  if (q.includes('tool')) {
+    addUnique(results, seen, {
+      id: 'nav-tools',
+      title: 'Buka Modul Ditya Tools',
+      subtitle: 'Lihat seluruh 7 pintasan utilitas bebas iklan',
+      badge: 'Navigasi',
+      action: { type: 'navigate', view: 'tools' },
+    });
+  }
+
+  return results.slice(0, 8);
+}

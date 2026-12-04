@@ -400,6 +400,110 @@ li {
   gap: 0.5rem;
 }
 
+/* Feature #1: Pilangsari Commute Weather Radar Row inside NextUp Strip */
+.dh-weather-row {
+  flex: 1 1 100%;
+  padding-block-start: 0.72rem;
+  border-block-start: 1px solid var(--border-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem 0.85rem;
+}
+
+.dh-weather-slots {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.dh-weather-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.28rem 0.65rem;
+  border-radius: var(--radius-capsule);
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.78rem;
+  color: var(--text-primary);
+}
+
+.dh-weather-alert {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.28rem 0.7rem;
+  border-radius: var(--radius-capsule);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+/* Feature #2: Spotlight Command Bar & Results */
+.dh-spotlight-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.dh-spotlight-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  max-block-size: min(50dvh, 360px);
+  overflow-y: auto;
+  padding-inline-end: 0.15rem;
+}
+
+.dh-spotlight-item {
+  inline-size: 100%;
+  min-block-size: 52px;
+  padding: 0.68rem 0.88rem;
+  border-radius: 15px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.dh-spotlight-item[data-active="true"],
+.dh-spotlight-item:hover {
+  border-color: var(--cobalt-tint-border);
+  background: var(--cobalt-tint-bg);
+}
+
+.dh-spotlight-title {
+  display: block;
+  font-size: 0.9rem;
+  font-weight: 720;
+  color: var(--text-primary);
+}
+
+.dh-spotlight-sub {
+  display: block;
+  margin-block-start: 0.15rem;
+  font-size: 0.77rem;
+  color: var(--text-secondary);
+}
+
+.dh-spotlight-badge {
+  flex-shrink: 0;
+  padding: 0.22rem 0.55rem;
+  border-radius: var(--radius-tag);
+  background: var(--obsidian-pill-bg);
+  color: var(--obsidian-pill-text);
+  border: 1px solid var(--obsidian-pill-border);
+  font-size: 0.71rem;
+  font-weight: 680;
+}
+
 /* 4-Menu Asymmetric Spatial Hub Grid (RHYTHM 3, Non-Uniform Cards per R-14) */
 .hub-layout {
   display: flex;

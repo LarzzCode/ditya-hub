@@ -30,11 +30,14 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/shiftEngine.ts',
     'src/lib/scheduleParser.ts',
     'src/lib/ecosystemData.ts',
+    'src/lib/commuteWeather.ts',
+    'src/lib/spotlightEngine.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/QuranQuickReaderDialog.tsx',
+    'src/components/SpotlightDialog.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -51,10 +54,13 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/App.tsx',
     'src/lib/shiftEngine.ts',
     'src/lib/ecosystemData.ts',
+    'src/lib/commuteWeather.ts',
+    'src/lib/spotlightEngine.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/QuranQuickReaderDialog.tsx',
+    'src/components/SpotlightDialog.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -95,4 +101,131 @@ test('NextUp countdown helpers exist and handle mid-shift, pre-shift, and midnig
   assert.equal(lateShift2.isTomorrowNext, true);
   assert.equal(lateShift2.nextBlock.id, 'off-quran-am');
   assert.equal(lateShift2.minutesUntilNext, 15 + 285);
+});
+
+async function transpileTsToTempDir(relFiles, tempDir) {
+  const ts = await import('typescript');
+  for (const rel of relFiles) {
+    const src = fs.readFileSync(path.join(root, rel), 'utf8');
+    let out = ts.default.transpileModule(src, {
+      compilerOptions: {
+        module: ts.default.ModuleKind.ESNext,
+        target: ts.default.ScriptTarget.ES2022,
+      },
+    }).outputText;
+    out = out.replace(/from ['"]\.\/([a-zA-Z0-9_-]+)['"]/g, "from './$1.mjs'");
+    const targetPath = path.join(tempDir, `${path.basename(rel, '.ts')}.mjs`);
+    fs.writeFileSync(targetPath, out, 'utf8');
+  }
+}
+
+test('Commute weather picks exact shift departure/return hours and raincoat alerts', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-weather-'));
+  try {
+    await transpileTsToTempDir(['src/lib/shiftEngine.ts', 'src/lib/commuteWeather.ts'], tmpDir);
+    const weatherMod = await import(pathToFileURL(path.join(tmpDir, 'commuteWeather.mjs')).href);
+
+    const hourly = {
+      time: [
+        '2026-12-04T13:00',
+        '2026-12-04T21:00',
+        '2026-12-04T22:00',
+        '2026-12-05T06:00',
+      ],
+      temperature_2m: [31.2, 26.8, 25.4, 24.1],
+      precipitation_probability: [20, 15, 70, 50],
+      weather_code: [1, 2, 61, 80],
+    };
+
+    const s2 = weatherMod.pickCommuteSlotsForShift('2', '2026-12-04', '2026-12-05', 9, hourly);
+    assert.equal(s2.slots.length, 2);
+    assert.equal(s2.slots[0].label, 'Berangkat S2');
+    assert.equal(s2.slots[1].label, 'Pulang S2');
+    assert.equal(s2.slots[1].rainProb, 70);
+    assert.equal(s2.needsRaincoat, true);
+    assert.equal(s2.advice, 'Siapkan jas hujan sebelum berangkat');
+
+    const s3 = weatherMod.pickCommuteSlotsForShift('3', '2026-12-04', '2026-12-05', 18, hourly);
+    assert.equal(s3.slots.length, 2);
+    assert.equal(s3.slots[1].timeLabel, '06:00 Besok');
+    assert.equal(s3.needsRaincoat, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Spotlight query matches personnel tomorrow shifts, roster filters, finance, quran, and tools', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-spotlight-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/shiftEngine.ts', 'src/lib/ecosystemData.ts', 'src/lib/spotlightEngine.ts'],
+      tmpDir
+    );
+    const spotMod = await import(pathToFileURL(path.join(tmpDir, 'spotlightEngine.mjs')).href);
+
+    const mockDataset = {
+      label: 'Mock',
+      dates: ['2026-12-04', '2026-12-05'],
+      people: [
+        {
+          id: 'p1',
+          no: '1',
+          position: 'Admin WH',
+          roleGroup: 'Admin WH',
+          name: 'Ajeng Pratama',
+          source: 'Linc',
+          company: 'Linc',
+          warehouse: 'WH-A',
+          group: 'Group B',
+          shifts: { '2026-12-04': '1', '2026-12-05': '2' },
+        },
+        {
+          id: 'p2',
+          no: '2',
+          position: 'Checker',
+          roleGroup: 'Checker',
+          name: 'Burhanudin',
+          source: 'Linc',
+          company: 'Linc',
+          warehouse: 'WH-A',
+          group: 'Group C',
+          shifts: { '2026-12-04': '2', '2026-12-05': '2' },
+        },
+      ],
+    };
+
+    const baseCtx = {
+      dataset: mockDataset,
+      todayIso: '2026-12-04',
+      tomorrowIso: '2026-12-05',
+      financeSummary: {
+        userEmail: 'gilar@example.com',
+        totalBalance: 12500000,
+        todayExpense: 45000,
+        walletCount: 2,
+        fetchedAt: '09:00',
+      },
+      isStealth: false,
+      remindersEnabled: false,
+    };
+
+    const ajengBesok = spotMod.querySpotlight('ajeng besok', baseCtx);
+    assert.ok(ajengBesok.some((r) => r.title === 'Ajeng Pratama' && r.badge === 'S2'));
+
+    const siapaShift2 = spotMod.querySpotlight('siapa shift 2', baseCtx);
+    assert.ok(siapaShift2.some((r) => r.action.type === 'roster_filter' && r.action.rosterTab === '2'));
+
+    const sisaSaldo = spotMod.querySpotlight('sisa saldo', baseCtx);
+    assert.ok(sisaSaldo.some((r) => r.action.type === 'navigate' && r.action.view === 'finance'));
+
+    const mulk = spotMod.querySpotlight('al mulk', baseCtx);
+    assert.ok(mulk.some((r) => r.action.type === 'quran_reader' && r.action.routineId === 'mulk'));
+
+    const compress = spotMod.querySpotlight('compress gambar', baseCtx);
+    assert.ok(compress.some((r) => r.action.type === 'external_url' && r.action.url.includes('image-compressor')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
