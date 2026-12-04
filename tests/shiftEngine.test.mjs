@@ -6,19 +6,43 @@ import path from 'node:path';
 const root = process.cwd();
 const csvFile = fs.readFileSync(path.join(root, 'src/data/defaultScheduleCsv.ts'), 'utf8');
 
-test('Default schedule CSV embeds all 120 warehouse personnel and Gilar Group C shifts', () => {
+test('Default schedule CSV embeds all 121 warehouse personnel and SPV 4-6 Dec updates', () => {
   assert.ok(csvFile.includes('29,Admin WH,Gilar Wahiditya Eka Putra'));
   assert.ok(csvFile.includes('1,Supervisor,Daniel Fernanda'));
+  assert.ok(csvFile.includes('11,Admin WH,Erlan,External (new hiring),Linc Contract,WH-A,Group A'));
+  assert.ok(csvFile.includes('121,Checker,Doni Muhamad Fatah,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B'));
   assert.ok(csvFile.includes('120,Oparator PM,PM9'));
 
-  const gilarLine = csvFile
-    .split(/\r?\n/)
-    .find((l) => l.startsWith('29,Admin WH,Gilar Wahiditya Eka Putra'));
-  assert.ok(gilarLine, 'Gilar row must exist');
-  const cols = gilarLine.split(',');
-  // Index 12 corresponds to 2026-12-03 (OFF), index 13 corresponds to 2026-12-04 (Shift 2)
-  assert.equal(cols[12], 'OFF');
-  assert.equal(cols[13], '2');
+  const rows = csvFile
+    .split('DEFAULT_SCHEDULE_CSV = `')[1]
+    .split('`;')[0]
+    .trim()
+    .split(/\r?\n/);
+  assert.equal(rows.length, 122); // 1 header + 121 personnel
+  for (const r of rows) {
+    assert.equal(r.split(',').length, 41, `Column count mismatch on row: ${r.slice(0, 40)}`);
+  }
+
+  const byName = (name) => rows.find((l) => l.includes(`,${name},`)).split(',');
+  // Col 13 = 2026-12-04, Col 14 = 2026-12-05, Col 15 = 2026-12-06
+  const gilar = byName('Gilar Wahiditya Eka Putra');
+  assert.equal(gilar[12], 'OFF');
+  assert.equal(gilar[13], '2');
+
+  const daniel = byName('Daniel Fernanda');
+  assert.equal(daniel[13], '2');
+  assert.equal(daniel[14], '1');
+
+  const latif = byName('Abdul Latif');
+  assert.equal(latif[13], '2');
+  assert.equal(latif[14], '1');
+
+  const fida = byName('M. Fida Swardika');
+  assert.equal(fida[13], '3');
+  assert.equal(fida[14], '3');
+
+  const reka = byName('Reka');
+  assert.equal(reka[15], '1');
 });
 
 test('Codebase and UI copy contain zero em dashes per R-02', () => {

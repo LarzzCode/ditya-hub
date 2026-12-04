@@ -1286,7 +1286,7 @@ export const App: React.FC = () => {
                       </div>
                       <h2 className="hub-menu-title">Jadwal Kerja</h2>
                       <p className="hub-menu-summary">
-                        {buildOwnerHeadline(todayShiftInfo.code, todayStreakInfo.tomorrowShift)}. Cek timeline hidup 24 jam, daftar 120 personel satu shift, atau unggah Excel baru.
+                        {buildOwnerHeadline(todayShiftInfo.code, todayStreakInfo.tomorrowShift)}. Cek timeline hidup 24 jam, daftar {dataset.people.length} personel satu shift, atau unggah Excel baru.
                       </p>
                     </div>
 
