@@ -32,11 +32,13 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/ecosystemData.ts',
     'src/lib/commuteWeather.ts',
     'src/lib/spotlightEngine.ts',
+    'src/lib/scheduleShareCard.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/QuranQuickReaderDialog.tsx',
+    'src/components/ScheduleShareDialog.tsx',
     'src/components/SpotlightDialog.tsx',
   ];
   for (const rel of filesToScan) {
@@ -56,10 +58,12 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/ecosystemData.ts',
     'src/lib/commuteWeather.ts',
     'src/lib/spotlightEngine.ts',
+    'src/lib/scheduleShareCard.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/QuranQuickReaderDialog.tsx',
+    'src/components/ScheduleShareDialog.tsx',
     'src/components/SpotlightDialog.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
@@ -225,6 +229,56 @@ test('Spotlight query matches personnel tomorrow shifts, roster filters, finance
 
     const compress = spotMod.querySpotlight('compress gambar', baseCtx);
     assert.ok(compress.some((r) => r.action.type === 'external_url' && r.action.url.includes('image-compressor')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Sleep transition protocol handles OFF->S3 critical, OFF->S1 prep, and S3 recovery', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-sleep-'));
+  try {
+    await transpileTsToTempDir(['src/lib/shiftEngine.ts'], tmpDir);
+    const engineMod = await import(pathToFileURL(path.join(tmpDir, 'shiftEngine.mjs')).href);
+
+    const crit = engineMod.buildSleepTransitionProtocol('OFF', '3', '3');
+    assert.equal(crit.level, 'transition_critical');
+    assert.equal(crit.badge, 'Transisi Shift 3');
+    assert.equal(crit.tips.length, 3);
+
+    const prep1 = engineMod.buildSleepTransitionProtocol('OFF', '1', '1');
+    assert.equal(prep1.level, 'transition_prep');
+    assert.equal(prep1.badge, 'Transisi Shift 1');
+
+    const s3 = engineMod.buildSleepTransitionProtocol('3', 'OFF', 'OFF');
+    assert.equal(s3.level, 'transition_prep');
+    assert.equal(s3.badge, 'Mode Shift Malam');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Seven-day schedule share card builds 7 consecutive rows and WhatsApp summary', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-share-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/shiftEngine.ts', 'src/lib/scheduleShareCard.ts'],
+      tmpDir
+    );
+    const shareMod = await import(pathToFileURL(path.join(tmpDir, 'scheduleShareCard.mjs')).href);
+    const mockDataset = { label: 'Group C', dates: [], people: [] };
+
+    const rows = shareMod.buildSevenDayScheduleRows(mockDataset, '2026-12-04');
+    assert.equal(rows.length, 7);
+    assert.equal(rows[0].isoDate, '2026-12-04');
+    assert.equal(rows[0].code, '2');
+    assert.equal(rows[6].isoDate, '2026-12-10');
+    assert.equal(rows[6].code, 'OFF');
+
+    const text = shareMod.buildSevenDayTextSummary(rows);
+    assert.ok(text.includes('Gilar Wahiditya Eka Putra'));
+    assert.equal(text.includes('\u2014'), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

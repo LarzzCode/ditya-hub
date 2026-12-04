@@ -645,6 +645,126 @@ export function getNextUpAgenda(
   };
 }
 
+export interface SleepTransitionProtocol {
+  level: 'transition_critical' | 'transition_prep' | 'steady';
+  badge: string;
+  title: string;
+  summary: string;
+  sleepTarget: string;
+  caffeineCutoff: string;
+  tips: string[];
+}
+
+export function buildSleepTransitionProtocol(
+  todayShift: ShiftCode,
+  tomorrowShift: ShiftCode,
+  dayAfterShift: ShiftCode
+): SleepTransitionProtocol {
+  if (todayShift === 'OFF' && tomorrowShift === '3') {
+    return {
+      level: 'transition_critical',
+      badge: 'Transisi Shift 3',
+      title: 'Protokol H-1 Masuk Shift 3 Malam',
+      summary:
+        'Hari libur terakhir sebelum siklus Shift 3 malam. Geser jam tidur bertahap agar badan siap kerja pukul 22:00 WIB.',
+      sleepTarget: 'Tidur larut 01:00 WIB + Power-nap 15:00 - 17:00 WIB',
+      caffeineCutoff: 'Hindari kopi setelah 02:00 WIB saat dinas',
+      tips: [
+        'Jangan paksakan tidur terlalu cepat malam ini supaya besok siang mudah power-nap.',
+        'Ambil power-nap 90 menit pukul 15:00 - 17:00 WIB sebelum mandi dan wirid bada Isya.',
+        'Siapkan air putih dan makan malam bergizi sebelum berangkat pukul 21:00 WIB.',
+      ],
+    };
+  }
+
+  if (todayShift === 'OFF' && tomorrowShift === '1') {
+    return {
+      level: 'transition_prep',
+      badge: 'Transisi Shift 1',
+      title: 'Protokol H-1 Masuk Shift 1 Pagi',
+      summary:
+        'Besok berangkat pukul 05:00 WIB. Majukan jam tidur malam ini supaya durasi 6 sampai 7 jam terpenuhi sebelum subuh.',
+      sleepTarget: 'Tidur lebih awal 21:00 - 04:00 WIB (7 jam)',
+      caffeineCutoff: 'Stop kafein setelah 14:00 WIB hari ini',
+      tips: [
+        'Redupkan lampu dan jauhi layar ponsel mulai pukul 20:45 WIB.',
+        'Siapkan seragam, perlengkapan gudang, dan jas hujan sebelum tidur.',
+        'Pasang alarm bangun pukul 04:00 WIB agar Subuh dan Al-Waqi\'ah tenang.',
+      ],
+    };
+  }
+
+  if (todayShift === '3') {
+    return {
+      level: 'transition_prep',
+      badge: 'Mode Shift Malam',
+      title: 'Pemulihan Tidur Shift 3 Malam',
+      summary:
+        tomorrowShift === 'OFF'
+          ? 'Malam terakhir Shift 3. Jaga tidur pemulihan pagi 6 jam penuh sebelum masuk hari libur besok.'
+          : 'Kunci ketahanan Shift 3 adalah tidur pagi-siang minimal 6 jam di kamar gelap.',
+      sleepTarget: 'Tidur utama 08:00 - 14:00 WIB (6 jam)',
+      caffeineCutoff: 'Stop kafein setelah 02:00 WIB',
+      tips: [
+        'Pakai kacamata anti-silau saat perjalanan pulang pukul 06:00 WIB agar melatonin tetap terjaga.',
+        'Langsung sarapan ringan, baca Al-Waqi\'ah, lalu masuk kamar gelap dengan HP mode hening.',
+        'Hindari paparan sinar matahari langsung sebelum jam tidur pemulihan.',
+      ],
+    };
+  }
+
+  if (todayShift === '1') {
+    return {
+      level: 'steady',
+      badge: 'Ritme Shift 1',
+      title: 'Jaga Stamina Shift 1 Pagi',
+      summary:
+        'Pola kerja pagi memberi waktu belajar UT di sore hari, dengan syarat tidur malam tetap konsisten lebih awal.',
+      sleepTarget: 'Tidur utama 21:30 - 04:00 WIB (6,5 jam)',
+      caffeineCutoff: 'Stop kafein setelah 14:00 WIB',
+      tips: [
+        'Selesaikan belajar Sistem Informasi UT pukul 16:30 - 18:30 WIB agar malam tidak begadang.',
+        'Minum air cukup setelah perjalanan pulang pukul 15:00 WIB.',
+        'Tutup hari dengan Al-Mulk & 3 ayat terakhir Al-Baqarah pukul 20:45 WIB.',
+      ],
+    };
+  }
+
+  if (todayShift === '2') {
+    return {
+      level: 'steady',
+      badge: 'Ritme Shift 2',
+      title: 'Jaga Stamina Shift 2 Siang',
+      summary:
+        'Shift paling ideal untuk mengejar kuliah UT dan riset usaha di pagi hari sebelum berangkat pukul 13:00 WIB.',
+      sleepTarget: 'Tidur utama 23:30 - 05:30 WIB (6 jam)',
+      caffeineCutoff: 'Stop kafein setelah 16:00 WIB',
+      tips: [
+        'Manfaatkan pukul 08:00 - 11:45 WIB untuk kuliah UT dan pengembangan usaha saat fokus tertinggi.',
+        'Setibanya di rumah pukul 23:00 WIB, langsung bersih-bersih dan hindari makan berat.',
+        'Baca wirid malam singkat lalu tidur penuh 6 jam sampai subuh.',
+      ],
+    };
+  }
+
+  return {
+    level: 'steady',
+    badge: 'Pemulihan Libur',
+    title: dayAfterShift === '3' ? 'Persiapan Awal Sebelum Shift 3' : 'Pemulihan Stamina Hari Libur',
+    summary:
+      dayAfterShift === '3'
+        ? 'Dua hari menuju pergantian ke Shift 3. Jaga defisit tidur agar tetap nol sebelum transisi dimulai.'
+        : 'Hari libur kerja adalah kesempatan mereset stamina fisik dan mempercepat progres kuliah UT maupun bisnis.',
+    sleepTarget: 'Tidur penuh 22:00 - 04:30 WIB (6,5 jam)',
+    caffeineCutoff: 'Stop kafein setelah 15:00 WIB',
+    tips: [
+      'Jaga jam bangun konsisten di subuh hari untuk shalat dan Al-Waqi\'ah.',
+      'Gunakan blok 13:00 - 16:00 WIB untuk eksekusi target usaha tambahan.',
+      'Evaluasi pengeluaran di Lar Finance pada malam hari sebelum tidur.',
+    ],
+  };
+}
+
 export const ROLE_ORDER = [
   'Supervisor',
   'Leader',

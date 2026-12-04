@@ -18,7 +18,8 @@ export type SpotlightAction =
   | { type: 'external_url'; url: string }
   | { type: 'toggle_stealth' }
   | { type: 'cycle_theme' }
-  | { type: 'toggle_reminders' };
+  | { type: 'toggle_reminders' }
+  | { type: 'open_share_card' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -230,6 +231,16 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
       subtitle: 'Notifikasi 15 menit sebelum jadwal berangkat, kuliah, atau wirid',
       badge: 'Pengingat',
       action: { type: 'toggle_reminders' },
+    });
+  }
+
+  if (/(bagikan|share|kartu jadwal|png|kirim jadwal)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-share-card',
+      title: 'Bagikan Kartu Jadwal 7 Hari (PNG)',
+      subtitle: 'Buat gambar jadwal kerja 7 hari siap kirim ke WhatsApp',
+      badge: 'Bagikan',
+      action: { type: 'open_share_card' },
     });
   }
 

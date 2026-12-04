@@ -7,6 +7,7 @@ import {
   addDaysIso,
   buildDailyRhythm,
   buildOwnerHeadline,
+  buildSleepTransitionProtocol,
   computeOwnerStreakAndNextOff,
   formatDateChip,
   formatDateIdLong,
@@ -51,6 +52,7 @@ import { ScheduleImportDialog } from './components/ScheduleImportDialog';
 import { FinanceConnectDialog } from './components/FinanceConnectDialog';
 import { PersonDetailDialog } from './components/PersonDetailDialog';
 import { QuranQuickReaderDialog } from './components/QuranQuickReaderDialog';
+import { ScheduleShareDialog } from './components/ScheduleShareDialog';
 import { SpotlightDialog } from './components/SpotlightDialog';
 import { fetchPilangsariWeather, type CommuteWeatherSummary } from './lib/commuteWeather';
 import type { SpotlightAction, SpotlightContext } from './lib/spotlightEngine';
@@ -60,6 +62,7 @@ const RHYTHM_CHECK_STORAGE_KEY = 'ditya-hub-rhythm-checks-v1';
 const COLOR_SCHEME_STORAGE_KEY = 'ditya-hub-color-scheme';
 const REMINDERS_STORAGE_KEY = 'ditya-hub-reminders-v1';
 const NOTIFIED_LOG_STORAGE_KEY = 'ditya-hub-notified-v1';
+const SLEEP_LOG_STORAGE_KEY = 'ditya-hub-sleep-log-v1';
 
 type HubView = 'home' | 'shift' | 'finance' | 'quran' | 'tools';
 type ShiftSubTab = 'my_rhythm' | 'warehouse_roster';
@@ -410,6 +413,51 @@ export const App: React.FC = () => {
       return next;
     });
   };
+
+  // Feature #3: Circadian & Sleep Transition Protocol + 6h Sleep Log
+  const [sleepLog, setSleepLog] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem(SLEEP_LOG_STORAGE_KEY);
+      return saved ? (JSON.parse(saved) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const toggleSleepAchieved = (dateIso: string) => {
+    setSleepLog((prev) => {
+      const next = { ...prev, [dateIso]: !prev[dateIso] };
+      try {
+        localStorage.setItem(SLEEP_LOG_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
+  };
+
+  const sleepProtocol = useMemo(() => {
+    const dayAfterShift = resolveOwnerShiftForDate(
+      dataset,
+      addDaysIso(selectedDate, 2)
+    ).code;
+    return buildSleepTransitionProtocol(
+      ownerShiftInfo.code,
+      streakInfo.tomorrowShift,
+      dayAfterShift
+    );
+  }, [dataset, ownerShiftInfo.code, selectedDate, streakInfo.tomorrowShift]);
+
+  const sleepAchievedLast7Days = useMemo(() => {
+    let count = 0;
+    for (let i = 0; i < 7; i += 1) {
+      const iso = addDaysIso(jakartaNow.isoDate, -i);
+      if (sleepLog[iso]) count += 1;
+    }
+    return count;
+  }, [jakartaNow.isoDate, sleepLog]);
+
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
 
   // AlQuranPWA checks & streak
   const [quranChecks, setQuranChecks] = useState<Record<string, Record<string, boolean>>>(() => {
@@ -1021,6 +1069,10 @@ export const App: React.FC = () => {
         case 'toggle_reminders':
           void handleToggleReminders();
           break;
+        case 'open_share_card':
+          navigateToView('shift');
+          setShareDialogOpen(true);
+          break;
       }
     },
     [dataset.people, handleCycleScheme, handleToggleReminders, navigateToView, toggleStealth]
@@ -1404,6 +1456,13 @@ export const App: React.FC = () => {
                     ) : null}
                     <button
                       type="button"
+                      onClick={() => setShareDialogOpen(true)}
+                      className="dh-btn"
+                    >
+                      Bagikan 7 Hari
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setImportDialogOpen(true)}
                       className="dh-btn dh-btn-primary"
                     >
@@ -1562,7 +1621,80 @@ export const App: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="dh-card stagger-in" style={{ '--i': 5 } as React.CSSProperties}>
+                    <div
+                      className="dh-card dh-sleep-card stagger-in"
+                      data-level={sleepProtocol.level}
+                      style={{ '--i': 5 } as React.CSSProperties}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          justifyContent: 'space-between',
+                          alignItems: 'flex-start',
+                          gap: '0.65rem',
+                        }}
+                      >
+                        <div>
+                          <div className="dh-obsidian-tags" style={{ marginBottom: '0.45rem' }}>
+                            <span
+                              className={`dh-obsidian-tag ${
+                                sleepProtocol.level === 'transition_critical'
+                                  ? 'badge-amber'
+                                  : sleepProtocol.level === 'transition_prep'
+                                  ? 'badge-violet'
+                                  : 'badge-emerald'
+                              }`}
+                            >
+                              {sleepProtocol.badge}
+                            </span>
+                            <span className="dh-obsidian-tag tabular">
+                              Target 6 Jam: {sleepAchievedLast7Days}/7 Hari
+                            </span>
+                          </div>
+                          <h2 style={{ fontSize: '1.08rem', fontWeight: 750 }}>
+                            {sleepProtocol.title}
+                          </h2>
+                          <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+                            {sleepProtocol.summary}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleSleepAchieved(selectedDate)}
+                          aria-pressed={Boolean(sleepLog[selectedDate])}
+                          className={`dh-btn ${sleepLog[selectedDate] ? 'dh-btn-primary' : ''}`}
+                        >
+                          {sleepLog[selectedDate]
+                            ? 'Tidur 6 Jam Tercapai'
+                            : 'Target Tidur 6 Jam Tercapai'}
+                        </button>
+                      </div>
+
+                      <div className="dh-sleep-meta-grid">
+                        <div className="dh-stat-cell">
+                          <div className="dh-stat-label">Target Jam Tidur</div>
+                          <div style={{ fontSize: '0.9rem', fontWeight: 720, marginTop: '0.2rem' }}>
+                            {sleepProtocol.sleepTarget}
+                          </div>
+                        </div>
+                        <div className="dh-stat-cell">
+                          <div className="dh-stat-label">Batas Kafein / Kopi</div>
+                          <div style={{ fontSize: '0.9rem', fontWeight: 720, marginTop: '0.2rem' }}>
+                            {sleepProtocol.caffeineCutoff}
+                          </div>
+                        </div>
+                      </div>
+
+                      <ul className="dh-sleep-tips">
+                        {sleepProtocol.tips.map((tip) => (
+                          <li key={tip}>{tip}</li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="dh-card stagger-in" style={{ '--i': 6 } as React.CSSProperties}>
                       <div
                         style={{
                           display: 'flex',
@@ -2459,6 +2591,13 @@ export const App: React.FC = () => {
           if (activeReaderRoutine) toggleQuranRoutine(activeReaderRoutine.id, jakartaNow.isoDate);
         }}
         onClose={() => setActiveReaderRoutine(null)}
+      />
+
+      <ScheduleShareDialog
+        open={shareDialogOpen}
+        onClose={() => setShareDialogOpen(false)}
+        dataset={dataset}
+        startDate={selectedDate}
       />
 
       <SpotlightDialog

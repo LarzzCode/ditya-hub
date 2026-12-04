@@ -1403,3 +1403,56 @@ li {
   flex-direction: column;
   gap: 0.85rem;
 }
+
+/* Feature #3: Circadian & Sleep Transition Protocol Card */
+.dh-sleep-card[data-level="transition_critical"] {
+  border-color: var(--amber-tint-border);
+}
+
+.dh-sleep-card[data-level="transition_prep"] {
+  border-color: var(--violet-tint-border);
+}
+
+.dh-sleep-meta-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.65rem;
+  margin-block-start: 0.85rem;
+}
+
+@media (min-width: 580px) {
+  .dh-sleep-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dh-sleep-tips {
+  margin: 0.8rem 0 0;
+  padding-inline-start: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+/* Feature #5: 7-Day Share Card Preview */
+.dh-share-preview-wrap {
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  max-block-size: min(52dvh, 420px);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.dh-share-preview {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: min(52dvh, 420px);
+  inline-size: auto;
+  block-size: auto;
+  object-fit: contain;
+}
