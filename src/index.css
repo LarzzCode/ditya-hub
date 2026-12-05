@@ -400,16 +400,217 @@ li {
   gap: 0.5rem;
 }
 
-/* Feature #1: Pilangsari Commute Weather Radar Row inside NextUp Strip */
-.dh-weather-row {
+/* Feature #1 Upgraded: Condition-Aware Weather Icons, GPU Motion & Pilangsari Radar Stage */
+.wx-svg {
+  display: inline-block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+@keyframes wx-spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes wx-cloud-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(2.5px, -1.2px, 0);
+  }
+}
+
+@keyframes wx-rain-fall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -3px, 0);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-2px, 5px, 0);
+  }
+}
+
+@keyframes wx-drizzle-fall {
+  0% {
+    opacity: 0.15;
+    transform: translate3d(0, -2px, 0);
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.15;
+    transform: translate3d(-1px, 3.5px, 0);
+  }
+}
+
+@keyframes wx-bolt-pulse {
+  0%,
+  72%,
+  100% {
+    opacity: 1;
+  }
+  78%,
+  86% {
+    opacity: 0.35;
+  }
+  82% {
+    opacity: 1;
+  }
+}
+
+@keyframes wx-fog-slide {
+  0%,
+  100% {
+    opacity: 0.65;
+    transform: translate3d(-2px, 0, 0);
+  }
+  50% {
+    opacity: 1;
+    transform: translate3d(2px, 0, 0);
+  }
+}
+
+@keyframes wx-twinkle {
+  0%,
+  100% {
+    opacity: 0.4;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes wx-streak-drop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -18px, 0) skewX(-12deg);
+  }
+  30% {
+    opacity: 0.42;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-12px, 140px, 0) skewX(-12deg);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .wx-icon-anim .wx-sun-rays {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: wx-spin-slow 24s linear infinite;
+  }
+  .wx-icon-anim .wx-cloud-drift {
+    animation: wx-cloud-float 4.2s ease-in-out infinite;
+  }
+  .wx-icon-anim .wx-cloud-drift-back {
+    animation: wx-cloud-float 5.5s ease-in-out infinite reverse;
+  }
+  .wx-icon-anim .wx-rain-drop {
+    animation: wx-rain-fall 1.1s ease-in infinite;
+  }
+  .wx-icon-anim .wx-drizzle-drop {
+    animation: wx-drizzle-fall 1.45s ease-in-out infinite;
+  }
+  .wx-icon-anim .wx-bolt-flash {
+    animation: wx-bolt-pulse 2.8s ease-in-out infinite;
+  }
+  .wx-icon-anim .wx-fog-line {
+    animation: wx-fog-slide 3.4s ease-in-out infinite;
+  }
+  .wx-icon-anim .wx-star-twinkle {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: wx-twinkle 3.2s ease-in-out infinite;
+  }
+  .wx-icon-anim .wx-delay-1 {
+    animation-delay: 0.35s;
+  }
+  .wx-icon-anim .wx-delay-2 {
+    animation-delay: 0.7s;
+  }
+  .dh-wx-rain-streak {
+    animation: wx-streak-drop 1.15s linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wx-icon-anim *,
+  .dh-wx-rain-streak {
+    animation: none !important;
+  }
+}
+
+.dh-weather-live-card {
   flex: 1 1 100%;
-  padding-block-start: 0.72rem;
-  border-block-start: 1px solid var(--border-subtle);
+  inline-size: 100%;
+  text-align: left;
+  font-family: inherit;
+  padding: 0.8rem 0.9rem;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.dh-weather-live-card:hover {
+  border-color: var(--cobalt-tint-border);
+}
+
+.dh-weather-live-card[data-scene="rain"],
+.dh-weather-live-card[data-scene="drizzle"] {
+  border-color: var(--cobalt-tint-border);
+}
+
+.dh-weather-live-card[data-scene="thunderstorm"] {
+  border-color: var(--amber-tint-border);
+}
+
+.dh-weather-live-card[data-scene="clear-day"] {
+  border-color: var(--emerald-tint-border);
+}
+
+.dh-weather-live-top {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.55rem 0.85rem;
+  gap: 0.65rem;
+}
+
+.dh-weather-now-left {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-inline-size: 0;
+}
+
+.dh-weather-now-title {
+  font-size: 0.92rem;
+  font-weight: 740;
+  color: var(--text-primary);
+}
+
+.dh-weather-now-sub {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
 }
 
 .dh-weather-slots {
@@ -422,12 +623,12 @@ li {
 .dh-weather-chip {
   display: inline-flex;
   align-items: center;
-  gap: 0.38rem;
-  padding: 0.28rem 0.65rem;
+  gap: 0.36rem;
+  padding: 0.28rem 0.62rem;
   border-radius: var(--radius-capsule);
-  background: var(--bg-raised);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  font-size: 0.78rem;
+  font-size: 0.77rem;
   color: var(--text-primary);
 }
 
@@ -438,6 +639,124 @@ li {
   border-radius: var(--radius-capsule);
   font-size: 0.76rem;
   font-weight: 700;
+}
+
+/* Modal Weather Hero Stage & 12h Strip (Solid surfaces, zero backdrop-filter) */
+.dh-wx-hero-stage {
+  position: relative;
+  overflow: hidden;
+  border-radius: 20px;
+  padding: 1.1rem;
+  border: 1px solid var(--border-control);
+  background: linear-gradient(145deg, var(--cobalt-tint-bg) 0%, var(--bg-raised) 100%);
+}
+
+.dh-wx-hero-stage[data-scene="clear-night"],
+.dh-wx-hero-stage[data-scene="partly-cloudy-night"],
+.dh-wx-hero-stage[data-scene="thunderstorm"] {
+  background: linear-gradient(145deg, var(--violet-tint-bg) 0%, var(--bg-raised) 100%);
+}
+
+.dh-wx-hero-stage[data-scene="clear-day"] {
+  background: linear-gradient(145deg, var(--amber-tint-bg) 0%, var(--bg-raised) 100%);
+}
+
+.dh-wx-atmosphere {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.dh-wx-rain-streak {
+  position: absolute;
+  inset-block-start: -14px;
+  inline-size: 2px;
+  block-size: 22px;
+  border-radius: var(--radius-capsule);
+  background: var(--cobalt-solid);
+  opacity: 0;
+}
+
+.dh-wx-hero-top {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.dh-wx-hero-main {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.dh-wx-hero-temp {
+  font-size: clamp(1.75rem, 4vw, 2.2rem);
+  font-weight: 800;
+  line-height: 1.08;
+  color: var(--text-primary);
+}
+
+.dh-wx-hero-cond {
+  font-size: 0.86rem;
+  font-weight: 640;
+  color: var(--text-secondary);
+  margin-block-start: 0.15rem;
+}
+
+.dh-wx-metrics {
+  position: relative;
+  margin-block-start: 0.85rem;
+  padding-block-start: 0.7rem;
+  border-block-start: 1px solid var(--border-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.9rem;
+  font-size: 0.79rem;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.dh-wx-hourly-strip {
+  display: flex;
+  gap: 0.5rem;
+  overflow-x: auto;
+  padding-block-end: 0.35rem;
+  scrollbar-width: thin;
+}
+
+.dh-wx-hour-pill {
+  flex: 0 0 auto;
+  min-inline-size: 68px;
+  padding: 0.55rem 0.5rem;
+  border-radius: 15px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.28rem;
+}
+
+.dh-wx-hour-time {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  font-weight: 650;
+}
+
+.dh-wx-hour-temp {
+  font-size: 0.88rem;
+  font-weight: 760;
+  color: var(--text-primary);
+}
+
+.dh-wx-hour-rain {
+  font-size: 0.7rem;
+  font-weight: 650;
+  color: var(--cobalt-tint-text);
 }
 
 /* Feature #2: Spotlight Command Bar & Results */

@@ -19,7 +19,8 @@ export type SpotlightAction =
   | { type: 'toggle_stealth' }
   | { type: 'cycle_theme' }
   | { type: 'toggle_reminders' }
-  | { type: 'open_share_card' };
+  | { type: 'open_share_card' }
+  | { type: 'open_weather_radar' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -241,6 +242,16 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
       subtitle: 'Buat gambar jadwal kerja 7 hari siap kirim ke WhatsApp',
       badge: 'Bagikan',
       action: { type: 'open_share_card' },
+    });
+  }
+
+  if (/(cuaca|hujan|angin|pilangsari|jas hujan|suhu|mendung)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-weather-radar',
+      title: 'Radar Cuaca Pilangsari - WH-A',
+      subtitle: 'Lihat animasi kondisi terkini, prakiraan 12 jam, dan panduan berkendara',
+      badge: 'Cuaca',
+      action: { type: 'open_weather_radar' },
     });
   }
 

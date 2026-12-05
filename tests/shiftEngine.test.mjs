@@ -64,6 +64,8 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/QuranQuickReaderDialog.tsx',
     'src/components/ScheduleShareDialog.tsx',
     'src/components/SpotlightDialog.tsx',
+    'src/components/WeatherIcon.tsx',
+    'src/components/WeatherRadarDialog.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -89,6 +91,8 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/QuranQuickReaderDialog.tsx',
     'src/components/ScheduleShareDialog.tsx',
     'src/components/SpotlightDialog.tsx',
+    'src/components/WeatherIcon.tsx',
+    'src/components/WeatherRadarDialog.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -178,6 +182,29 @@ test('Commute weather picks exact shift departure/return hours and raincoat aler
     assert.equal(s3.slots.length, 2);
     assert.equal(s3.slots[1].timeLabel, '06:00 Besok');
     assert.equal(s3.needsRaincoat, true);
+
+    assert.equal(weatherMod.classifyWeatherScene(0, true), 'clear-day');
+    assert.equal(weatherMod.classifyWeatherScene(0, false), 'clear-night');
+    assert.equal(weatherMod.classifyWeatherScene(53, true), 'drizzle');
+    assert.equal(weatherMod.classifyWeatherScene(63, false), 'rain');
+    assert.equal(weatherMod.classifyWeatherScene(95, false), 'thunderstorm');
+    assert.equal(weatherMod.classifyWeatherScene(45, true), 'fog');
+
+    assert.ok(s2.current.scene);
+    assert.ok(s2.ridingTips.length >= 1);
+
+    const hours = Array.from({ length: 16 }, (_, idx) => `2026-12-05T${String(idx).padStart(2, '0')}:00`);
+    const fullHourly = {
+      time: hours,
+      temperature_2m: hours.map(() => 31),
+      precipitation_probability: hours.map(() => 60),
+      weather_code: hours.map(() => 61),
+      wind_speed_10m: hours.map(() => 28),
+    };
+    const twelveHour = weatherMod.pickCommuteSlotsForShift('2', '2026-12-05', '2026-12-06', 2, fullHourly);
+    assert.equal(twelveHour.hourlyForecast.length, 12);
+    assert.equal(twelveHour.hourlyForecast[0].hourLabel, '02:00');
+    assert.ok(twelveHour.ridingTips.some((tip) => tip.includes('28 km/j')));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

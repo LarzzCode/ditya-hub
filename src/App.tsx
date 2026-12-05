@@ -54,7 +54,13 @@ import { PersonDetailDialog } from './components/PersonDetailDialog';
 import { QuranQuickReaderDialog } from './components/QuranQuickReaderDialog';
 import { ScheduleShareDialog } from './components/ScheduleShareDialog';
 import { SpotlightDialog } from './components/SpotlightDialog';
-import { fetchPilangsariWeather, type CommuteWeatherSummary } from './lib/commuteWeather';
+import { WeatherIcon } from './components/WeatherIcon';
+import { WeatherRadarDialog } from './components/WeatherRadarDialog';
+import {
+  clearPilangsariWeatherCache,
+  fetchPilangsariWeather,
+  type CommuteWeatherSummary,
+} from './lib/commuteWeather';
 import type { SpotlightAction, SpotlightContext } from './lib/spotlightEngine';
 
 const CUSTOM_SCHEDULE_STORAGE_KEY = 'ditya-hub-custom-schedule-v1';
@@ -995,26 +1001,39 @@ export const App: React.FC = () => {
 
   // Feature #1: Pilangsari <-> WH-A Commute Weather Radar
   const [commuteWeather, setCommuteWeather] = useState<CommuteWeatherSummary | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherDialogOpen, setWeatherDialogOpen] = useState(false);
   const currentHourWib = Math.floor(jakartaNow.minuteOfDay / 60);
   const tomorrowIsoWib = useMemo(
     () => addDaysIso(jakartaNow.isoDate, 1),
     [jakartaNow.isoDate]
   );
 
+  const loadWeatherSummary = useCallback(
+    async (forceRefresh = false) => {
+      setWeatherLoading(true);
+      if (forceRefresh) {
+        clearPilangsariWeatherCache();
+      }
+      try {
+        const summary = await fetchPilangsariWeather(
+          todayShiftInfo.code,
+          jakartaNow.isoDate,
+          tomorrowIsoWib,
+          currentHourWib,
+          forceRefresh
+        );
+        setCommuteWeather(summary);
+      } finally {
+        setWeatherLoading(false);
+      }
+    },
+    [currentHourWib, jakartaNow.isoDate, todayShiftInfo.code, tomorrowIsoWib]
+  );
+
   useEffect(() => {
-    let active = true;
-    void fetchPilangsariWeather(
-      todayShiftInfo.code,
-      jakartaNow.isoDate,
-      tomorrowIsoWib,
-      currentHourWib
-    ).then((summary) => {
-      if (active) setCommuteWeather(summary);
-    });
-    return () => {
-      active = false;
-    };
-  }, [currentHourWib, jakartaNow.isoDate, todayShiftInfo.code, tomorrowIsoWib]);
+    void loadWeatherSummary(false);
+  }, [loadWeatherSummary]);
 
   // Feature #2: Spotlight Search Context & Action Executor
   const spotlightContext = useMemo<SpotlightContext>(
@@ -1072,6 +1091,9 @@ export const App: React.FC = () => {
         case 'open_share_card':
           navigateToView('shift');
           setShareDialogOpen(true);
+          break;
+        case 'open_weather_radar':
+          setWeatherDialogOpen(true);
           break;
       }
     },
@@ -1239,10 +1261,39 @@ export const App: React.FC = () => {
                   </div>
 
                   {commuteWeather && commuteWeather.slots.length > 0 ? (
-                    <div className="dh-weather-row">
+                    <button
+                      type="button"
+                      onClick={() => setWeatherDialogOpen(true)}
+                      data-scene={commuteWeather.current.scene}
+                      className="dh-weather-live-card"
+                      aria-label={`Radar Cuaca Pilangsari: ${commuteWeather.current.tempC}°C ${commuteWeather.current.condition}. Ketuk untuk melihat prakiraan 12 jam.`}
+                    >
+                      <div className="dh-weather-live-top">
+                        <div className="dh-weather-now-left">
+                          <WeatherIcon scene={commuteWeather.current.scene} size={42} animated />
+                          <div>
+                            <div className="dh-weather-now-title tabular">
+                              Pilangsari Sekarang: {commuteWeather.current.tempC}°C • {commuteWeather.current.condition}
+                            </div>
+                            <div className="dh-weather-now-sub tabular">
+                              Angin {commuteWeather.current.windKmh} km/j • Kelembapan {commuteWeather.current.humidity}% • Ketuk untuk Radar 12 Jam
+                            </div>
+                          </div>
+                        </div>
+
+                        <span
+                          className={`dh-weather-alert ${
+                            commuteWeather.needsRaincoat ? 'badge-amber' : 'badge-emerald'
+                          }`}
+                        >
+                          {commuteWeather.advice}
+                        </span>
+                      </div>
+
                       <div className="dh-weather-slots">
                         {commuteWeather.slots.map((slot) => (
                           <span key={slot.label} className="dh-weather-chip tabular">
+                            <WeatherIcon scene={slot.scene} size={18} animated={false} />
                             <strong>{slot.label}</strong>
                             <span>({slot.timeLabel})</span>
                             <span>
@@ -1251,12 +1302,11 @@ export const App: React.FC = () => {
                           </span>
                         ))}
                       </div>
-                      <span
-                        className={`dh-weather-alert ${
-                          commuteWeather.needsRaincoat ? 'badge-amber' : 'badge-emerald'
-                        }`}
-                      >
-                        {commuteWeather.advice}
+                    </button>
+                  ) : weatherLoading ? (
+                    <div className="dh-weather-live-card" role="status" aria-live="polite">
+                      <span className="dh-weather-now-sub">
+                        Memuat radar cuaca rute Pilangsari menuju WH-A...
                       </span>
                     </div>
                   ) : null}
@@ -2598,6 +2648,15 @@ export const App: React.FC = () => {
         onClose={() => setShareDialogOpen(false)}
         dataset={dataset}
         startDate={selectedDate}
+      />
+
+      <WeatherRadarDialog
+        open={weatherDialogOpen}
+        onClose={() => setWeatherDialogOpen(false)}
+        weather={commuteWeather}
+        shiftTitle={todayMeta.title}
+        loading={weatherLoading}
+        onRefresh={() => void loadWeatherSummary(true)}
       />
 
       <SpotlightDialog
