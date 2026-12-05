@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ditya-hub-v7';
+const CACHE_NAME = 'ditya-hub-v8';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -26,8 +26,14 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Never cache live Supabase or Open-Meteo API requests.
-  if (url.hostname.includes('supabase.co') || url.hostname.includes('open-meteo.com')) return;
+  // Never cache live API endpoints (Supabase, Open-Meteo, or same-origin /api/ sync).
+  if (
+    url.hostname.includes('supabase.co') ||
+    url.hostname.includes('open-meteo.com') ||
+    url.pathname.startsWith('/api/')
+  ) {
+    return;
+  }
 
   if (request.mode === 'navigate') {
     event.respondWith(

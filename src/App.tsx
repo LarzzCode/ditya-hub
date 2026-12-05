@@ -36,11 +36,14 @@ import {
   STEALTH_STORAGE_KEY,
   fetchDityaHubCloudState,
   fetchFinanceMonthlySummary,
+  fetchSharedQuranChecks,
   formatRupiah,
   getFinanceSupabaseClient,
   getRoutineTimingForShift,
   mergeQuranChecks,
   mergeRhythmChecks,
+  postSharedQuranMerge,
+  postSharedQuranToggle,
   upsertDityaHubCloudState,
   type CloudSyncStatus,
   type DityaToolShortcut,
@@ -476,13 +479,16 @@ export const App: React.FC = () => {
   });
 
   const toggleQuranRoutine = (routineId: QuranRoutineItem['id'], dateKey: string = jakartaNow.isoDate) => {
+    const currentlyChecked = Boolean(quranChecks[dateKey]?.[routineId]);
+    const nextCompleted = !currentlyChecked;
+
     setQuranChecks((prev) => {
       const dayRecord = prev[dateKey] || {};
       const next = {
         ...prev,
         [dateKey]: {
           ...dayRecord,
-          [routineId]: !dayRecord[routineId],
+          [routineId]: nextCompleted,
         },
       };
       try {
@@ -492,7 +498,70 @@ export const App: React.FC = () => {
       }
       return next;
     });
+
+    void postSharedQuranToggle(dateKey, routineId, nextCompleted).then((syncedChecks) => {
+      if (!syncedChecks) return;
+      setQuranChecks(syncedChecks);
+      try {
+        localStorage.setItem(QURAN_CHECK_STORAGE_KEY, JSON.stringify(syncedChecks));
+      } catch {
+        // Ignore storage error
+      }
+    });
   };
+
+  const sharedQuranInitialMergeDoneRef = useRef(false);
+
+  const syncQuranFromSharedApi = useCallback(async () => {
+    const remote = await fetchSharedQuranChecks();
+    if (!remote) return;
+
+    const remoteHasAny = Object.keys(remote).length > 0;
+    let finalChecks = remote;
+
+    if (!sharedQuranInitialMergeDoneRef.current) {
+      sharedQuranInitialMergeDoneRef.current = true;
+      const localChecks = quranChecksRef.current;
+      const localHasAny = Object.keys(localChecks).length > 0;
+      if (!remoteHasAny && localHasAny) {
+        const pushed = await postSharedQuranMerge(localChecks);
+        if (pushed) finalChecks = pushed;
+      }
+    }
+
+    setQuranChecks(finalChecks);
+    try {
+      localStorage.setItem(QURAN_CHECK_STORAGE_KEY, JSON.stringify(finalChecks));
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncQuranFromSharedApi();
+
+    const onFocus = () => {
+      void syncQuranFromSharedApi();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncQuranFromSharedApi();
+      }
+    };
+
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [syncQuranFromSharedApi]);
+
+  useEffect(() => {
+    if (activeView === 'quran' || activeView === 'home') {
+      void syncQuranFromSharedApi();
+    }
+  }, [activeView, syncQuranFromSharedApi]);
 
   const quranStreakDays = useMemo(() => {
     let count = 0;

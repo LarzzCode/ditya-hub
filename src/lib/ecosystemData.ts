@@ -595,3 +595,77 @@ export async function upsertDityaHubCloudState(
 
   return { status: 'synced', updatedAt };
 }
+
+export const QURAN_SYNC_API_URL = '/api/quran-sync';
+
+export async function fetchSharedQuranChecks(): Promise<QuranChecksMap | null> {
+  if (typeof fetch !== 'function') return null;
+  try {
+    const res = await fetch(QURAN_SYNC_API_URL, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { checks?: QuranChecksMap };
+    if (data && data.checks && typeof data.checks === 'object') {
+      return data.checks;
+    }
+  } catch {
+    // Offline or worker API unavailable
+  }
+  return null;
+}
+
+export async function postSharedQuranToggle(
+  dateIso: string,
+  routineId: QuranRoutineItem['id'],
+  completed: boolean
+): Promise<QuranChecksMap | null> {
+  if (typeof fetch !== 'function') return null;
+  try {
+    const res = await fetch(QURAN_SYNC_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        mode: 'set',
+        date: dateIso,
+        routineId,
+        completed,
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { checks?: QuranChecksMap };
+    if (data && data.checks && typeof data.checks === 'object') {
+      return data.checks;
+    }
+  } catch {
+    // Keep optimistic local toggle when offline
+  }
+  return null;
+}
+
+export async function postSharedQuranMerge(
+  checks: QuranChecksMap
+): Promise<QuranChecksMap | null> {
+  if (typeof fetch !== 'function') return null;
+  try {
+    const res = await fetch(QURAN_SYNC_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        mode: 'merge',
+        checks,
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { checks?: QuranChecksMap };
+    if (data && data.checks && typeof data.checks === 'object') {
+      return data.checks;
+    }
+  } catch {
+    // Offline or worker API unavailable
+  }
+  return null;
+}

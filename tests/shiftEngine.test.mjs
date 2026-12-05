@@ -49,6 +49,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
   const filesToScan = [
     'index.html',
     'DESIGN.md',
+    'worker/index.js',
     'src/App.tsx',
     'src/index.css',
     'src/lib/shiftEngine.ts',
@@ -333,4 +334,82 @@ test('Seven-day schedule share card builds 7 consecutive rows and WhatsApp summa
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Worker /api/quran-sync handler handles CORS, set true/false, and merge with mock KV', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+
+  const store = new Map();
+  const mockEnv = {
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = store.get(key) ?? null;
+        if (!val) return null;
+        return type === 'json' ? JSON.parse(val) : val;
+      },
+      async put(key, val) {
+        store.set(key, String(val));
+      },
+    },
+  };
+
+  // Mark waqiah completed from AlQuranPWA origin
+  const reqSetTrue = new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/quran-sync', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://alquranpwa.wahidityagilar6.workers.dev',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      mode: 'set',
+      date: '2026-12-05',
+      routineId: 'waqiah',
+      completed: true,
+    }),
+  });
+  const res1 = await workerMod.handleQuranSyncRequest(reqSetTrue, mockEnv);
+  assert.equal(res1.status, 200);
+  assert.equal(
+    res1.headers.get('Access-Control-Allow-Origin'),
+    'https://alquranpwa.wahidityagilar6.workers.dev'
+  );
+  const body1 = await res1.json();
+  assert.equal(body1.checks['2026-12-05']?.waqiah, true);
+
+  // Merge another routine from Ditya Hub
+  const reqMerge = new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/quran-sync', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://ditya-hub.wahidityagilar6.workers.dev',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      mode: 'merge',
+      checks: { '2026-12-05': { mulk: true } },
+    }),
+  });
+  const res2 = await workerMod.handleQuranSyncRequest(reqMerge, mockEnv);
+  const body2 = await res2.json();
+  assert.equal(body2.checks['2026-12-05']?.waqiah, true);
+  assert.equal(body2.checks['2026-12-05']?.mulk, true);
+
+  // Uncheck waqiah explicitly
+  const reqUnset = new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/quran-sync', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://alquranpwa.wahidityagilar6.workers.dev',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      mode: 'set',
+      date: '2026-12-05',
+      routineId: 'waqiah',
+      completed: false,
+    }),
+  });
+  const res3 = await workerMod.handleQuranSyncRequest(reqUnset, mockEnv);
+  const body3 = await res3.json();
+  assert.equal(Boolean(body3.checks['2026-12-05']?.waqiah), false);
+  assert.equal(body3.checks['2026-12-05']?.mulk, true);
 });
