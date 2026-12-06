@@ -20,7 +20,8 @@ export type SpotlightAction =
   | { type: 'cycle_theme' }
   | { type: 'toggle_reminders' }
   | { type: 'open_share_card' }
-  | { type: 'open_weather_radar' };
+  | { type: 'open_weather_radar' }
+  | { type: 'open_drop' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -242,6 +243,16 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
       subtitle: 'Buat gambar jadwal kerja 7 hari siap kirim ke WhatsApp',
       badge: 'Bagikan',
       action: { type: 'open_share_card' },
+    });
+  }
+
+  if (/(drop|clipboard|tempel|klip|pindah teks|kirim teks)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-ditya-drop',
+      title: 'Buka Ditya Drop (Clipboard Lintas Perangkat)',
+      subtitle: 'Kirim atau salin teks dan tautan instan antara HP dan laptop',
+      badge: 'Drop',
+      action: { type: 'open_drop' },
     });
   }
 

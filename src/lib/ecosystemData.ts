@@ -669,3 +669,71 @@ export async function postSharedQuranMerge(
   }
   return null;
 }
+
+export const DITYA_DROP_API_URL = '/api/drop';
+
+export interface DityaDropItem {
+  id: string;
+  label: string;
+  content: string;
+  createdAt: string;
+  expiresAt: number;
+}
+
+export function extractFirstHttpUrl(text: string): string | null {
+  const match = text.match(/https?:\/\/[^\s<>"'`]+/i);
+  return match ? match[0] : null;
+}
+
+export async function fetchDropItems(): Promise<DityaDropItem[]> {
+  const res = await fetch(DITYA_DROP_API_URL, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal memuat Ditya Drop (status ${res.status}).`);
+  }
+  const data = (await res.json()) as { items?: DityaDropItem[] };
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function createDropItem(
+  content: string,
+  label = ''
+): Promise<DityaDropItem[]> {
+  const res = await fetch(DITYA_DROP_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({ content, label }),
+  });
+  const data = (await res.json()) as { items?: DityaDropItem[]; error?: string };
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal menyimpan teks ke Ditya Drop (${res.status}).`);
+  }
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function deleteDropItem(id: string): Promise<DityaDropItem[]> {
+  const res = await fetch(`${DITYA_DROP_API_URL}?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal menghapus item (${res.status}).`);
+  }
+  const data = (await res.json()) as { items?: DityaDropItem[] };
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function clearAllDropItems(): Promise<DityaDropItem[]> {
+  const res = await fetch(`${DITYA_DROP_API_URL}?all=1`, {
+    method: 'DELETE',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal membersihkan Ditya Drop (${res.status}).`);
+  }
+  const data = (await res.json()) as { items?: DityaDropItem[] };
+  return Array.isArray(data?.items) ? data.items : [];
+}

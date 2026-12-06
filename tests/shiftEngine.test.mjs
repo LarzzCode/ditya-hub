@@ -65,6 +65,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/QuranQuickReaderDialog.tsx',
     'src/components/ScheduleShareDialog.tsx',
     'src/components/SpotlightDialog.tsx',
+    'src/components/DityaDropDialog.tsx',
     'src/components/WeatherIcon.tsx',
     'src/components/WeatherRadarDialog.tsx',
   ];
@@ -92,6 +93,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/QuranQuickReaderDialog.tsx',
     'src/components/ScheduleShareDialog.tsx',
     'src/components/SpotlightDialog.tsx',
+    'src/components/DityaDropDialog.tsx',
     'src/components/WeatherIcon.tsx',
     'src/components/WeatherRadarDialog.tsx',
   ];
@@ -412,4 +414,132 @@ test('Worker /api/quran-sync handler handles CORS, set true/false, and merge wit
   const body3 = await res3.json();
   assert.equal(Boolean(body3.checks['2026-12-05']?.waqiah), false);
   assert.equal(body3.checks['2026-12-05']?.mulk, true);
+});
+
+test('Worker /api/drop supports create, list, expiry pruning, delete by id, and clear all', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+
+  const store = new Map();
+  // Seed one expired item to verify pruning
+  store.set(
+    'ditya_drop_items_v1',
+    JSON.stringify([
+      {
+        id: 'old_expired',
+        label: 'Lama',
+        content: 'sudah kedaluwarsa',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        expiresAt: Date.now() - 10_000,
+      },
+    ])
+  );
+
+  const mockEnv = {
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = store.get(key) ?? null;
+        if (!val) return null;
+        return type === 'json' ? JSON.parse(val) : val;
+      },
+      async put(key, val) {
+        store.set(key, String(val));
+      },
+    },
+  };
+
+  // POST new drop item
+  const reqPost = new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/drop', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://ditya-hub.wahidityagilar6.workers.dev',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      label: 'Nomor DO',
+      content: 'DO-2026-88412',
+    }),
+  });
+  const resPost = await workerMod.handleDropRequest(reqPost, mockEnv);
+  assert.equal(resPost.status, 201);
+  const postData = await resPost.json();
+  assert.equal(postData.items.length, 1); // expired item was pruned
+  assert.equal(postData.items[0].content, 'DO-2026-88412');
+
+  const createdId = postData.items[0].id;
+
+  // DELETE by id
+  const reqDel = new Request(
+    `https://ditya-hub.wahidityagilar6.workers.dev/api/drop?id=${encodeURIComponent(createdId)}`,
+    { method: 'DELETE' }
+  );
+  const resDel = await workerMod.handleDropRequest(reqDel, mockEnv);
+  assert.equal(resDel.status, 200);
+  const delData = await resDel.json();
+  assert.equal(delData.items.length, 0);
+});
+
+test('Schedule share card supports custom date selection and personnel multi-select', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-custom-share-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/shiftEngine.ts', 'src/lib/scheduleShareCard.ts'],
+      tmpDir
+    );
+    const shareMod = await import(pathToFileURL(path.join(tmpDir, 'scheduleShareCard.mjs')).href);
+
+    const mockDataset = {
+      label: 'Test',
+      dates: ['2026-12-06', '2026-12-08', '2026-12-10'],
+      people: [
+        {
+          id: 'gilar',
+          no: '29',
+          position: 'Admin WH',
+          roleGroup: 'Admin WH',
+          name: 'Gilar Wahiditya Eka Putra',
+          source: 'Linc',
+          company: 'Linc',
+          warehouse: 'WH-A',
+          group: 'Group C',
+          shifts: { '2026-12-06': '2', '2026-12-08': '2', '2026-12-10': 'OFF' },
+        },
+        {
+          id: 'ajeng',
+          no: '31',
+          position: 'Admin WH',
+          roleGroup: 'Admin WH',
+          name: 'Ajeng Putri Wulan Guritno',
+          source: 'Linc',
+          company: 'Linc',
+          warehouse: 'WH-A',
+          group: 'Group C',
+          shifts: { '2026-12-06': '2', '2026-12-08': '2', '2026-12-10': 'OFF' },
+        },
+      ],
+    };
+
+    const customRows = shareMod.buildCustomDateScheduleRows(mockDataset, [
+      '2026-12-10',
+      '2026-12-06',
+      '2026-12-06',
+    ]);
+    assert.equal(customRows.length, 2);
+    assert.equal(customRows[0].isoDate, '2026-12-06');
+    assert.equal(customRows[1].isoDate, '2026-12-10');
+
+    const peopleRows = shareMod.buildSelectedPeopleRows(
+      mockDataset,
+      ['gilar', 'ajeng'],
+      '2026-12-06'
+    );
+    assert.equal(peopleRows.length, 2);
+    assert.equal(peopleRows[1].code, '2');
+    const summaryText = shareMod.buildSelectedPeopleTextSummary(peopleRows, '2026-12-06');
+    assert.ok(summaryText.includes('Ajeng Putri Wulan Guritno'));
+    assert.equal(summaryText.includes('\u2014'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

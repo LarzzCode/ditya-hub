@@ -1775,3 +1775,86 @@ li {
   block-size: auto;
   object-fit: contain;
 }
+
+/* Custom Schedule Share Selection Grids */
+.dh-select-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 0.42rem;
+}
+
+.dh-select-chip {
+  min-block-size: 44px;
+  padding: 0.42rem 0.5rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-family: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.12rem;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.dh-select-chip[aria-pressed="true"] {
+  background: var(--cobalt-solid);
+  border-color: var(--cobalt-solid);
+  color: #FFFFFF;
+}
+
+.dh-select-people-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-block-size: 210px;
+  overflow-y: auto;
+  padding-inline-end: 0.15rem;
+}
+
+.dh-select-person-row {
+  inline-size: 100%;
+  min-block-size: 48px;
+  padding: 0.55rem 0.78rem;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.dh-select-person-row[aria-pressed="true"] {
+  border-color: var(--cobalt-tint-border);
+  background: var(--cobalt-tint-bg);
+}
+
+/* Ditya Drop Cross-Device Clipboard Cards */
+.dh-drop-card {
+  padding: 0.85rem 0.95rem;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.dh-drop-content {
+  padding: 0.6rem 0.72rem;
+  border-radius: 11px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.85rem;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-block-size: 130px;
+  overflow-y: auto;
+}

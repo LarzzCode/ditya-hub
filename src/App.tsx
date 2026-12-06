@@ -57,6 +57,7 @@ import { PersonDetailDialog } from './components/PersonDetailDialog';
 import { QuranQuickReaderDialog } from './components/QuranQuickReaderDialog';
 import { ScheduleShareDialog } from './components/ScheduleShareDialog';
 import { SpotlightDialog } from './components/SpotlightDialog';
+import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
 import { WeatherRadarDialog } from './components/WeatherRadarDialog';
 import {
@@ -467,6 +468,7 @@ export const App: React.FC = () => {
   }, [jakartaNow.isoDate, sleepLog]);
 
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [dropDialogOpen, setDropDialogOpen] = useState(false);
 
   // AlQuranPWA checks & streak
   const [quranChecks, setQuranChecks] = useState<Record<string, Record<string, boolean>>>(() => {
@@ -1164,6 +1166,9 @@ export const App: React.FC = () => {
         case 'open_weather_radar':
           setWeatherDialogOpen(true);
           break;
+        case 'open_drop':
+          setDropDialogOpen(true);
+          break;
       }
     },
     [dataset.people, handleCycleScheme, handleToggleReminders, navigateToView, toggleStealth]
@@ -1195,6 +1200,20 @@ export const App: React.FC = () => {
           </div>
 
           <div className="ios-top-actions">
+            <button
+              type="button"
+              onClick={() => setDropDialogOpen(true)}
+              aria-label="Buka Ditya Drop papan klip lintas perangkat"
+              title="Ditya Drop (Clipboard HP dan Laptop)"
+              className="ios-round-btn"
+            >
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <rect x="4.5" y="4.5" width="11" height="12.5" rx="2.2" stroke="currentColor" strokeWidth="1.6" />
+                <path d="M7.5 3.2H12.5V5.2H7.5V3.2Z" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M7.5 9.2H12.5M7.5 12.2H10.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+
             <button
               type="button"
               onClick={() => setSpotlightOpen(true)}
@@ -1578,7 +1597,7 @@ export const App: React.FC = () => {
                       onClick={() => setShareDialogOpen(true)}
                       className="dh-btn"
                     >
-                      Bagikan 7 Hari
+                      Bagikan Jadwal
                     </button>
                     <button
                       type="button"
@@ -2733,6 +2752,11 @@ export const App: React.FC = () => {
         onClose={() => setSpotlightOpen(false)}
         context={spotlightContext}
         onExecuteAction={handleExecuteSpotlightAction}
+      />
+
+      <DityaDropDialog
+        open={dropDialogOpen}
+        onClose={() => setDropDialogOpen(false)}
       />
     </>
   );

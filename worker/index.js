@@ -4,6 +4,10 @@ const ALLOWED_ORIGINS = new Set([
 ]);
 
 const KV_KEY = 'quran_checks_v1';
+const DROP_KV_KEY = 'ditya_drop_items_v1';
+const DROP_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_DROPS = 12;
+const MAX_DROP_CHARS = 4000;
 const VALID_ROUTINES = new Set(['waqiah', 'mulk', 'baqarah_last3']);
 
 function isOriginAllowed(origin) {
@@ -24,7 +28,7 @@ function buildCorsHeaders(request) {
 
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -152,11 +156,111 @@ export async function handleQuranSyncRequest(request, env) {
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+function pruneExpiredDrops(items, nowMs = Date.now()) {
+  if (!Array.isArray(items)) return [];
+  return items
+    .filter(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        typeof item.content === 'string' &&
+        Number(item.expiresAt) > nowMs
+    )
+    .slice(0, MAX_DROPS);
+}
+
+export async function handleDropRequest(request, env) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  const nowMs = Date.now();
+  const rawStored = await env.DITYA_SYNC_KV.get(DROP_KV_KEY, 'json');
+  const activeItems = pruneExpiredDrops(rawStored, nowMs);
+
+  if (request.method === 'GET') {
+    return jsonResponse(
+      {
+        items: activeItems,
+        serverTime: nowMs,
+      },
+      200,
+      request
+    );
+  }
+
+  if (request.method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    const rawContent = typeof body?.content === 'string' ? body.content.trim() : '';
+    if (!rawContent) {
+      return jsonResponse({ error: 'Content is required' }, 400, request);
+    }
+    const content = rawContent.slice(0, MAX_DROP_CHARS);
+    const label = typeof body?.label === 'string' ? body.label.trim().slice(0, 60) : '';
+    const itemId = `drop_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const newItem = {
+      id: itemId,
+      label,
+      content,
+      createdAt: new Date(nowMs).toISOString(),
+      expiresAt: nowMs + DROP_TTL_MS,
+    };
+
+    const nextItems = [newItem, ...activeItems].slice(0, MAX_DROPS);
+    await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems), {
+      expirationTtl: 86400,
+    });
+
+    return jsonResponse({ item: newItem, items: nextItems }, 201, request);
+  }
+
+  if (request.method === 'DELETE') {
+    const url = new URL(request.url);
+    const deleteAll = url.searchParams.get('all') === '1';
+    const targetId = url.searchParams.get('id') || '';
+
+    const nextItems = deleteAll
+      ? []
+      : activeItems.filter((item) => item.id !== targetId);
+
+    await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems), {
+      expirationTtl: 86400,
+    });
+
+    return jsonResponse({ items: nextItems }, 200, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/api/quran-sync') {
       return handleQuranSyncRequest(request, env);
+    }
+    if (url.pathname === '/api/drop') {
+      return handleDropRequest(request, env);
     }
     if (env && env.ASSETS && typeof env.ASSETS.fetch === 'function') {
       return env.ASSETS.fetch(request);
