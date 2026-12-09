@@ -58,6 +58,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/commuteWeather.ts',
     'src/lib/spotlightEngine.ts',
     'src/lib/scheduleShareCard.ts',
+    'src/lib/imageDropUtils.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -87,6 +88,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/commuteWeather.ts',
     'src/lib/spotlightEngine.ts',
     'src/lib/scheduleShareCard.ts',
+    'src/lib/imageDropUtils.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -539,6 +541,138 @@ test('Schedule share card supports custom date selection and personnel multi-sel
     const summaryText = shareMod.buildSelectedPeopleTextSummary(peopleRows, '2026-12-06');
     assert.ok(summaryText.includes('Ajeng Putri Wulan Guritno'));
     assert.equal(summaryText.includes('\u2014'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Worker /api/drop & /api/drop-image support image upload, inline/download fetch, KV cleanup on delete, and MIME validation', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+
+  const store = new Map();
+  const mockEnv = {
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const entry = store.get(key) ?? null;
+        if (!entry) return null;
+        if (type === 'json') return JSON.parse(String(entry.value));
+        if (type === 'arrayBuffer') return entry.value;
+        return entry.value;
+      },
+      async getWithMetadata(key, type) {
+        const entry = store.get(key) ?? null;
+        if (!entry) return { value: null, metadata: null };
+        const value = type === 'json' ? JSON.parse(String(entry.value)) : entry.value;
+        return { value, metadata: entry.metadata ?? null };
+      },
+      async put(key, val, opts) {
+        const storedVal =
+          val instanceof Uint8Array
+            ? val.buffer.slice(val.byteOffset, val.byteOffset + val.byteLength)
+            : String(val);
+        store.set(key, { value: storedVal, metadata: opts?.metadata ?? null });
+      },
+      async delete(key) {
+        store.delete(key);
+      },
+    },
+  };
+
+  // Valid 1x1 PNG data URL
+  const png1x1Base64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const reqUpload = new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/drop', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      label: 'Surat Jalan',
+      content: '',
+      imageName: 'surat-jalan.png',
+      imageDataUrl: `data:image/png;base64,${png1x1Base64}`,
+    }),
+  });
+
+  const resUpload = await workerMod.handleDropRequest(reqUpload, mockEnv);
+  assert.equal(resUpload.status, 201);
+  const uploadJson = await resUpload.json();
+  const created = uploadJson.item;
+  assert.equal(created.hasImage, true);
+  assert.equal(created.imageMime, 'image/png');
+  assert.equal(created.imageName, 'surat-jalan.png');
+  assert.equal(created.imageUrl, `/api/drop-image?id=${created.id}`);
+  assert.ok(store.has(`ditya_drop_img_${created.id}`));
+
+  // Invalid MIME rejected
+  const reqBadMime = new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/drop', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      content: '',
+      imageDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    }),
+  });
+  const resBadMime = await workerMod.handleDropRequest(reqBadMime, mockEnv);
+  assert.equal(resBadMime.status, 400);
+
+  // Fetch inline image
+  const reqImg = new Request(`https://ditya-hub.wahidityagilar6.workers.dev/api/drop-image?id=${created.id}`);
+  const resImg = await workerMod.handleDropImageRequest(reqImg, mockEnv);
+  assert.equal(resImg.status, 200);
+  assert.equal(resImg.headers.get('Content-Type'), 'image/png');
+  assert.ok((resImg.headers.get('Content-Disposition') || '').startsWith('inline;'));
+  const imgBuf = await resImg.arrayBuffer();
+  assert.ok(imgBuf.byteLength > 0);
+
+  // Fetch as attachment download
+  const reqImgDl = new Request(
+    `https://ditya-hub.wahidityagilar6.workers.dev/api/drop-image?id=${created.id}&download=1`
+  );
+  const resImgDl = await workerMod.handleDropImageRequest(reqImgDl, mockEnv);
+  assert.equal(resImgDl.status, 200);
+  assert.ok((resImgDl.headers.get('Content-Disposition') || '').startsWith('attachment;'));
+
+  // Delete item and verify image KV entry is also cleaned up
+  const reqDel = new Request(
+    `https://ditya-hub.wahidityagilar6.workers.dev/api/drop?id=${encodeURIComponent(created.id)}`,
+    { method: 'DELETE' }
+  );
+  const resDel = await workerMod.handleDropRequest(reqDel, mockEnv);
+  assert.equal(resDel.status, 200);
+  assert.equal(store.has(`ditya_drop_img_${created.id}`), false);
+
+  // Subsequent image fetch returns 404
+  const resMissing = await workerMod.handleDropImageRequest(reqImg, mockEnv);
+  assert.equal(resMissing.status, 404);
+});
+
+test('imageDropUtils builds accurate QR payloads and offline QR data URLs', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-imgdrop-'));
+  try {
+    await transpileTsToTempDir(['src/lib/ecosystemData.ts', 'src/lib/imageDropUtils.ts'], tmpDir);
+    const imgDropMod = await import(pathToFileURL(path.join(tmpDir, 'imageDropUtils.mjs')).href);
+
+    const imgQr = imgDropMod.buildDropQrPayload(
+      { content: 'Lampiran', hasImage: true, imageUrl: '/api/drop-image?id=drop_123' },
+      'https://ditya-hub.wahidityagilar6.workers.dev'
+    );
+    assert.equal(imgQr.text, 'https://ditya-hub.wahidityagilar6.workers.dev/api/drop-image?id=drop_123');
+
+    const urlQr = imgDropMod.buildDropQrPayload({
+      content: 'Cek link ini https://elearning.ut.ac.id sekarang',
+      hasImage: false,
+    });
+    assert.equal(urlQr.text, 'https://elearning.ut.ac.id');
+
+    const textQr = imgDropMod.buildDropQrPayload({
+      content: 'DO-2026-9988',
+      hasImage: false,
+    });
+    assert.equal(textQr.text, 'DO-2026-9988');
+
+    const qrDataUrl = await imgDropMod.generateQrDataUrl(textQr.text);
+    assert.ok(qrDataUrl.startsWith('data:image/png;base64,'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

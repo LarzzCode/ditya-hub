@@ -678,6 +678,17 @@ export interface DityaDropItem {
   content: string;
   createdAt: string;
   expiresAt: number;
+  hasImage?: boolean;
+  imageName?: string;
+  imageMime?: string;
+  imageSize?: number;
+  imageUrl?: string;
+}
+
+export interface DropImageAttachment {
+  dataUrl: string;
+  name: string;
+  mime: string;
 }
 
 export function extractFirstHttpUrl(text: string): string | null {
@@ -699,17 +710,28 @@ export async function fetchDropItems(): Promise<DityaDropItem[]> {
 
 export async function createDropItem(
   content: string,
-  label = ''
+  label = '',
+  image?: DropImageAttachment | null
 ): Promise<DityaDropItem[]> {
   const res = await fetch(DITYA_DROP_API_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     cache: 'no-store',
-    body: JSON.stringify({ content, label }),
+    body: JSON.stringify({
+      content,
+      label,
+      ...(image
+        ? {
+            imageDataUrl: image.dataUrl,
+            imageName: image.name,
+            imageMime: image.mime,
+          }
+        : {}),
+    }),
   });
   const data = (await res.json()) as { items?: DityaDropItem[]; error?: string };
   if (!res.ok) {
-    throw new Error(data?.error || `Gagal menyimpan teks ke Ditya Drop (${res.status}).`);
+    throw new Error(data?.error || `Gagal menyimpan item ke Ditya Drop (${res.status}).`);
   }
   return Array.isArray(data?.items) ? data.items : [];
 }
