@@ -3,6 +3,8 @@ import { PILANGSARI_LAT, PILANGSARI_LON } from '../lib/commuteWeather';
 import {
   MAX_RADAR_ZOOM,
   MIN_RADAR_ZOOM,
+  ROUTE_MIDPOINT_LAT,
+  ROUTE_MIDPOINT_LON,
   WHA_CORRIDOR_LAT,
   WHA_CORRIDOR_LON,
   buildBaseMapTileUrl,
@@ -22,9 +24,10 @@ interface LiveRainRadarMapProps {
 }
 
 const ZOOM_PRESETS = [
-  { zoom: 7, label: 'Jawa Barat' },
-  { zoom: 9, label: 'Majalengka' },
-  { zoom: 13, label: 'Jalan Pilangsari' },
+  { zoom: 7, lat: ROUTE_MIDPOINT_LAT, lon: ROUTE_MIDPOINT_LON, label: 'Jawa Barat' },
+  { zoom: 11, lat: ROUTE_MIDPOINT_LAT, lon: ROUTE_MIDPOINT_LON, label: 'Rute WH-A' },
+  { zoom: 13, lat: PILANGSARI_LAT, lon: PILANGSARI_LON, label: 'Pilangsari' },
+  { zoom: 13, lat: WHA_CORRIDOR_LAT, lon: WHA_CORRIDOR_LON, label: 'PT Nabati' },
 ] as const;
 
 export const LiveRainRadarMap: React.FC<LiveRainRadarMapProps> = ({ active }) => {
@@ -39,9 +42,9 @@ export const LiveRainRadarMap: React.FC<LiveRainRadarMapProps> = ({ active }) =>
   const [frameIdx, setFrameIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
 
-  const [zoom, setZoom] = useState<number>(9);
-  const [centerLat, setCenterLat] = useState<number>(PILANGSARI_LAT);
-  const [centerLon, setCenterLon] = useState<number>(PILANGSARI_LON);
+  const [zoom, setZoom] = useState<number>(10);
+  const [centerLat, setCenterLat] = useState<number>(ROUTE_MIDPOINT_LAT);
+  const [centerLon, setCenterLon] = useState<number>(ROUTE_MIDPOINT_LON);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 460, h: 300 });
 
@@ -92,12 +95,15 @@ export const LiveRainRadarMap: React.FC<LiveRainRadarMapProps> = ({ active }) =>
     return () => window.clearInterval(timer);
   }, [active, feed, isPlaying]);
 
-  const applyRecenter = useCallback((targetZoom = 10) => {
-    setCenterLat(PILANGSARI_LAT);
-    setCenterLon(PILANGSARI_LON);
-    setZoom(clampRadarZoom(targetZoom));
-    setDragOffset({ x: 0, y: 0 });
-  }, []);
+  const applyRecenter = useCallback(
+    (targetZoom = 11, targetLat = ROUTE_MIDPOINT_LAT, targetLon = ROUTE_MIDPOINT_LON) => {
+      setCenterLat(targetLat);
+      setCenterLon(targetLon);
+      setZoom(clampRadarZoom(targetZoom));
+      setDragOffset({ x: 0, y: 0 });
+    },
+    []
+  );
 
   const commitDragDelta = useCallback(
     (dx: number, dy: number) => {
@@ -206,7 +212,7 @@ export const LiveRainRadarMap: React.FC<LiveRainRadarMapProps> = ({ active }) =>
       >
         <div>
           <h3 style={{ fontSize: '0.92rem', fontWeight: 740, margin: 0 }}>
-            Peta Radar Awan Hujan Interaktif (Pilangsari &lt;-&gt; WH-A)
+            Peta Radar Awan Hujan Interaktif (Pilangsari &lt;-&gt; PT Nabati)
           </h3>
           <p className="dh-person-sub" style={{ margin: '0.12rem 0 0' }}>
             Geser peta, cubit zoom di HP, atau scroll / tombol + hingga level jalan desa (Z6 - Z14).
@@ -216,10 +222,14 @@ export const LiveRainRadarMap: React.FC<LiveRainRadarMapProps> = ({ active }) =>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
           {ZOOM_PRESETS.map((preset) => (
             <button
-              key={preset.zoom}
+              key={preset.label}
               type="button"
-              onClick={() => applyRecenter(preset.zoom)}
-              aria-pressed={zoom === preset.zoom}
+              onClick={() => applyRecenter(preset.zoom, preset.lat, preset.lon)}
+              aria-pressed={
+                zoom === preset.zoom &&
+                Math.abs(centerLat - preset.lat) < 0.01 &&
+                Math.abs(centerLon - preset.lon) < 0.01
+              }
               className="dh-pill-chip"
             >
               {preset.label}
@@ -369,7 +379,7 @@ export const LiveRainRadarMap: React.FC<LiveRainRadarMapProps> = ({ active }) =>
                   style={{ background: '#7C3AED' }}
                   aria-hidden="true"
                 />
-                <span className="dh-radar-pin-label">Koridor WH-A</span>
+                <span className="dh-radar-pin-label">WH-A (PT Nabati)</span>
               </div>
             </div>
 
@@ -398,9 +408,9 @@ export const LiveRainRadarMap: React.FC<LiveRainRadarMapProps> = ({ active }) =>
               </button>
               <button
                 type="button"
-                onClick={() => applyRecenter(10)}
+                onClick={() => applyRecenter(11, ROUTE_MIDPOINT_LAT, ROUTE_MIDPOINT_LON)}
                 className="dh-radar-map-btn dh-radar-center-btn"
-                title="Pusatkan ke Pilangsari"
+                title="Pusatkan rute Pilangsari - PT Nabati"
               >
                 Pusat
               </button>

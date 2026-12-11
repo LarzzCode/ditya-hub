@@ -72,6 +72,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/QuickLinksPanel.tsx',
     'src/components/LiveRainRadarMap.tsx',
     'src/components/HandoffPanel.tsx',
+    'src/components/UptimeMonitorPanel.tsx',
     'src/components/StandByModeOverlay.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
@@ -108,6 +109,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/QuickLinksPanel.tsx',
     'src/components/LiveRainRadarMap.tsx',
     'src/components/HandoffPanel.tsx',
+    'src/components/UptimeMonitorPanel.tsx',
     'src/components/StandByModeOverlay.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
@@ -1160,6 +1162,10 @@ test('rainRadar computes Pilangsari slippy tile coordinates, grid bounds, and Ra
     const proj = ivp.projectPoint(-6.715, 108.235);
     assert.ok(Math.abs(proj.x - 230) < 0.01);
     assert.ok(Math.abs(proj.y - 150) < 0.01);
+
+    // PT Kaldu Sari Nabati Indonesia, Desa Banjaran, Sumberjaya, Majalengka
+    assert.equal(radarMod.WHA_CORRIDOR_LAT, -6.7056);
+    assert.equal(radarMod.WHA_CORRIDOR_LON, 108.3489);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1236,4 +1242,111 @@ test('Worker /api/handoff supports POST validation, GET, PATCH done/unread toggl
   assert.equal(resClear.status, 200);
   const clearBody = await resClear.json();
   assert.equal(clearBody.items.length, 0);
+});
+
+test('Worker /api/uptime & runUptimeChecks monitor websites and send Telegram down/recovery alerts', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+
+  const store = new Map();
+  const tgAlerts = [];
+  let simulateDownUrl = '';
+
+  const mockEnv = {
+    TELEGRAM_BOT_TOKEN: 'dummy-test-token',
+    TELEGRAM_CHAT_ID: '123456',
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = store.get(key) ?? null;
+        if (!val) return null;
+        return type === 'json' ? JSON.parse(val) : val;
+      },
+      async put(key, val) {
+        store.set(key, String(val));
+      },
+    },
+  };
+
+  const mockFetch = async (url, init) => {
+    const strUrl = String(url);
+    if (strUrl.includes('api.telegram.org')) {
+      const body = JSON.parse(init.body);
+      tgAlerts.push(body.text);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (simulateDownUrl && strUrl.includes(simulateDownUrl)) {
+      return new Response('Service Unavailable', { status: 503 });
+    }
+    return new Response('OK', { status: 200 });
+  };
+
+  // GET default 4 targets
+  const resGet = await workerMod.handleUptimeRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/uptime'),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(resGet.status, 200);
+  const getBody = await resGet.json();
+  assert.equal(getBody.items.length, 4);
+
+  // Reject invalid URL
+  const resBad = await workerMod.handleUptimeRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/uptime', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Bad', url: 'ftp://bad.local' }),
+    }),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(resBad.status, 400);
+
+  // Add custom target
+  const resAdd = await workerMod.handleUptimeRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/uptime', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Toko Gilar', url: 'https://toko.example.com' }),
+    }),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(resAdd.status, 201);
+  const addBody = await resAdd.json();
+  assert.equal(addBody.items.length, 5);
+  const customId = addBody.item.id;
+
+  // Simulate site going DOWN -> Telegram alert must be sent
+  simulateDownUrl = 'toko.example.com';
+  const checkDown = await workerMod.runUptimeChecks(mockEnv, { sendAlerts: true }, mockFetch);
+  const tokoDown = checkDown.items.find((i) => i.id === customId);
+  assert.equal(tokoDown.latest.ok, false);
+  assert.equal(tokoDown.latest.status, 503);
+  assert.ok(tgAlerts.some((t) => t.includes('ALERT WEB DOWN') && t.includes('Toko Gilar')));
+
+  // Simulate recovery -> Telegram recovery alert must be sent
+  simulateDownUrl = '';
+  const checkUp = await workerMod.runUptimeChecks(mockEnv, { sendAlerts: true }, mockFetch);
+  const tokoUp = checkUp.items.find((i) => i.id === customId);
+  assert.equal(tokoUp.latest.ok, true);
+  assert.ok(tgAlerts.some((t) => t.includes('WEB PULIH') && t.includes('Toko Gilar')));
+
+  // Ensure zero em dashes in alerts
+  for (const a of tgAlerts) {
+    assert.equal(a.includes('\u2014'), false);
+  }
+
+  // Delete custom target
+  const resDel = await workerMod.handleUptimeRequest(
+    new Request(
+      `https://ditya-hub.wahidityagilar6.workers.dev/api/uptime?id=${encodeURIComponent(customId)}`,
+      { method: 'DELETE' }
+    ),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(resDel.status, 200);
+  const delBody = await resDel.json();
+  assert.equal(delBody.items.some((i) => i.id === customId), false);
 });

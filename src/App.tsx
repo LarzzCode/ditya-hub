@@ -54,6 +54,10 @@ import {
   toggleHandoffItemStatus,
   deleteHandoffItem,
   clearDoneHandoffItems,
+  fetchUptimeStatus,
+  triggerUptimeCheck,
+  addUptimeTarget,
+  deleteUptimeTarget,
   type CloudSyncStatus,
   type DityaToolShortcut,
   type FinanceConnectionConfig,
@@ -64,6 +68,7 @@ import {
   type QuickLinkCategory,
   type QuickLinkItem,
   type QuranRoutineItem,
+  type UptimeMonitorItem,
 } from './lib/ecosystemData';
 import { ScheduleImportDialog } from './components/ScheduleImportDialog';
 import { FinanceConnectDialog } from './components/FinanceConnectDialog';
@@ -73,6 +78,7 @@ import { ScheduleShareDialog } from './components/ScheduleShareDialog';
 import { ShiftOverlapDialog } from './components/ShiftOverlapDialog';
 import { QuickLinksPanel } from './components/QuickLinksPanel';
 import { HandoffPanel } from './components/HandoffPanel';
+import { UptimeMonitorPanel } from './components/UptimeMonitorPanel';
 import { StandByModeOverlay } from './components/StandByModeOverlay';
 import { SpotlightDialog } from './components/SpotlightDialog';
 import { DityaDropDialog } from './components/DityaDropDialog';
@@ -1181,6 +1187,56 @@ export const App: React.FC = () => {
     setHandoffItems(next);
   }, []);
 
+  // Feature #6 (Gila Ultra): Website Uptime & Latency Monitor
+  const [uptimeItems, setUptimeItems] = useState<UptimeMonitorItem[]>([]);
+  const [uptimeLastChecked, setUptimeLastChecked] = useState('');
+  const [uptimeLoading, setUptimeLoading] = useState(false);
+  const [uptimeChecking, setUptimeChecking] = useState(false);
+  const [uptimeError, setUptimeError] = useState<string | null>(null);
+
+  const loadUptimeStatus = useCallback(async () => {
+    setUptimeLoading(true);
+    setUptimeError(null);
+    try {
+      const res = await fetchUptimeStatus();
+      setUptimeItems(res.items);
+      setUptimeLastChecked(res.lastCheckedAt);
+    } catch (err) {
+      setUptimeError(err instanceof Error ? err.message : 'Gagal memuat monitor website.');
+    } finally {
+      setUptimeLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadUptimeStatus();
+  }, [loadUptimeStatus]);
+
+  const handleRunUptimeCheck = useCallback(async () => {
+    setUptimeChecking(true);
+    setUptimeError(null);
+    try {
+      const res = await triggerUptimeCheck();
+      setUptimeItems(res.items);
+      setUptimeLastChecked(res.lastCheckedAt);
+    } catch (err) {
+      setUptimeError(err instanceof Error ? err.message : 'Gagal mengecek status website.');
+    } finally {
+      setUptimeChecking(false);
+    }
+  }, []);
+
+  const handleAddUptimeTarget = useCallback(async (input: { name: string; url: string }) => {
+    const res = await addUptimeTarget(input);
+    setUptimeItems(res.items);
+    setUptimeLastChecked(res.lastCheckedAt);
+  }, []);
+
+  const handleDeleteUptimeTarget = useCallback(async (id: string) => {
+    const next = await deleteUptimeTarget(id);
+    setUptimeItems(next);
+  }, []);
+
   const loadQuickLinks = useCallback(async () => {
     setQuickLinksLoading(true);
     setQuickLinksError(null);
@@ -1315,6 +1371,12 @@ export const App: React.FC = () => {
           break;
         case 'open_standby':
           setStandbyOpen(true);
+          break;
+        case 'focus_uptime':
+          navigateToView('home');
+          window.setTimeout(() => {
+            document.getElementById('uptime-section')?.scrollIntoView({ behavior: 'smooth' });
+          }, 90);
           break;
       }
     },
@@ -1928,6 +1990,18 @@ export const App: React.FC = () => {
                   onRetry={() => void loadQuickLinks()}
                   onCreate={handleCreateQuickLink}
                   onDelete={handleDeleteQuickLink}
+                />
+
+                <UptimeMonitorPanel
+                  items={uptimeItems}
+                  lastCheckedAt={uptimeLastChecked}
+                  loading={uptimeLoading}
+                  checking={uptimeChecking}
+                  errorMsg={uptimeError}
+                  onRetry={() => void loadUptimeStatus()}
+                  onRunCheck={handleRunUptimeCheck}
+                  onAddTarget={handleAddUptimeTarget}
+                  onDeleteTarget={handleDeleteUptimeTarget}
                 />
               </section>
             ) : null}

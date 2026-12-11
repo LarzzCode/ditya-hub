@@ -933,3 +933,103 @@ export async function clearDoneHandoffItems(): Promise<HandoffItem[]> {
   const data = (await res.json()) as { items?: HandoffItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
+
+export const DITYA_UPTIME_API_URL = '/api/uptime';
+
+export interface UptimeSample {
+  t: string;
+  ok: boolean;
+  status: number;
+  ms: number;
+  error?: string;
+}
+
+export interface UptimeMonitorItem {
+  id: string;
+  name: string;
+  url: string;
+  latest: UptimeSample | null;
+  uptimePct: number | null;
+  avgMs: number | null;
+  samples: UptimeSample[];
+}
+
+export async function fetchUptimeStatus(): Promise<{
+  items: UptimeMonitorItem[];
+  lastCheckedAt: string;
+}> {
+  const res = await fetch(DITYA_UPTIME_API_URL, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal memuat status monitor web (${res.status}).`);
+  }
+  const data = (await res.json()) as {
+    items?: UptimeMonitorItem[];
+    lastCheckedAt?: string;
+  };
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    lastCheckedAt: typeof data?.lastCheckedAt === 'string' ? data.lastCheckedAt : '',
+  };
+}
+
+export async function triggerUptimeCheck(): Promise<{
+  items: UptimeMonitorItem[];
+  lastCheckedAt: string;
+}> {
+  const res = await fetch(DITYA_UPTIME_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({ action: 'check' }),
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal menjalankan cek website (${res.status}).`);
+  }
+  const data = (await res.json()) as {
+    items?: UptimeMonitorItem[];
+    lastCheckedAt?: string;
+  };
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    lastCheckedAt: typeof data?.lastCheckedAt === 'string' ? data.lastCheckedAt : '',
+  };
+}
+
+export async function addUptimeTarget(input: {
+  name: string;
+  url: string;
+}): Promise<{ items: UptimeMonitorItem[]; lastCheckedAt: string }> {
+  const res = await fetch(DITYA_UPTIME_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as {
+    items?: UptimeMonitorItem[];
+    lastCheckedAt?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal menambah monitor website (${res.status}).`);
+  }
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    lastCheckedAt: typeof data?.lastCheckedAt === 'string' ? data.lastCheckedAt : '',
+  };
+}
+
+export async function deleteUptimeTarget(id: string): Promise<UptimeMonitorItem[]> {
+  const res = await fetch(`${DITYA_UPTIME_API_URL}?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal menghapus monitor website (${res.status}).`);
+  }
+  const data = (await res.json()) as { items?: UptimeMonitorItem[] };
+  return Array.isArray(data?.items) ? data.items : [];
+}

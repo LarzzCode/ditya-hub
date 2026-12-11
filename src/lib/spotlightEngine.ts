@@ -27,7 +27,8 @@ export type SpotlightAction =
   | { type: 'open_shift_overlap' }
   | { type: 'send_telegram_briefing' }
   | { type: 'focus_handoff' }
-  | { type: 'open_standby' };
+  | { type: 'open_standby' }
+  | { type: 'focus_uptime' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -326,6 +327,16 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
       subtitle: 'Tampilan jam besar WIB, agenda berikutnya, dan cuaca Pilangsari',
       badge: 'StandBy',
       action: { type: 'open_standby' },
+    });
+  }
+
+  if (/(uptime|monitor|status web|ping|down|kecepatan web)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-uptime',
+      title: 'Monitor Uptime & Kecepatan Website',
+      subtitle: 'Pantau status online Ditya Hub, Lar Finance, AlQuran PWA, dan Ditya Tools',
+      badge: 'Monitor',
+      action: { type: 'focus_uptime' },
     });
   }
 

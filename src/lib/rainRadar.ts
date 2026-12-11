@@ -40,9 +40,13 @@ export const MIN_RADAR_ZOOM = 6;
 export const MAX_RADAR_ZOOM = 14;
 export const MAX_RAINVIEWER_ZOOM = 7;
 
-// Industrial corridor marker West-Northwest of Pilangsari toward Tol Cipali / Linc WH-A
-export const WHA_CORRIDOR_LAT = -6.685;
-export const WHA_CORRIDOR_LON = 108.195;
+// PT Kaldu Sari Nabati Indonesia (Plant Majalengka), Jl. Raya Cirebon - Bandung KM 24, Banjaran, Sumberjaya
+export const WHA_CORRIDOR_LAT = -6.7056;
+export const WHA_CORRIDOR_LON = 108.3489;
+
+// Midpoint between Pilangsari (-6.715, 108.235) and PT Kaldu Sari Nabati Majalengka (-6.7056, 108.3489)
+export const ROUTE_MIDPOINT_LAT = -6.7103;
+export const ROUTE_MIDPOINT_LON = 108.292;
 
 export function clampRadarZoom(z: number): number {
   const rounded = Math.round(z);

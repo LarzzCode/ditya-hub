@@ -14,10 +14,39 @@ const DROP_KV_KEY = 'ditya_drop_items_v1';
 const DROP_IMG_KV_PREFIX = 'ditya_drop_img_';
 const SHORTCUTS_KV_KEY = 'ditya_quick_links_v1';
 const HANDOFF_KV_KEY = 'ditya_handoff_items_v1';
+const UPTIME_TARGETS_KV_KEY = 'ditya_uptime_targets_v1';
+const UPTIME_HISTORY_KV_KEY = 'ditya_uptime_history_v1';
+const UPTIME_ALERTS_KV_KEY = 'ditya_uptime_alerts_v1';
 const TG_DEDUP_KV_PREFIX = 'tg_dedup_';
 const MAX_SHORTCUTS = 24;
 const MAX_HANDOFF_ITEMS = 30;
+const MAX_UPTIME_TARGETS = 12;
+const MAX_UPTIME_SAMPLES = 48;
+const UPTIME_ALERT_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const VALID_SHORTCUT_CATEGORIES = new Set(['Kerja', 'Kuliah', 'Bisnis', 'Lainnya']);
+
+const DEFAULT_UPTIME_TARGETS = [
+  {
+    id: 'up_ditya_hub',
+    name: 'Ditya Hub',
+    url: 'https://ditya-hub.wahidityagilar6.workers.dev/manifest.webmanifest',
+  },
+  {
+    id: 'up_lar_finance',
+    name: 'Lar Finance',
+    url: 'https://lar-finance.wahidityagilar6.workers.dev',
+  },
+  {
+    id: 'up_quran_pwa',
+    name: 'AlQuran PWA',
+    url: 'https://alquranpwa.wahidityagilar6.workers.dev',
+  },
+  {
+    id: 'up_ditya_tools',
+    name: 'Ditya Tools',
+    url: 'https://ditya-tools.vercel.app',
+  },
+];
 const DROP_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_DROPS = 12;
 const MAX_DROP_CHARS = 4000;
@@ -1298,6 +1327,284 @@ export async function handleHandoffRequest(request, env) {
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+async function pingUptimeTarget(target, env, fetchImpl = fetch) {
+  const startMs = Date.now();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), 8000)
+    : null;
+
+  try {
+    let res;
+    if (
+      fetchImpl === fetch &&
+      target.url.startsWith('https://ditya-hub.wahidityagilar6.workers.dev') &&
+      env?.ASSETS &&
+      typeof env.ASSETS.fetch === 'function'
+    ) {
+      res = await env.ASSETS.fetch(new Request(target.url));
+    } else {
+      res = await fetchImpl(target.url, {
+        method: 'GET',
+        redirect: 'follow',
+        headers: { 'User-Agent': 'DityaHubMonitor/1.0' },
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+    }
+    const elapsedMs = Math.max(1, Date.now() - startMs);
+    const ok = res.status >= 200 && res.status < 400;
+    return {
+      t: new Date().toISOString(),
+      ok,
+      status: res.status,
+      ms: elapsedMs,
+      error: ok ? '' : `HTTP ${res.status}`,
+    };
+  } catch (err) {
+    const elapsedMs = Math.max(1, Date.now() - startMs);
+    return {
+      t: new Date().toISOString(),
+      ok: false,
+      status: 0,
+      ms: elapsedMs,
+      error: err instanceof Error ? err.message.slice(0, 80) : 'Timeout / Jaringan gagal',
+    };
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
+function summarizeUptimeItems(targets, historyMap) {
+  return targets.map((target) => {
+    const samples = Array.isArray(historyMap?.[target.id]) ? historyMap[target.id] : [];
+    const latest = samples.length > 0 ? samples[samples.length - 1] : null;
+    const upCount = samples.filter((s) => s && s.ok).length;
+    const uptimePct =
+      samples.length > 0 ? Math.round((upCount / samples.length) * 1000) / 10 : null;
+    const okSamples = samples.filter((s) => s && s.ok && Number.isFinite(s.ms));
+    const avgMs =
+      okSamples.length > 0
+        ? Math.round(okSamples.reduce((acc, s) => acc + Number(s.ms), 0) / okSamples.length)
+        : null;
+
+    return {
+      ...target,
+      latest,
+      uptimePct,
+      avgMs,
+      samples,
+    };
+  });
+}
+
+export async function runUptimeChecks(
+  env,
+  options = { sendAlerts: true },
+  fetchImpl = fetch
+) {
+  if (!env || !env.DITYA_SYNC_KV) {
+    return { checkedAt: new Date().toISOString(), items: [] };
+  }
+
+  const storedTargets = await env.DITYA_SYNC_KV.get(UPTIME_TARGETS_KV_KEY, 'json');
+  const targets =
+    Array.isArray(storedTargets) &&
+    storedTargets.length > 0 &&
+    storedTargets.every((item) => item && typeof item.id === 'string' && typeof item.url === 'string')
+      ? storedTargets
+      : DEFAULT_UPTIME_TARGETS;
+
+  const storedHistory = await env.DITYA_SYNC_KV.get(UPTIME_HISTORY_KV_KEY, 'json');
+  const historyMap =
+    storedHistory && typeof storedHistory === 'object' ? { ...storedHistory } : {};
+
+  const storedAlerts = await env.DITYA_SYNC_KV.get(UPTIME_ALERTS_KV_KEY, 'json');
+  const alertsMap =
+    storedAlerts && typeof storedAlerts === 'object' ? { ...storedAlerts } : {};
+
+  const results = await Promise.all(
+    targets.map((target) => pingUptimeTarget(target, env, fetchImpl))
+  );
+
+  const nowMs = Date.now();
+  const token = env?.TELEGRAM_BOT_TOKEN;
+  const chatId = env?.TELEGRAM_CHAT_ID;
+  const canAlert = Boolean(options?.sendAlerts && token && chatId);
+
+  for (let i = 0; i < targets.length; i += 1) {
+    const target = targets[i];
+    const sample = results[i];
+    const prevList = Array.isArray(historyMap[target.id]) ? historyMap[target.id] : [];
+    historyMap[target.id] = [...prevList, sample].slice(-MAX_UPTIME_SAMPLES);
+
+    const prevAlert = alertsMap[target.id] || { isDown: false, lastAlertAt: 0 };
+
+    if (!sample.ok) {
+      const dueForRepeat = nowMs - Number(prevAlert.lastAlertAt || 0) >= UPTIME_ALERT_COOLDOWN_MS;
+      if (canAlert && (!prevAlert.isDown || dueForRepeat)) {
+        const alertMsg = [
+          `Ditya Hub - ALERT WEB DOWN: ${target.name}`,
+          '',
+          `URL: ${target.url}`,
+          `Status: ${sample.status > 0 ? `HTTP ${sample.status}` : sample.error || 'Tidak merespons'} (${sample.ms} ms)`,
+          'Segera periksa layanan Cloudflare / Vercel / Supabase terkait.',
+        ].join('\n');
+        await postTelegramText(token, chatId, alertMsg, fetchImpl).catch(() => undefined);
+        alertsMap[target.id] = { isDown: true, lastAlertAt: nowMs };
+      } else {
+        alertsMap[target.id] = {
+          isDown: true,
+          lastAlertAt: prevAlert.lastAlertAt || nowMs,
+        };
+      }
+    } else {
+      if (canAlert && prevAlert.isDown) {
+        const recoverMsg = [
+          `Ditya Hub - WEB PULIH: ${target.name}`,
+          '',
+          `URL: ${target.url}`,
+          `Kembali online (HTTP ${sample.status}, ${sample.ms} ms).`,
+        ].join('\n');
+        await postTelegramText(token, chatId, recoverMsg, fetchImpl).catch(() => undefined);
+      }
+      alertsMap[target.id] = { isDown: false, lastAlertAt: 0 };
+    }
+  }
+
+  const checkedAt = new Date(nowMs).toISOString();
+  await env.DITYA_SYNC_KV.put(UPTIME_HISTORY_KV_KEY, JSON.stringify(historyMap));
+  await env.DITYA_SYNC_KV.put(UPTIME_ALERTS_KV_KEY, JSON.stringify(alertsMap));
+
+  return {
+    checkedAt,
+    items: summarizeUptimeItems(targets, historyMap),
+  };
+}
+
+export async function handleUptimeRequest(request, env, fetchImpl = fetch) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  const storedTargets = await env.DITYA_SYNC_KV.get(UPTIME_TARGETS_KV_KEY, 'json');
+  const currentTargets =
+    Array.isArray(storedTargets) &&
+    storedTargets.length > 0 &&
+    storedTargets.every((item) => item && typeof item.id === 'string' && typeof item.url === 'string')
+      ? storedTargets
+      : DEFAULT_UPTIME_TARGETS;
+
+  const storedHistory = await env.DITYA_SYNC_KV.get(UPTIME_HISTORY_KV_KEY, 'json');
+  const historyMap =
+    storedHistory && typeof storedHistory === 'object' ? { ...storedHistory } : {};
+
+  if (request.method === 'GET') {
+    const items = summarizeUptimeItems(currentTargets, historyMap);
+    const latestTimes = items
+      .map((item) => item.latest?.t)
+      .filter((t) => typeof t === 'string')
+      .sort();
+    return jsonResponse(
+      {
+        items,
+        lastCheckedAt: latestTimes.length > 0 ? latestTimes[latestTimes.length - 1] : '',
+      },
+      200,
+      request
+    );
+  }
+
+  if (request.method === 'POST') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      body = {};
+    }
+
+    if (body?.action === 'check') {
+      const checked = await runUptimeChecks(env, { sendAlerts: false }, fetchImpl);
+      return jsonResponse(
+        { items: checked.items, lastCheckedAt: checked.checkedAt },
+        200,
+        request
+      );
+    }
+
+    const name = typeof body?.name === 'string' ? body.name.trim().slice(0, 48) : '';
+    const rawUrl = typeof body?.url === 'string' ? body.url.trim() : '';
+    if (!name) {
+      return jsonResponse({ error: 'Nama website wajib diisi' }, 400, request);
+    }
+    if (!/^https?:\/\/[^\s]+$/i.test(rawUrl)) {
+      return jsonResponse({ error: 'URL harus diawali http:// atau https://' }, 400, request);
+    }
+
+    const newTarget = {
+      id: `up_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name,
+      url: rawUrl.slice(0, 500),
+    };
+
+    const nextTargets = [...currentTargets, newTarget].slice(0, MAX_UPTIME_TARGETS);
+    const firstPing = await pingUptimeTarget(newTarget, env, fetchImpl);
+    historyMap[newTarget.id] = [firstPing];
+
+    await env.DITYA_SYNC_KV.put(UPTIME_TARGETS_KV_KEY, JSON.stringify(nextTargets));
+    await env.DITYA_SYNC_KV.put(UPTIME_HISTORY_KV_KEY, JSON.stringify(historyMap));
+
+    return jsonResponse(
+      {
+        item: { ...newTarget, latest: firstPing },
+        items: summarizeUptimeItems(nextTargets, historyMap),
+        lastCheckedAt: firstPing.t,
+      },
+      201,
+      request
+    );
+  }
+
+  if (request.method === 'DELETE') {
+    const url = new URL(request.url);
+    const targetId = url.searchParams.get('id') || '';
+    if (!targetId) {
+      return jsonResponse({ error: 'Parameter id wajib diisi' }, 400, request);
+    }
+
+    const nextTargets = currentTargets.filter((item) => item.id !== targetId);
+    delete historyMap[targetId];
+
+    const storedAlerts = await env.DITYA_SYNC_KV.get(UPTIME_ALERTS_KV_KEY, 'json');
+    const alertsMap =
+      storedAlerts && typeof storedAlerts === 'object' ? { ...storedAlerts } : {};
+    delete alertsMap[targetId];
+
+    await env.DITYA_SYNC_KV.put(UPTIME_TARGETS_KV_KEY, JSON.stringify(nextTargets));
+    await env.DITYA_SYNC_KV.put(UPTIME_HISTORY_KV_KEY, JSON.stringify(historyMap));
+    await env.DITYA_SYNC_KV.put(UPTIME_ALERTS_KV_KEY, JSON.stringify(alertsMap));
+
+    return jsonResponse(
+      { items: summarizeUptimeItems(nextTargets, historyMap) },
+      200,
+      request
+    );
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -1316,6 +1623,9 @@ export default {
     if (url.pathname === '/api/handoff') {
       return handleHandoffRequest(request, env);
     }
+    if (url.pathname === '/api/uptime') {
+      return handleUptimeRequest(request, env);
+    }
     if (url.pathname === '/api/telegram-briefing') {
       return handleTelegramBriefingRequest(request, env);
     }
@@ -1325,6 +1635,12 @@ export default {
     return new Response('Not found', { status: 404 });
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runScheduledTelegramChecks(env, event?.scheduledTime || Date.now()));
+    const ts = event?.scheduledTime || Date.now();
+    ctx.waitUntil(
+      Promise.allSettled([
+        runScheduledTelegramChecks(env, ts),
+        runUptimeChecks(env, { sendAlerts: true }),
+      ])
+    );
   },
 };
