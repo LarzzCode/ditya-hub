@@ -83,7 +83,15 @@ import {
 } from './components/WorkspaceUtilityDeck';
 import { StandByModeOverlay } from './components/StandByModeOverlay';
 import { TelegramBotDialog } from './components/TelegramBotDialog';
+import { LiveSkyAtmosphere } from './components/LiveSkyAtmosphere';
 import { SpotlightDialog } from './components/SpotlightDialog';
+import {
+  SKY_ATMOSPHERE_STORAGE_KEY,
+  SKY_MODE_OPTIONS,
+  parseSkyAtmosphereMode,
+  resolveSkyAtmosphere,
+  type SkyAtmosphereMode,
+} from './lib/skyAtmosphere';
 import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
 import { WeatherRadarDialog } from './components/WeatherRadarDialog';
@@ -1104,11 +1112,38 @@ export const App: React.FC = () => {
   const [commuteWeather, setCommuteWeather] = useState<CommuteWeatherSummary | null>(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherDialogOpen, setWeatherDialogOpen] = useState(false);
+  const [skyMode, setSkyMode] = useState<SkyAtmosphereMode>(() => {
+    try {
+      return parseSkyAtmosphereMode(localStorage.getItem(SKY_ATMOSPHERE_STORAGE_KEY));
+    } catch {
+      return 'auto';
+    }
+  });
+  const [skyPickerOpen, setSkyPickerOpen] = useState(false);
   const currentHourWib = Math.floor(jakartaNow.minuteOfDay / 60);
   const tomorrowIsoWib = useMemo(
     () => addDaysIso(jakartaNow.isoDate, 1),
     [jakartaNow.isoDate]
   );
+
+  const skyAtmosphere = useMemo(
+    () =>
+      resolveSkyAtmosphere(
+        jakartaNow.minuteOfDay,
+        commuteWeather?.current.scene ?? null,
+        skyMode
+      ),
+    [commuteWeather?.current.scene, jakartaNow.minuteOfDay, skyMode]
+  );
+
+  const handleSelectSkyMode = useCallback((nextMode: SkyAtmosphereMode) => {
+    setSkyMode(nextMode);
+    try {
+      localStorage.setItem(SKY_ATMOSPHERE_STORAGE_KEY, nextMode);
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
 
   const loadWeatherSummary = useCallback(
     async (forceRefresh = false) => {
@@ -1405,6 +1440,10 @@ export const App: React.FC = () => {
         case 'open_telegram_bot':
           setTelegramDialogOpen(true);
           break;
+        case 'toggle_sky_picker':
+          navigateToView('home');
+          setSkyPickerOpen(true);
+          break;
       }
     },
     [
@@ -1443,6 +1482,8 @@ export const App: React.FC = () => {
 
   return (
     <>
+      <LiveSkyAtmosphere atmosphere={skyAtmosphere} />
+
       <a href="#main-content" className="skip-link">
         Lewati ke konten utama
       </a>
@@ -1731,6 +1772,52 @@ export const App: React.FC = () => {
                   <p className="home-subtitle">
                     Empat modul utama hari ini sudah siap. Ketuk salah satu modul untuk membuka detailnya.
                   </p>
+
+                  <div className="dh-sky-bar">
+                    <button
+                      type="button"
+                      onClick={() => setSkyPickerOpen((prev) => !prev)}
+                      aria-expanded={skyPickerOpen}
+                      aria-controls="sky-atmosphere-picker"
+                      className="dh-sky-pill"
+                    >
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path
+                          d="M6.2 14.5H14.5C16.2 14.5 17.5 13.2 17.5 11.6C17.5 10.1 16.4 8.9 14.9 8.7C14.3 6.2 12.1 4.5 9.5 4.5C6.5 4.5 4 6.9 4 9.9C2.9 10.3 2.2 11.3 2.2 12.4C2.2 13.6 3.2 14.5 4.5 14.5H6.2Z"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <span>
+                        Langit: <strong>{skyAtmosphere.label}</strong>
+                      </span>
+                      <span className="dh-sky-mode-tag">
+                        {skyMode === 'auto' ? 'Otomatis' : skyMode === 'off' ? 'Nonaktif' : 'Pratinjau'}
+                      </span>
+                    </button>
+
+                    {skyPickerOpen ? (
+                      <div
+                        id="sky-atmosphere-picker"
+                        role="group"
+                        aria-label="Pilih atmosfer langit Ditya Hub"
+                        className="dh-sky-picker dh-chip-rail"
+                      >
+                        {SKY_MODE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.mode}
+                            type="button"
+                            onClick={() => handleSelectSkyMode(opt.mode)}
+                            aria-pressed={skyMode === opt.mode}
+                            className="dh-pill-chip"
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
 
                 {/* Feature #2: Live Next Up Agenda Strip + Opt-in PWA Notification Reminder */}

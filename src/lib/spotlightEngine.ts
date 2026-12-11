@@ -29,7 +29,8 @@ export type SpotlightAction =
   | { type: 'focus_handoff' }
   | { type: 'open_standby' }
   | { type: 'focus_uptime' }
-  | { type: 'open_telegram_bot' };
+  | { type: 'open_telegram_bot' }
+  | { type: 'toggle_sky_picker' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -362,6 +363,16 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
         });
       }
     }
+  }
+
+  if (/(langit|atmosfer|wallpaper|senja|bintang|fajar|sky)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-sky-atmosphere',
+      title: 'Atmosfer Langit Hidup iOS 27',
+      subtitle: 'Ubah atau pratinjau suasana latar langit Pagi, Siang, Senja, Malam, atau Hujan',
+      badge: 'Langit',
+      action: { type: 'toggle_sky_picker' },
+    });
   }
 
   if (/(beranda|home|utama)/.test(q)) {

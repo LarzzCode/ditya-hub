@@ -62,6 +62,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/shiftOverlap.ts',
     'src/lib/imageDropUtils.ts',
     'src/lib/rainRadar.ts',
+    'src/lib/skyAtmosphere.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -80,6 +81,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/DityaDropDialog.tsx',
     'src/components/WeatherIcon.tsx',
     'src/components/WeatherRadarDialog.tsx',
+    'src/components/LiveSkyAtmosphere.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -102,6 +104,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/shiftOverlap.ts',
     'src/lib/imageDropUtils.ts',
     'src/lib/rainRadar.ts',
+    'src/lib/skyAtmosphere.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -119,6 +122,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/DityaDropDialog.tsx',
     'src/components/WeatherIcon.tsx',
     'src/components/WeatherRadarDialog.tsx',
+    'src/components/LiveSkyAtmosphere.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -1584,4 +1588,35 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   assert.equal(sendCall.body.chat_id, '7717115024');
   assert.equal(sendCall.body.parse_mode, 'HTML');
   assert.ok(sendCall.body.text.includes('Ajeng Putri Wulan Guritno'));
+});
+
+test('resolveSkyAtmosphere maps WIB hours, weather scenes, and manual overrides accurately', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-sky-'));
+  try {
+    await transpileTsToTempDir(['src/lib/skyAtmosphere.ts'], tmpDir);
+    const skyMod = await import(pathToFileURL(path.join(tmpDir, 'skyAtmosphere.mjs')).href);
+
+    assert.equal(skyMod.resolveSkyAtmosphere(6 * 60, 'clear-day', 'auto').mood, 'dawn');
+    assert.equal(skyMod.resolveSkyAtmosphere(11 * 60, 'clear-day', 'auto').mood, 'day');
+    assert.equal(skyMod.resolveSkyAtmosphere(17 * 60 + 15, 'partly-cloudy-day', 'auto').mood, 'sunset');
+    assert.equal(skyMod.resolveSkyAtmosphere(21 * 60 + 30, 'clear-night', 'auto').mood, 'night');
+    assert.equal(skyMod.resolveSkyAtmosphere(21 * 60 + 30, 'clear-night', 'auto').hasStars, true);
+
+    const rainAuto = skyMod.resolveSkyAtmosphere(11 * 60, 'rain', 'auto');
+    assert.equal(rainAuto.mood, 'rain');
+    assert.equal(rainAuto.hasRain, true);
+
+    const stormAuto = skyMod.resolveSkyAtmosphere(21 * 60, 'thunderstorm', 'auto');
+    assert.equal(stormAuto.mood, 'storm');
+    assert.equal(stormAuto.hasStorm, true);
+
+    assert.equal(skyMod.resolveSkyAtmosphere(12 * 60, 'cloudy', 'auto').mood, 'cloudy');
+    assert.equal(skyMod.resolveSkyAtmosphere(22 * 60, 'clear-night', 'sunset').mood, 'sunset');
+
+    const offState = skyMod.resolveSkyAtmosphere(12 * 60, 'rain', 'off');
+    assert.equal(offState.active, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
