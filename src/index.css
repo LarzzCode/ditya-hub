@@ -246,28 +246,71 @@ li {
   outline: none;
 }
 
-/* Liquid Glass Element #1 of 2: Floating Top Capsule Bar */
+/* Liquid Glass Element #1 of 2: Floating Top Capsule Bar (Dynamic Island Tray on Mobile Portrait) */
 .ios-topbar {
   position: sticky;
   inset-block-start: max(0.6rem, env(safe-area-inset-top, 0px));
   z-index: 30;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.45rem 0.6rem 0.45rem 0.85rem;
-  border-radius: var(--radius-capsule);
+  flex-direction: column;
+  padding: 0.45rem 0.65rem 0.45rem 0.85rem;
+  border-radius: 30px;
   background: var(--glass-bg);
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   border: 1px solid var(--border-control);
   box-shadow: inset 0 1px 0 var(--specular-edge), 0 10px 28px rgba(4, 8, 22, 0.16);
+  transition:
+    border-radius 280ms var(--spring-snappy),
+    box-shadow 260ms ease,
+    padding 240ms var(--spring-snappy);
+}
+
+.ios-topbar[data-mobile-open="true"] {
+  border-radius: 26px;
+  padding-block-end: 0.72rem;
+  box-shadow: inset 0 1px 0 var(--specular-edge), 0 18px 42px rgba(4, 8, 22, 0.28);
+}
+
+.ios-topbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  inline-size: 100%;
+}
+
+.ios-brand-trigger {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding: 0.08rem 0.2rem 0.08rem 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ios-brand-trigger:active {
+  transform: scale(0.985);
 }
 
 .ios-brand {
   display: flex;
   align-items: center;
   gap: 0.65rem;
+  min-inline-size: 0;
+}
+
+.ios-brand-meta {
+  display: flex;
+  flex-direction: column;
   min-inline-size: 0;
 }
 
@@ -283,6 +326,11 @@ li {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  transition: transform 280ms var(--spring-snappy);
+}
+
+.ios-topbar[data-mobile-open="true"] .ios-monogram {
+  transform: scale(1.06);
 }
 
 .ios-brand-name {
@@ -296,11 +344,135 @@ li {
   color: var(--text-secondary);
 }
 
+.ios-brand-chevron {
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 300ms var(--spring-snappy), background-color 180ms ease, color 180ms ease;
+}
+
+.ios-topbar[data-mobile-open="true"] .ios-brand-chevron {
+  transform: rotate(180deg);
+  background: var(--cobalt-tint-bg);
+  color: var(--cobalt-tint-text);
+  border-color: var(--cobalt-tint-border);
+}
+
 .ios-top-actions {
-  display: flex;
+  display: none;
   align-items: center;
   gap: 0.4rem;
   flex-shrink: 0;
+}
+
+.ios-mobile-tray {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 310ms var(--spring-snappy), opacity 220ms ease;
+}
+
+.ios-topbar[data-mobile-open="true"] .ios-mobile-tray {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.ios-mobile-tray-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.ios-mobile-tray-grid {
+  margin-block-start: 0.6rem;
+  padding-block-start: 0.65rem;
+  border-block-start: 1px solid var(--border-subtle);
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.ios-mobile-action-btn {
+  min-block-size: 56px;
+  padding: 0.45rem 0.2rem;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.69rem;
+  font-weight: 710;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  cursor: pointer;
+  opacity: 0;
+  transform: translate3d(0, 10px, 0) scale(0.86);
+  transition:
+    transform 300ms var(--spring-snappy),
+    opacity 220ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.ios-topbar[data-mobile-open="true"] .ios-mobile-action-btn {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition-delay: calc(var(--idx, 0) * 38ms);
+}
+
+.ios-mobile-action-btn:active {
+  transform: scale(0.94);
+}
+
+.ios-mobile-action-btn[aria-pressed="true"] {
+  background: var(--cobalt-tint-bg);
+  border-color: var(--cobalt-tint-border);
+  color: var(--cobalt-tint-text);
+}
+
+@media (min-width: 640px) {
+  .ios-topbar,
+  .ios-topbar[data-mobile-open="true"] {
+    border-radius: var(--radius-capsule);
+    padding: 0.45rem 0.6rem 0.45rem 0.85rem;
+  }
+
+  .ios-brand-trigger {
+    flex: 0 1 auto;
+    cursor: default;
+    pointer-events: none;
+    min-block-size: 0;
+    padding: 0;
+  }
+
+  .ios-brand-chevron,
+  .ios-mobile-tray {
+    display: none;
+  }
+
+  .ios-top-actions {
+    display: flex;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ios-topbar,
+  .ios-monogram,
+  .ios-brand-chevron,
+  .ios-mobile-tray,
+  .ios-mobile-action-btn {
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+  }
 }
 
 .ios-round-btn {
