@@ -1,3 +1,9 @@
+import {
+  findTeammatesForShift,
+  resolveGroupCShiftCycle,
+  resolveOwnerShiftFromRosterOrCycle,
+} from './rosterData.js';
+
 const ALLOWED_ORIGINS = new Set([
   'https://alquranpwa.wahidityagilar6.workers.dev',
   'https://ditya-hub.wahidityagilar6.workers.dev',
@@ -7,6 +13,7 @@ const KV_KEY = 'quran_checks_v1';
 const DROP_KV_KEY = 'ditya_drop_items_v1';
 const DROP_IMG_KV_PREFIX = 'ditya_drop_img_';
 const SHORTCUTS_KV_KEY = 'ditya_quick_links_v1';
+const TG_DEDUP_KV_PREFIX = 'tg_dedup_';
 const MAX_SHORTCUTS = 24;
 const VALID_SHORTCUT_CATEGORIES = new Set(['Kerja', 'Kuliah', 'Bisnis', 'Lainnya']);
 const DROP_TTL_MS = 24 * 60 * 60 * 1000;
@@ -47,16 +54,6 @@ const DEFAULT_QUICK_LINKS = [
     url: 'https://ditya-tools.vercel.app',
     category: 'Kerja',
   },
-];
-
-const GROUP_C_ANCHOR_UTC_DAY = Math.floor(Date.UTC(2026, 11, 4) / 86_400_000);
-const GROUP_C_24_CYCLE = [
-  '2', '2', '2', '2', '2', '2',
-  'OFF', 'OFF',
-  '1', '1', '1', '1', '1', '1',
-  'OFF', 'OFF',
-  '3', '3', '3', '3', '3', '3',
-  'OFF', 'OFF',
 ];
 
 const BRIEFING_DAYS_ID = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
@@ -532,11 +529,7 @@ export async function handleShortcutsRequest(request, env) {
 }
 
 export function resolveGroupCShiftForIso(isoDate) {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  const targetDay = Math.floor(Date.UTC(y, m - 1, d) / 86_400_000);
-  const diff = targetDay - GROUP_C_ANCHOR_UTC_DAY;
-  const idx = ((diff % GROUP_C_24_CYCLE.length) + GROUP_C_24_CYCLE.length) % GROUP_C_24_CYCLE.length;
-  return GROUP_C_24_CYCLE[idx];
+  return resolveGroupCShiftCycle(isoDate);
 }
 
 function formatShortWibDate(isoDate) {
@@ -551,13 +544,14 @@ function addDaysUtcIso(isoDate, delta) {
   return dt.toISOString().slice(0, 10);
 }
 
-function getJakartaBriefingClock(nowMs = Date.now()) {
+export function getJakartaBriefingClock(nowMs = Date.now()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Jakarta',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
+    minute: '2-digit',
     hourCycle: 'h23',
   }).formatToParts(new Date(nowMs));
   const map = {};
@@ -565,21 +559,36 @@ function getJakartaBriefingClock(nowMs = Date.now()) {
     if (p.type !== 'literal') map[p.type] = p.value;
   }
   const todayIso = `${map.year}-${map.month}-${map.day}`;
+  const yesterdayIso = addDaysUtcIso(todayIso, -1);
   const tomorrowIso = addDaysUtcIso(todayIso, 1);
+  const hourWib = Number(map.hour || 0);
+  const minuteWib = Number(map.minute || 0);
+  const hhmm = `${String(hourWib).padStart(2, '0')}:${String(minuteWib).padStart(2, '0')}`;
   return {
     todayIso,
+    yesterdayIso,
     tomorrowIso,
-    hourWib: Number(map.hour || 0),
+    hourWib,
+    minuteWib,
+    hhmm,
     todayLabel: formatShortWibDate(todayIso),
+    yesterdayLabel: formatShortWibDate(yesterdayIso),
     tomorrowLabel: formatShortWibDate(tomorrowIso),
   };
 }
 
 function describeBriefingShift(code) {
-  if (code === '1') return 'Shift 1 Pagi (06:00 - 14:00 WIB, berangkat 05:00 WIB)';
-  if (code === '2') return 'Shift 2 Siang (14:00 - 22:00 WIB, berangkat 13:00 WIB)';
-  if (code === '3') return 'Shift 3 Malam (22:00 - 06:00 WIB, berangkat 21:00 WIB)';
-  return 'OFF (Hari Libur, target belajar UT 2 jam)';
+  if (code === '1') return 'Shift 1 Pagi (06:00 - 14:00 WIB)';
+  if (code === '2') return 'Shift 2 Siang (14:00 - 22:00 WIB)';
+  if (code === '3') return 'Shift 3 Malam (22:00 - 06:00 WIB)';
+  return 'OFF (Hari Libur, istirahat dan fokus belajar UT)';
+}
+
+function getShiftStartEndTimes(code) {
+  if (code === '1') return { start: '06:00', end: '14:00', departHour: '05', returnHour: '14' };
+  if (code === '2') return { start: '14:00', end: '22:00', departHour: '13', returnHour: '22' };
+  if (code === '3') return { start: '22:00', end: '06:00', departHour: '21', returnHour: '06' };
+  return null;
 }
 
 function describeSimpleWmo(code) {
@@ -593,11 +602,12 @@ function describeSimpleWmo(code) {
   return 'Berawan';
 }
 
-async function fetchPilangsariBriefingWeather(targetIso, shiftCode, fetchImpl = fetch) {
+async function fetchWeatherAtSlots(slotDefs, fetchImpl = fetch) {
+  if (!Array.isArray(slotDefs) || slotDefs.length === 0) return null;
   try {
     const url =
       'https://api.open-meteo.com/v1/forecast?latitude=-6.715&longitude=108.235' +
-      '&hourly=temperature_2m,precipitation_probability,weather_code' +
+      '&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m' +
       '&timezone=Asia%2FJakarta&forecast_days=3';
     const res = await fetchImpl(url);
     if (!res.ok) return null;
@@ -605,46 +615,282 @@ async function fetchPilangsariBriefingWeather(targetIso, shiftCode, fetchImpl = 
     const hourly = json?.hourly;
     if (!hourly || !Array.isArray(hourly.time)) return null;
 
-    const slots =
-      shiftCode === '1'
-        ? [
-            { label: 'Berangkat', key: `${targetIso}T05:00` },
-            { label: 'Pulang', key: `${targetIso}T14:00` },
-          ]
-        : shiftCode === '2'
-        ? [
-            { label: 'Berangkat', key: `${targetIso}T13:00` },
-            { label: 'Pulang', key: `${targetIso}T22:00` },
-          ]
-        : shiftCode === '3'
-        ? [
-            { label: 'Berangkat', key: `${targetIso}T21:00` },
-            { label: 'Pulang', key: `${addDaysUtcIso(targetIso, 1)}T06:00` },
-          ]
-        : [
-            { label: 'Pagi', key: `${targetIso}T09:00` },
-            { label: 'Sore', key: `${targetIso}T16:00` },
-          ];
-
-    const summary = [];
+    const lines = [];
     let needsRaincoat = false;
-    for (const s of slots) {
+    for (const s of slotDefs) {
       const idx = hourly.time.indexOf(s.key);
       if (idx === -1) continue;
       const temp = Math.round(Number(hourly.temperature_2m?.[idx] ?? 0));
       const rain = Math.round(Number(hourly.precipitation_probability?.[idx] ?? 0));
       const code = Number(hourly.weather_code?.[idx] ?? 3);
+      const wind = Math.round(Number(hourly.wind_speed_10m?.[idx] ?? 0));
       if (rain >= 45 || code >= 51) needsRaincoat = true;
-      summary.push(`${s.label} (${s.key.slice(11, 16)}): ${temp}C, ${describeSimpleWmo(code)} (${rain}% hujan)`);
+      lines.push(
+        `${s.label} (${s.key.slice(11, 16)} WIB): ${temp}C, ${describeSimpleWmo(code)} (peluang hujan ${rain}%, angin ${wind} km/j)`
+      );
     }
-    if (summary.length === 0) return null;
-    return {
-      lines: summary,
-      needsRaincoat,
-    };
+    if (lines.length === 0) return null;
+    return { lines, needsRaincoat };
   } catch {
     return null;
   }
+}
+
+async function fetchPilangsariBriefingWeather(targetIso, shiftCode, fetchImpl = fetch) {
+  const slots =
+    shiftCode === '1'
+      ? [
+          { label: 'Berangkat', key: `${targetIso}T05:00` },
+          { label: 'Pulang', key: `${targetIso}T14:00` },
+        ]
+      : shiftCode === '2'
+      ? [
+          { label: 'Berangkat', key: `${targetIso}T13:00` },
+          { label: 'Pulang', key: `${targetIso}T22:00` },
+        ]
+      : shiftCode === '3'
+      ? [
+          { label: 'Berangkat', key: `${targetIso}T21:00` },
+          { label: 'Pulang', key: `${addDaysUtcIso(targetIso, 1)}T06:00` },
+        ]
+      : [
+          { label: 'Pagi', key: `${targetIso}T09:00` },
+          { label: 'Sore', key: `${targetIso}T16:00` },
+        ];
+  return fetchWeatherAtSlots(slots, fetchImpl);
+}
+
+/**
+ * Determine which automated Telegram notifications are due at a given WIB clock tick (:00 or :30).
+ */
+export function determineDueTelegramNotifications({
+  todayIso,
+  yesterdayIso,
+  hourWib,
+  minuteWib,
+  todayCode,
+  yesterdayCode,
+  quranToday = {},
+}) {
+  const bucketMinute = minuteWib < 30 ? 0 : 30;
+  const totalMinutes = hourWib * 60 + bucketMinute;
+  const due = [];
+
+  // 1. Every day at 05:00 WIB: announce today's shift or OFF status
+  if (totalMinutes === 5 * 60) {
+    due.push({
+      type: 'daily_status',
+      shiftCode: todayCode,
+      focusIso: todayIso,
+      weatherKind: null,
+    });
+  }
+
+  // 2. 1 hour 30 minutes before shift start (ONLY when working S1/S2/S3, never on OFF)
+  if (
+    (todayCode === '1' && totalMinutes === 4 * 60 + 30) ||
+    (todayCode === '2' && totalMinutes === 12 * 60 + 30) ||
+    (todayCode === '3' && totalMinutes === 20 * 60 + 30)
+  ) {
+    due.push({
+      type: 'pre_depart',
+      shiftCode: todayCode,
+      focusIso: todayIso,
+      weatherKind: 'depart',
+    });
+  }
+
+  // 3. 1 hour before shift ends (ONLY when working S1/S2 today or S3 started yesterday night)
+  if (
+    (todayCode === '1' && totalMinutes === 13 * 60) ||
+    (todayCode === '2' && totalMinutes === 21 * 60)
+  ) {
+    due.push({
+      type: 'pre_return',
+      shiftCode: todayCode,
+      focusIso: todayIso,
+      weatherKind: 'return',
+    });
+  } else if (yesterdayCode === '3' && totalMinutes === 5 * 60) {
+    due.push({
+      type: 'pre_return',
+      shiftCode: '3',
+      focusIso: yesterdayIso,
+      weatherKind: 'return',
+    });
+  }
+
+  // 4. AlQuran PWA Morning Reminder (06:00 WIB) if Al-Waqiah is not yet checked
+  if (totalMinutes === 6 * 60 && !quranToday?.waqiah) {
+    due.push({
+      type: 'quran_morning',
+      shiftCode: todayCode,
+      focusIso: todayIso,
+      weatherKind: null,
+    });
+  }
+
+  // 5. AlQuran PWA Night Reminder (20:30 WIB) if Al-Mulk or 3 Ayat Al-Baqarah not yet checked
+  if (totalMinutes === 20 * 60 + 30 && (!quranToday?.mulk || !quranToday?.baqarah_last3)) {
+    due.push({
+      type: 'quran_night',
+      shiftCode: todayCode,
+      focusIso: todayIso,
+      weatherKind: null,
+    });
+  }
+
+  // 6. Lar Finance Daily Log Reminder (20:30 WIB every day)
+  if (totalMinutes === 20 * 60 + 30) {
+    due.push({
+      type: 'finance_daily',
+      shiftCode: todayCode,
+      focusIso: todayIso,
+      weatherKind: null,
+    });
+  }
+
+  return due;
+}
+
+export function buildScheduledTelegramMessage({
+  type,
+  todayLabel,
+  shiftCode,
+  teammates = null,
+  weather = null,
+  quranToday = {},
+}) {
+  if (type === 'daily_status') {
+    const lines = [
+      `Ditya Hub - Info Shift Hari Ini (${todayLabel})`,
+      '',
+      `Jadwal hari ini: ${describeBriefingShift(shiftCode)}`,
+    ];
+    if (shiftCode === 'OFF') {
+      lines.push(
+        'Status: Hari Libur (OFF). Tidak ada pengingat berangkat kerja hari ini. Manfaatkan untuk istirahat, wirid harian, dan belajar UT.'
+      );
+    } else if (shiftCode === '1') {
+      lines.push('Pengingat berangkat ke WH-A sudah berjalan (06:00 WIB) dan pengingat pulang akan masuk pukul 13:00 WIB.');
+    } else if (shiftCode === '2') {
+      lines.push('Pengingat persiapan berangkat kerja akan dikirim pukul 12:30 WIB (1,5 jam sebelum masuk).');
+    } else if (shiftCode === '3') {
+      lines.push('Pengingat persiapan berangkat Shift 3 akan dikirim pukul 20:30 WIB (1,5 jam sebelum masuk).');
+    }
+    lines.push('');
+    lines.push('Buka Ditya Hub: https://ditya-hub.wahidityagilar6.workers.dev');
+    return lines.join('\n');
+  }
+
+  if (type === 'pre_depart') {
+    const times = getShiftStartEndTimes(shiftCode) || { start: '06:00', end: '14:00' };
+    const lines = [
+      `Ditya Hub - Persiapan Berangkat Shift ${shiftCode} (${todayLabel})`,
+      '',
+      `Masuk pukul ${times.start} - ${times.end} WIB (berangkat 1,5 jam lagi).`,
+    ];
+
+    if (teammates) {
+      if (Array.isArray(teammates.groupCTeammates) && teammates.groupCTeammates.length > 0) {
+        lines.push('');
+        lines.push(`Tim Group C WH-A yang masuk Shift ${shiftCode}:`);
+        lines.push(`- ${teammates.groupCTeammates.join(', ')}`);
+      }
+      const leadParts = [];
+      if (Array.isArray(teammates.supervisors) && teammates.supervisors.length > 0) {
+        leadParts.push(`SPV: ${teammates.supervisors.join(', ')}`);
+      }
+      if (Array.isArray(teammates.leaders) && teammates.leaders.length > 0) {
+        leadParts.push(`Leader: ${teammates.leaders.join(', ')}`);
+      }
+      if (leadParts.length > 0) {
+        lines.push(`Pengawas Shift ${shiftCode}: ${leadParts.join(' | ')}`);
+      }
+    }
+
+    if (weather && Array.isArray(weather.lines) && weather.lines.length > 0) {
+      lines.push('');
+      lines.push('Cuaca Rute Pilangsari <-> WH-A:');
+      for (const wLine of weather.lines) {
+        lines.push(`- ${wLine}`);
+      }
+      lines.push(
+        weather.needsRaincoat
+          ? 'Peringatan: Kemungkinan hujan di rute berangkat, siapkan jas hujan!'
+          : 'Info jalan: Cuaca berangkat relatif kondusif.'
+      );
+    }
+
+    lines.push('');
+    lines.push('Jangan lupa ID card, bekal, dan cek kembali kondisi motor sebelum jalan.');
+    return lines.join('\n');
+  }
+
+  if (type === 'pre_return') {
+    const times = getShiftStartEndTimes(shiftCode) || { end: '14:00' };
+    const lines = [
+      `Ditya Hub - 1 Jam Menjelang Pulang Shift ${shiftCode} (${todayLabel})`,
+      '',
+      `Shift ${shiftCode} selesai pukul ${times.end} WIB (sekitar 1 jam lagi).`,
+      'Segera rapikan pekerjaan akhir shift dan serah terima admin sebelum pulang.',
+    ];
+
+    if (weather && Array.isArray(weather.lines) && weather.lines.length > 0) {
+      lines.push('');
+      lines.push('Cuaca Perjalanan Pulang (WH-A -> Pilangsari):');
+      for (const wLine of weather.lines) {
+        lines.push(`- ${wLine}`);
+      }
+      lines.push(
+        weather.needsRaincoat
+          ? 'Peringatan: Siapkan jas hujan saat keluar gudang nanti.'
+          : 'Info jalan: Cuaca perjalanan pulang relatif aman dari hujan.'
+      );
+    }
+
+    lines.push('');
+    lines.push('Hati-hati di jalan pulang menuju Pilangsari.');
+    return lines.join('\n');
+  }
+
+  if (type === 'quran_morning') {
+    return [
+      `AlQuran PWA - Pengingat Wirid Pagi (${todayLabel})`,
+      '',
+      "Waktunya membaca Surat Al-Waqi'ah (QS. 56) di pagi hari.",
+      "Setelah selesai, jangan lupa centang agar tersinkron otomatis ke Ditya Hub.",
+      '',
+      "Baca Al-Waqi'ah: https://alquranpwa.wahidityagilar6.workers.dev/?read=waqiah",
+    ].join('\n');
+  }
+
+  if (type === 'quran_night') {
+    const pending = [];
+    if (!quranToday?.mulk) pending.push('Surat Al-Mulk (QS. 67)');
+    if (!quranToday?.baqarah_last3) pending.push('3 Ayat Terakhir Al-Baqarah (284 - 286)');
+    return [
+      `AlQuran PWA - Pengingat Wirid Malam (${todayLabel})`,
+      '',
+      `Bacaan malam yang belum tercentang hari ini: ${pending.join(' & ')}.`,
+      'Centang setelah selesai membaca agar progres harian di Ditya Hub tetap terjaga.',
+      '',
+      'Buka AlQuran PWA: https://alquranpwa.wahidityagilar6.workers.dev/?read=mulk',
+    ].join('\n');
+  }
+
+  if (type === 'finance_daily') {
+    return [
+      `Lar Finance - Pengingat Catat Keuangan Harian (${todayLabel})`,
+      '',
+      'Sudahkah mencatat semua pemasukan dan pengeluaran hari ini di Lar Finance?',
+      'Luangkan 1 menit sebelum istirahat agar sisa saldo modal usaha selalu akurat.',
+      '',
+      'Buka Lar Finance: https://lar-finance.wahidityagilar6.workers.dev',
+    ].join('\n');
+  }
+
+  return `Ditya Hub (${todayLabel})`;
 }
 
 export function buildTelegramBriefingText({
@@ -695,7 +941,119 @@ export function buildTelegramBriefingText({
   return lines.join('\n');
 }
 
-async function sendTelegramBriefing(env, requestedMode = 'auto', fetchImpl = fetch) {
+async function postTelegramText(token, chatId, text, fetchImpl = fetch) {
+  const tgRes = await fetchImpl(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: chatId,
+      text,
+      disable_web_page_preview: true,
+    }),
+  });
+  if (!tgRes.ok) {
+    const errBody = await tgRes.text().catch(() => '');
+    return {
+      ok: false,
+      status: 502,
+      error: `Telegram API mengembalikan status ${tgRes.status}: ${errBody.slice(0, 140)}`,
+    };
+  }
+  return { ok: true, status: 200 };
+}
+
+async function readTodayQuranRecord(env, todayIso) {
+  if (!env?.DITYA_SYNC_KV) return {};
+  try {
+    const quranState = await env.DITYA_SYNC_KV.get(KV_KEY, 'json');
+    const dayRecord = quranState?.checks?.[todayIso];
+    return dayRecord && typeof dayRecord === 'object' ? dayRecord : {};
+  } catch {
+    return {};
+  }
+}
+
+async function buildPayloadForNotificationItem(item, todayLabel, quranToday, fetchImpl = fetch) {
+  let teammates = null;
+  let weather = null;
+
+  if (item.type === 'pre_depart') {
+    teammates = findTeammatesForShift(item.focusIso, item.shiftCode);
+    const times = getShiftStartEndTimes(item.shiftCode);
+    if (times) {
+      weather = await fetchWeatherAtSlots(
+        [{ label: 'Jam Berangkat', key: `${item.focusIso}T${times.departHour}:00` }],
+        fetchImpl
+      );
+    }
+  } else if (item.type === 'pre_return') {
+    const times = getShiftStartEndTimes(item.shiftCode);
+    if (times) {
+      const returnIso =
+        item.shiftCode === '3' ? addDaysUtcIso(item.focusIso, 1) : item.focusIso;
+      weather = await fetchWeatherAtSlots(
+        [{ label: 'Jam Pulang', key: `${returnIso}T${times.returnHour}:00` }],
+        fetchImpl
+      );
+    }
+  }
+
+  return buildScheduledTelegramMessage({
+    type: item.type,
+    todayLabel,
+    shiftCode: item.shiftCode,
+    teammates,
+    weather,
+    quranToday,
+  });
+}
+
+export async function runScheduledTelegramChecks(env, nowMs = Date.now(), fetchImpl = fetch) {
+  const token = env?.TELEGRAM_BOT_TOKEN;
+  const chatId = env?.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) {
+    return { sentCount: 0, skipped: 'secrets_missing' };
+  }
+
+  const clock = getJakartaBriefingClock(nowMs);
+  const todayCode = resolveOwnerShiftFromRosterOrCycle(clock.todayIso);
+  const yesterdayCode = resolveOwnerShiftFromRosterOrCycle(clock.yesterdayIso);
+  const quranToday = await readTodayQuranRecord(env, clock.todayIso);
+
+  const dueItems = determineDueTelegramNotifications({
+    todayIso: clock.todayIso,
+    yesterdayIso: clock.yesterdayIso,
+    hourWib: clock.hourWib,
+    minuteWib: clock.minuteWib,
+    todayCode,
+    yesterdayCode,
+    quranToday,
+  });
+
+  const bucketHhmm = `${String(clock.hourWib).padStart(2, '0')}${clock.minuteWib < 30 ? '00' : '30'}`;
+  let sentCount = 0;
+
+  for (const item of dueItems) {
+    const dedupKey = `${TG_DEDUP_KV_PREFIX}${clock.todayIso}_${bucketHhmm}_${item.type}`;
+    if (env?.DITYA_SYNC_KV) {
+      const alreadySent = await env.DITYA_SYNC_KV.get(dedupKey);
+      if (alreadySent) continue;
+    }
+
+    const text = await buildPayloadForNotificationItem(item, clock.todayLabel, quranToday, fetchImpl);
+    const sendRes = await postTelegramText(token, chatId, text, fetchImpl);
+    if (sendRes.ok) {
+      sentCount += 1;
+      if (env?.DITYA_SYNC_KV) {
+        await env.DITYA_SYNC_KV.put(dedupKey, '1', { expirationTtl: 86400 });
+      }
+    }
+  }
+
+  return { sentCount, dueCount: dueItems.length, hhmm: clock.hhmm };
+}
+
+async function sendTelegramBriefing(env, requestedType = 'auto', fetchImpl = fetch) {
   const token = env?.TELEGRAM_BOT_TOKEN;
   const chatId = env?.TELEGRAM_CHAT_ID;
   if (!token || !chatId) {
@@ -707,35 +1065,54 @@ async function sendTelegramBriefing(env, requestedMode = 'auto', fetchImpl = fet
   }
 
   const clock = getJakartaBriefingClock();
+  const todayCode = resolveOwnerShiftFromRosterOrCycle(clock.todayIso);
+  const tomorrowCode = resolveOwnerShiftFromRosterOrCycle(clock.tomorrowIso);
+  const quranToday = await readTodayQuranRecord(env, clock.todayIso);
+
+  const explicitTypes = new Set([
+    'daily_status',
+    'pre_depart',
+    'pre_return',
+    'quran_morning',
+    'quran_night',
+    'finance_daily',
+  ]);
+
+  if (explicitTypes.has(requestedType)) {
+    const targetShift =
+      requestedType === 'pre_depart' || requestedType === 'pre_return'
+        ? todayCode === 'OFF'
+          ? '2'
+          : todayCode
+        : todayCode;
+    const text = await buildPayloadForNotificationItem(
+      { type: requestedType, shiftCode: targetShift, focusIso: clock.todayIso },
+      clock.todayLabel,
+      quranToday,
+      fetchImpl
+    );
+    const res = await postTelegramText(token, chatId, text, fetchImpl);
+    if (!res.ok) return res;
+    return { ok: true, status: 200, mode: requestedType, preview: text };
+  }
+
   const mode =
-    requestedMode === 'morning' || requestedMode === 'evening'
-      ? requestedMode
+    requestedType === 'morning' || requestedType === 'evening'
+      ? requestedType
       : clock.hourWib >= 15
       ? 'evening'
       : 'morning';
 
-  const todayCode = resolveGroupCShiftForIso(clock.todayIso);
-  const tomorrowCode = resolveGroupCShiftForIso(clock.tomorrowIso);
   const focusIso = mode === 'evening' ? clock.tomorrowIso : clock.todayIso;
   const focusCode = mode === 'evening' ? tomorrowCode : todayCode;
 
   let quranDoneCount = 0;
-  if (env?.DITYA_SYNC_KV) {
-    try {
-      const quranState = await env.DITYA_SYNC_KV.get(KV_KEY, 'json');
-      const dayRecord = quranState?.checks?.[clock.todayIso];
-      if (dayRecord && typeof dayRecord === 'object') {
-        for (const rId of VALID_ROUTINES) {
-          if (dayRecord[rId]) quranDoneCount += 1;
-        }
-      }
-    } catch {
-      // Ignore KV read issue on optional quran count
-    }
+  for (const rId of VALID_ROUTINES) {
+    if (quranToday[rId]) quranDoneCount += 1;
   }
 
   const weather = await fetchPilangsariBriefingWeather(focusIso, focusCode, fetchImpl);
-  const text = buildTelegramBriefingText({
+  let text = buildTelegramBriefingText({
     mode,
     todayLabel: clock.todayLabel,
     tomorrowLabel: clock.tomorrowLabel,
@@ -745,37 +1122,21 @@ async function sendTelegramBriefing(env, requestedMode = 'auto', fetchImpl = fet
     quranDoneCount,
   });
 
-  try {
-    const tgRes = await fetchImpl(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text,
-        disable_web_page_preview: true,
-      }),
-    });
-    if (!tgRes.ok) {
-      const errBody = await tgRes.text().catch(() => '');
-      return {
-        ok: false,
-        status: 502,
-        error: `Telegram API mengembalikan status ${tgRes.status}: ${errBody.slice(0, 140)}`,
-      };
+  if (focusCode === '1' || focusCode === '2' || focusCode === '3') {
+    const teammates = findTeammatesForShift(focusIso, focusCode);
+    if (teammates.groupCTeammates.length > 0) {
+      text += `\n\nTim Group C (Shift ${focusCode}): ${teammates.groupCTeammates.join(', ')}`;
     }
-    return {
-      ok: true,
-      status: 200,
-      mode,
-      preview: text,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      status: 502,
-      error: err instanceof Error ? err.message : 'Gagal menghubungi Telegram API.',
-    };
   }
+
+  const res = await postTelegramText(token, chatId, text, fetchImpl);
+  if (!res.ok) return res;
+  return {
+    ok: true,
+    status: 200,
+    mode,
+    preview: text,
+  };
 }
 
 export async function handleTelegramBriefingRequest(request, env, fetchImpl = fetch) {
@@ -795,7 +1156,13 @@ export async function handleTelegramBriefingRequest(request, env, fetchImpl = fe
     return jsonResponse(
       {
         configured: Boolean(env?.TELEGRAM_BOT_TOKEN && env?.TELEGRAM_CHAT_ID),
-        schedules: ['04:30 WIB (Briefing Pagi)', '20:00 WIB (Briefing Malam)'],
+        schedules: [
+          '05:00 WIB: Status Shift / OFF hari ini',
+          '1,5 jam sebelum masuk (kecuali OFF): Jadwal, rekan se-shift & cuaca berangkat',
+          '1 jam sebelum pulang (kecuali OFF): Pengingat pulang & cuaca pulang',
+          '06:00 & 20:30 WIB: Pengingat AlQuran PWA (Al-Waqiah, Al-Mulk, Al-Baqarah 284-286)',
+          '20:30 WIB: Pengingat catat transaksi harian Lar Finance',
+        ],
       },
       200,
       request
@@ -809,8 +1176,8 @@ export async function handleTelegramBriefingRequest(request, env, fetchImpl = fe
     } catch {
       body = {};
     }
-    const mode = body?.mode === 'morning' || body?.mode === 'evening' ? body.mode : 'auto';
-    const result = await sendTelegramBriefing(env, mode, fetchImpl);
+    const requested = typeof body?.type === 'string' ? body.type : body?.mode;
+    const result = await sendTelegramBriefing(env, requested || 'auto', fetchImpl);
     if (!result.ok) {
       return jsonResponse({ error: result.error }, result.status || 500, request);
     }
@@ -848,7 +1215,6 @@ export default {
     return new Response('Not found', { status: 404 });
   },
   async scheduled(event, env, ctx) {
-    const mode = event?.cron === '30 21 * * *' ? 'morning' : 'evening';
-    ctx.waitUntil(sendTelegramBriefing(env, mode));
+    ctx.waitUntil(runScheduledTelegramChecks(env, event?.scheduledTime || Date.now()));
   },
 };

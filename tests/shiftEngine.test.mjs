@@ -50,6 +50,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'index.html',
     'DESIGN.md',
     'worker/index.js',
+    'worker/rosterData.js',
     'src/App.tsx',
     'src/index.css',
     'src/lib/shiftEngine.ts',
@@ -901,4 +902,182 @@ test('Worker /api/telegram-briefing builds clean briefing text and sends via moc
   assert.equal(sentCalls.length, 1);
   assert.equal(sentCalls[0].body.chat_id, '123456');
   assert.equal(sentCalls[0].body.text.includes('\u2014'), false);
+});
+
+test('Telegram 30-min scheduler rules fire exact notifications across OFF, S1, S2, S3, Quran, and Lar Finance', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+  const rosterMod = await import(pathToFileURL(path.join(root, 'worker/rosterData.js')).href);
+
+  // 1. Roster teammate lookup excludes Gilar and includes Group C colleagues
+  const teamS2 = rosterMod.findTeammatesForShift('2026-12-04', '2');
+  assert.ok(teamS2.groupCTeammates.some((n) => n.includes('Ajeng Putri Wulan Guritno')));
+  assert.equal(
+    teamS2.groupCTeammates.some((n) => n.includes('Gilar Wahiditya Eka Putra')),
+    false
+  );
+  assert.equal(rosterMod.resolveOwnerShiftFromRosterOrCycle('2026-12-11'), 'OFF');
+  assert.equal(rosterMod.resolveOwnerShiftFromRosterOrCycle('2026-12-12'), '1');
+
+  const typesAt = (params) =>
+    workerMod.determineDueTelegramNotifications(params).map((d) => d.type);
+
+  // 2. 05:00 WIB on OFF -> ONLY daily_status (no pre_depart or pre_return)
+  assert.deepEqual(
+    typesAt({
+      todayIso: '2026-12-11',
+      yesterdayIso: '2026-12-10',
+      hourWib: 5,
+      minuteWib: 0,
+      todayCode: 'OFF',
+      yesterdayCode: 'OFF',
+      quranToday: {},
+    }),
+    ['daily_status']
+  );
+
+  // 3. 12:30 WIB on OFF -> nothing fires; 12:30 WIB on Shift 2 -> pre_depart fires
+  assert.deepEqual(
+    typesAt({
+      todayIso: '2026-12-11',
+      yesterdayIso: '2026-12-10',
+      hourWib: 12,
+      minuteWib: 30,
+      todayCode: 'OFF',
+      yesterdayCode: 'OFF',
+      quranToday: {},
+    }),
+    []
+  );
+  assert.deepEqual(
+    typesAt({
+      todayIso: '2026-12-04',
+      yesterdayIso: '2026-12-03',
+      hourWib: 12,
+      minuteWib: 30,
+      todayCode: '2',
+      yesterdayCode: 'OFF',
+      quranToday: {},
+    }),
+    ['pre_depart']
+  );
+
+  // 4. Shift 1: 04:30 -> pre_depart, 13:00 -> pre_return
+  assert.deepEqual(
+    typesAt({
+      todayIso: '2026-12-12',
+      yesterdayIso: '2026-12-11',
+      hourWib: 4,
+      minuteWib: 30,
+      todayCode: '1',
+      yesterdayCode: 'OFF',
+      quranToday: {},
+    }),
+    ['pre_depart']
+  );
+  assert.deepEqual(
+    typesAt({
+      todayIso: '2026-12-12',
+      yesterdayIso: '2026-12-11',
+      hourWib: 13,
+      minuteWib: 0,
+      todayCode: '1',
+      yesterdayCode: 'OFF',
+      quranToday: {},
+    }),
+    ['pre_return']
+  );
+
+  // 5. Shift 2: 21:00 -> pre_return
+  assert.deepEqual(
+    typesAt({
+      todayIso: '2026-12-04',
+      yesterdayIso: '2026-12-03',
+      hourWib: 21,
+      minuteWib: 0,
+      todayCode: '2',
+      yesterdayCode: 'OFF',
+      quranToday: {},
+    }),
+    ['pre_return']
+  );
+
+  // 6. Shift 3 at 20:30 WIB -> pre_depart + quran_night + finance_daily; next morning 05:00 -> daily_status + pre_return
+  assert.deepEqual(
+    typesAt({
+      todayIso: '2026-12-20',
+      yesterdayIso: '2026-12-19',
+      hourWib: 20,
+      minuteWib: 30,
+      todayCode: '3',
+      yesterdayCode: 'OFF',
+      quranToday: {},
+    }),
+    ['pre_depart', 'quran_night', 'finance_daily']
+  );
+  assert.deepEqual(
+    typesAt({
+      todayIso: '2026-12-21',
+      yesterdayIso: '2026-12-20',
+      hourWib: 5,
+      minuteWib: 0,
+      todayCode: '3',
+      yesterdayCode: '3',
+      quranToday: {},
+    }),
+    ['daily_status', 'pre_return']
+  );
+
+  // 7. AlQuran morning (06:00) & night (20:30) respect completion state; Lar Finance always fires at 20:30
+  assert.deepEqual(
+    typesAt({
+      todayIso: '2026-12-11',
+      yesterdayIso: '2026-12-10',
+      hourWib: 6,
+      minuteWib: 0,
+      todayCode: 'OFF',
+      yesterdayCode: 'OFF',
+      quranToday: {},
+    }),
+    ['quran_morning']
+  );
+  assert.deepEqual(
+    typesAt({
+      todayIso: '2026-12-11',
+      yesterdayIso: '2026-12-10',
+      hourWib: 6,
+      minuteWib: 0,
+      todayCode: 'OFF',
+      yesterdayCode: 'OFF',
+      quranToday: { waqiah: true },
+    }),
+    []
+  );
+  assert.deepEqual(
+    typesAt({
+      todayIso: '2026-12-11',
+      yesterdayIso: '2026-12-10',
+      hourWib: 20,
+      minuteWib: 30,
+      todayCode: 'OFF',
+      yesterdayCode: 'OFF',
+      quranToday: { mulk: true, baqarah_last3: true },
+    }),
+    ['finance_daily']
+  );
+
+  // 8. All 6 message templates build cleanly with zero em dashes
+  const allTypes = ['daily_status', 'pre_depart', 'pre_return', 'quran_morning', 'quran_night', 'finance_daily'];
+  for (const t of allTypes) {
+    const msg = workerMod.buildScheduledTelegramMessage({
+      type: t,
+      todayLabel: 'Jum, 11 Des',
+      shiftCode: t === 'daily_status' ? 'OFF' : '2',
+      teammates: teamS2,
+      weather: { lines: ['Jam Berangkat (13:00 WIB): 30C, Mendung (50% hujan, angin 8 km/j)'], needsRaincoat: true },
+      quranToday: {},
+    });
+    assert.ok(msg.length > 25);
+    assert.equal(msg.includes('\u2014'), false, `Em dash found in Telegram message type ${t}`);
+  }
 });
