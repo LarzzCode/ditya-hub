@@ -759,3 +759,82 @@ export async function clearAllDropItems(): Promise<DityaDropItem[]> {
   const data = (await res.json()) as { items?: DityaDropItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
+
+export const DITYA_SHORTCUTS_API_URL = '/api/shortcuts';
+export const DITYA_TELEGRAM_API_URL = '/api/telegram-briefing';
+
+export type QuickLinkCategory = 'Kerja' | 'Kuliah' | 'Bisnis' | 'Lainnya';
+
+export interface QuickLinkItem {
+  id: string;
+  title: string;
+  url: string;
+  category: QuickLinkCategory;
+}
+
+export async function fetchQuickLinks(): Promise<QuickLinkItem[]> {
+  const res = await fetch(DITYA_SHORTCUTS_API_URL, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal memuat pintasan (${res.status}).`);
+  }
+  const data = (await res.json()) as { items?: QuickLinkItem[] };
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function createQuickLink(input: {
+  title: string;
+  url: string;
+  category: QuickLinkCategory;
+}): Promise<QuickLinkItem[]> {
+  const res = await fetch(DITYA_SHORTCUTS_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as { items?: QuickLinkItem[]; error?: string };
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal menyimpan pintasan (${res.status}).`);
+  }
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function deleteQuickLink(id: string): Promise<QuickLinkItem[]> {
+  const res = await fetch(`${DITYA_SHORTCUTS_API_URL}?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal menghapus pintasan (${res.status}).`);
+  }
+  const data = (await res.json()) as { items?: QuickLinkItem[] };
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function triggerTelegramBriefing(
+  mode: 'morning' | 'evening' | 'auto' = 'auto'
+): Promise<{ ok: boolean; mode: string; preview: string }> {
+  const res = await fetch(DITYA_TELEGRAM_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({ mode }),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    mode?: string;
+    preview?: string;
+    error?: string;
+  };
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `Gagal mengirim briefing Telegram (${res.status}).`);
+  }
+  return {
+    ok: true,
+    mode: data.mode || mode,
+    preview: data.preview || '',
+  };
+}

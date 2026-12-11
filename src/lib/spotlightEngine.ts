@@ -8,6 +8,7 @@ import {
   QURAN_ROUTINES,
   formatRupiah,
   type FinanceLiveSummary,
+  type QuickLinkItem,
 } from './ecosystemData';
 
 export type SpotlightAction =
@@ -21,7 +22,9 @@ export type SpotlightAction =
   | { type: 'toggle_reminders' }
   | { type: 'open_share_card' }
   | { type: 'open_weather_radar' }
-  | { type: 'open_drop' };
+  | { type: 'open_drop' }
+  | { type: 'open_shift_overlap' }
+  | { type: 'send_telegram_briefing' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -38,6 +41,7 @@ export interface SpotlightContext {
   financeSummary: FinanceLiveSummary | null;
   isStealth: boolean;
   remindersEnabled: boolean;
+  quickLinks?: QuickLinkItem[];
 }
 
 function addUnique(list: SpotlightResultItem[], seen: Set<string>, item: SpotlightResultItem): void {
@@ -264,6 +268,41 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
       badge: 'Cuaca',
       action: { type: 'open_weather_radar' },
     });
+  }
+
+  if (/(libur bareng|shift bareng|overlap|cocokkan|ketemu|satu shift)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-shift-overlap',
+      title: 'Cek Tanggal Libur & Shift Bareng',
+      subtitle: 'Cari tanggal OFF bersama atau shift yang sama antar personel WH-A',
+      badge: 'Jadwal',
+      action: { type: 'open_shift_overlap' },
+    });
+  }
+
+  if (/(telegram|briefing|bot|kirim jadwal pagi)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-telegram-briefing',
+      title: 'Kirim Briefing Harian ke Telegram Sekarang',
+      subtitle: 'Kirim ringkasan shift, cuaca rute WH-A, dan progres wirid ke @DityaHermesbot',
+      badge: 'Telegram',
+      action: { type: 'send_telegram_briefing' },
+    });
+  }
+
+  if (Array.isArray(ctx.quickLinks)) {
+    for (const link of ctx.quickLinks) {
+      const linkHay = `${link.title} ${link.category} ${link.url}`.toLowerCase();
+      if (linkHay.includes(q) || q.split(/\s+/).filter((t) => t.length >= 2).some((t) => linkHay.includes(t))) {
+        addUnique(results, seen, {
+          id: `ql-${link.id}`,
+          title: link.title,
+          subtitle: `${link.category} • ${link.url}`,
+          badge: 'Link Cepat',
+          action: { type: 'external_url', url: link.url },
+        });
+      }
+    }
   }
 
   if (/(beranda|home|utama)/.test(q)) {

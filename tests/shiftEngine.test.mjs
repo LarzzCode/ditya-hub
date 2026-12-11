@@ -58,6 +58,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/commuteWeather.ts',
     'src/lib/spotlightEngine.ts',
     'src/lib/scheduleShareCard.ts',
+    'src/lib/shiftOverlap.ts',
     'src/lib/imageDropUtils.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -65,6 +66,8 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/PersonDetailDialog.tsx',
     'src/components/QuranQuickReaderDialog.tsx',
     'src/components/ScheduleShareDialog.tsx',
+    'src/components/ShiftOverlapDialog.tsx',
+    'src/components/QuickLinksPanel.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
     'src/components/WeatherIcon.tsx',
@@ -88,12 +91,15 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/commuteWeather.ts',
     'src/lib/spotlightEngine.ts',
     'src/lib/scheduleShareCard.ts',
+    'src/lib/shiftOverlap.ts',
     'src/lib/imageDropUtils.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/QuranQuickReaderDialog.tsx',
     'src/components/ScheduleShareDialog.tsx',
+    'src/components/ShiftOverlapDialog.tsx',
+    'src/components/QuickLinksPanel.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
     'src/components/WeatherIcon.tsx',
@@ -676,4 +682,223 @@ test('imageDropUtils builds accurate QR payloads and offline QR data URLs', asyn
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('computeShiftOverlap finds OFF, same-shift, and any-equal overlap dates accurately', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-overlap-'));
+  try {
+    await transpileTsToTempDir(['src/lib/shiftEngine.ts', 'src/lib/shiftOverlap.ts'], tmpDir);
+    const overlapMod = await import(pathToFileURL(path.join(tmpDir, 'shiftOverlap.mjs')).href);
+
+    const mockDataset = {
+      label: 'Test',
+      dates: ['2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13'],
+      people: [
+        {
+          id: 'p1',
+          no: '1',
+          position: 'Admin WH',
+          roleGroup: 'Admin WH',
+          name: 'Gilar Wahiditya',
+          source: 'Linc',
+          company: 'Linc',
+          warehouse: 'WH-A',
+          group: 'Group C',
+          shifts: {
+            '2026-12-10': 'OFF',
+            '2026-12-11': '1',
+            '2026-12-12': '1',
+            '2026-12-13': 'OFF',
+          },
+        },
+        {
+          id: 'p2',
+          no: '2',
+          position: 'Admin WH',
+          roleGroup: 'Admin WH',
+          name: 'Ajeng Putri',
+          source: 'Linc',
+          company: 'Linc',
+          warehouse: 'WH-A',
+          group: 'Group C',
+          shifts: {
+            '2026-12-10': 'OFF',
+            '2026-12-11': '2',
+            '2026-12-12': '1',
+            '2026-12-13': '1',
+          },
+        },
+      ],
+    };
+
+    const offMatches = overlapMod.computeShiftOverlap(mockDataset, ['p1', 'p2'], 'same_off', '2026-12-11');
+    assert.equal(offMatches.length, 1);
+    assert.equal(offMatches[0].isoDate, '2026-12-10');
+    assert.equal(offMatches[0].code, 'OFF');
+
+    const shiftMatches = overlapMod.computeShiftOverlap(mockDataset, ['p1', 'p2'], 'same_shift', '2026-12-11');
+    assert.equal(shiftMatches.length, 1);
+    assert.equal(shiftMatches[0].isoDate, '2026-12-12');
+    assert.equal(shiftMatches[0].code, '1');
+
+    const anyMatches = overlapMod.computeShiftOverlap(mockDataset, ['p1', 'p2'], 'same_any', '2026-12-11');
+    assert.equal(anyMatches.length, 2);
+
+    const shareText = overlapMod.buildOverlapShareText(mockDataset.people, shiftMatches, 'same_shift');
+    assert.ok(shareText.includes('Gilar Wahiditya'));
+    assert.ok(shareText.includes('Shift 1'));
+    assert.equal(shareText.includes('\u2014'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Worker /api/shortcuts supports GET defaults, POST create/validate, and DELETE by id', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+
+  const store = new Map();
+  const mockEnv = {
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = store.get(key) ?? null;
+        if (!val) return null;
+        return type === 'json' ? JSON.parse(val) : val;
+      },
+      async put(key, val) {
+        store.set(key, String(val));
+      },
+    },
+  };
+
+  const resGet = await workerMod.handleShortcutsRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/shortcuts'),
+    mockEnv
+  );
+  assert.equal(resGet.status, 200);
+  const getBody = await resGet.json();
+  assert.ok(getBody.items.length >= 4);
+
+  const resBad = await workerMod.handleShortcutsRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/shortcuts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Bad Link', url: 'ftp://example.com', category: 'Kerja' }),
+    }),
+    mockEnv
+  );
+  assert.equal(resBad.status, 400);
+
+  const resCreate = await workerMod.handleShortcutsRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/shortcuts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Absensi WH-A',
+        url: 'https://example.com/absen',
+        category: 'Kerja',
+      }),
+    }),
+    mockEnv
+  );
+  assert.equal(resCreate.status, 201);
+  const createdBody = await resCreate.json();
+  assert.equal(createdBody.item.title, 'Absensi WH-A');
+
+  const resDel = await workerMod.handleShortcutsRequest(
+    new Request(
+      `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcuts?id=${encodeURIComponent(createdBody.item.id)}`,
+      { method: 'DELETE' }
+    ),
+    mockEnv
+  );
+  assert.equal(resDel.status, 200);
+  const delBody = await resDel.json();
+  assert.equal(delBody.items.some((x) => x.id === createdBody.item.id), false);
+});
+
+test('Worker /api/telegram-briefing builds clean briefing text and sends via mocked Telegram API', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+
+  const sampleText = workerMod.buildTelegramBriefingText({
+    mode: 'morning',
+    todayLabel: 'Jum, 11 Des',
+    tomorrowLabel: 'Sab, 12 Des',
+    todayCode: '1',
+    tomorrowCode: '1',
+    weather: {
+      lines: ['Berangkat (05:00): 25C, Berawan (20% hujan)'],
+      needsRaincoat: false,
+    },
+    quranDoneCount: 1,
+  });
+  assert.ok(sampleText.includes('Briefing Pagi'));
+  assert.ok(sampleText.includes('Shift 1 Pagi'));
+  assert.equal(sampleText.includes('\u2014'), false);
+
+  const store = new Map();
+  const sentCalls = [];
+  const mockEnv = {
+    TELEGRAM_BOT_TOKEN: 'dummy-test-token',
+    TELEGRAM_CHAT_ID: '123456',
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = store.get(key) ?? null;
+        if (!val) return null;
+        return type === 'json' ? JSON.parse(val) : val;
+      },
+      async put(key, val) {
+        store.set(key, String(val));
+      },
+    },
+  };
+
+  const mockFetch = async (url, init) => {
+    const strUrl = String(url);
+    if (strUrl.includes('open-meteo.com')) {
+      return new Response(
+        JSON.stringify({
+          hourly: {
+            time: [],
+            temperature_2m: [],
+            precipitation_probability: [],
+            weather_code: [],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    sentCalls.push({ url: strUrl, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  const resGet = await workerMod.handleTelegramBriefingRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/telegram-briefing'),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(resGet.status, 200);
+  const statusJson = await resGet.json();
+  assert.equal(statusJson.configured, true);
+
+  const resPost = await workerMod.handleTelegramBriefingRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/telegram-briefing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'morning' }),
+    }),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(resPost.status, 200);
+  const postJson = await resPost.json();
+  assert.equal(postJson.ok, true);
+  assert.equal(sentCalls.length, 1);
+  assert.equal(sentCalls[0].body.chat_id, '123456');
+  assert.equal(sentCalls[0].body.text.includes('\u2014'), false);
 });

@@ -45,10 +45,16 @@ import {
   postSharedQuranMerge,
   postSharedQuranToggle,
   upsertDityaHubCloudState,
+  fetchQuickLinks,
+  createQuickLink,
+  deleteQuickLink,
+  triggerTelegramBriefing,
   type CloudSyncStatus,
   type DityaToolShortcut,
   type FinanceConnectionConfig,
   type FinanceLiveSummary,
+  type QuickLinkCategory,
+  type QuickLinkItem,
   type QuranRoutineItem,
 } from './lib/ecosystemData';
 import { ScheduleImportDialog } from './components/ScheduleImportDialog';
@@ -56,6 +62,8 @@ import { FinanceConnectDialog } from './components/FinanceConnectDialog';
 import { PersonDetailDialog } from './components/PersonDetailDialog';
 import { QuranQuickReaderDialog } from './components/QuranQuickReaderDialog';
 import { ScheduleShareDialog } from './components/ScheduleShareDialog';
+import { ShiftOverlapDialog } from './components/ShiftOverlapDialog';
+import { QuickLinksPanel } from './components/QuickLinksPanel';
 import { SpotlightDialog } from './components/SpotlightDialog';
 import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
@@ -1106,6 +1114,59 @@ export const App: React.FC = () => {
     void loadWeatherSummary(false);
   }, [loadWeatherSummary]);
 
+  // Features #2, #4, #6: Telegram Briefing, Shift Overlap Finder, Cross-Device Quick Links
+  const [overlapDialogOpen, setOverlapDialogOpen] = useState(false);
+  const [quickLinks, setQuickLinks] = useState<QuickLinkItem[]>([]);
+  const [quickLinksLoading, setQuickLinksLoading] = useState(false);
+  const [quickLinksError, setQuickLinksError] = useState<string | null>(null);
+  const [telegramSending, setTelegramSending] = useState(false);
+  const [telegramNotice, setTelegramNotice] = useState<string | null>(null);
+
+  const loadQuickLinks = useCallback(async () => {
+    setQuickLinksLoading(true);
+    setQuickLinksError(null);
+    try {
+      const list = await fetchQuickLinks();
+      setQuickLinks(list);
+    } catch (err) {
+      setQuickLinksError(err instanceof Error ? err.message : 'Gagal memuat papan pintasan.');
+    } finally {
+      setQuickLinksLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadQuickLinks();
+  }, [loadQuickLinks]);
+
+  const handleCreateQuickLink = useCallback(
+    async (input: { title: string; url: string; category: QuickLinkCategory }) => {
+      const next = await createQuickLink(input);
+      setQuickLinks(next);
+    },
+    []
+  );
+
+  const handleDeleteQuickLink = useCallback(async (id: string) => {
+    const next = await deleteQuickLink(id);
+    setQuickLinks(next);
+  }, []);
+
+  const handleSendTelegramBriefing = useCallback(async () => {
+    setTelegramSending(true);
+    setTelegramNotice(null);
+    try {
+      const res = await triggerTelegramBriefing('auto');
+      setTelegramNotice(
+        `Briefing ${res.mode === 'evening' ? 'malam' : 'pagi'} terkirim ke Telegram (@DityaHermesbot).`
+      );
+    } catch (err) {
+      setTelegramNotice(err instanceof Error ? err.message : 'Gagal mengirim briefing Telegram.');
+    } finally {
+      setTelegramSending(false);
+    }
+  }, []);
+
   // Feature #2: Spotlight Search Context & Action Executor
   const spotlightContext = useMemo<SpotlightContext>(
     () => ({
@@ -1115,8 +1176,9 @@ export const App: React.FC = () => {
       financeSummary,
       isStealth,
       remindersEnabled,
+      quickLinks,
     }),
-    [dataset, financeSummary, isStealth, jakartaNow.isoDate, remindersEnabled, tomorrowIsoWib]
+    [dataset, financeSummary, isStealth, jakartaNow.isoDate, quickLinks, remindersEnabled, tomorrowIsoWib]
   );
 
   const handleExecuteSpotlightAction = useCallback(
@@ -1169,9 +1231,23 @@ export const App: React.FC = () => {
         case 'open_drop':
           setDropDialogOpen(true);
           break;
+        case 'open_shift_overlap':
+          navigateToView('shift');
+          setOverlapDialogOpen(true);
+          break;
+        case 'send_telegram_briefing':
+          void handleSendTelegramBriefing();
+          break;
       }
     },
-    [dataset.people, handleCycleScheme, handleToggleReminders, navigateToView, toggleStealth]
+    [
+      dataset.people,
+      handleCycleScheme,
+      handleSendTelegramBriefing,
+      handleToggleReminders,
+      navigateToView,
+      toggleStealth,
+    ]
   );
 
   const isViewingToday = selectedDate === jakartaNow.isoDate;
@@ -1335,9 +1411,22 @@ export const App: React.FC = () => {
                         {reminderNotice}
                       </div>
                     ) : null}
+                    {telegramNotice ? (
+                      <div className="dh-nextup-meta" role="status" style={{ color: 'var(--cobalt-tint-text)' }}>
+                        {telegramNotice}
+                      </div>
+                    ) : null}
                   </div>
 
                   <div className="dh-nextup-actions">
+                    <button
+                      type="button"
+                      onClick={() => void handleSendTelegramBriefing()}
+                      disabled={telegramSending}
+                      className="dh-btn"
+                    >
+                      {telegramSending ? 'Mengirim Telegram...' : 'Briefing Telegram'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => void handleToggleReminders()}
@@ -1556,6 +1645,15 @@ export const App: React.FC = () => {
                     <span className="hub-open-cue">Buka 7 Tools</span>
                   </button>
                 </div>
+
+                <QuickLinksPanel
+                  links={quickLinks}
+                  loading={quickLinksLoading}
+                  errorMsg={quickLinksError}
+                  onRetry={() => void loadQuickLinks()}
+                  onCreate={handleCreateQuickLink}
+                  onDelete={handleDeleteQuickLink}
+                />
               </section>
             ) : null}
 
@@ -1592,6 +1690,13 @@ export const App: React.FC = () => {
                         Hari Ini
                       </button>
                     ) : null}
+                    <button
+                      type="button"
+                      onClick={() => setOverlapDialogOpen(true)}
+                      className="dh-btn"
+                    >
+                      Cek Libur Bareng
+                    </button>
                     <button
                       type="button"
                       onClick={() => setShareDialogOpen(true)}
@@ -2736,6 +2841,13 @@ export const App: React.FC = () => {
         onClose={() => setShareDialogOpen(false)}
         dataset={dataset}
         startDate={selectedDate}
+      />
+
+      <ShiftOverlapDialog
+        open={overlapDialogOpen}
+        onClose={() => setOverlapDialogOpen(false)}
+        dataset={dataset}
+        todayIso={jakartaNow.isoDate}
       />
 
       <WeatherRadarDialog

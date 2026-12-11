@@ -1937,3 +1937,95 @@ li {
   inline-size: 184px;
   block-size: 184px;
 }
+
+/* Feature #6: Cross-Device Quick Links Board */
+.dh-quicklinks-card {
+  margin-block-start: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.78rem;
+}
+
+.dh-quicklinks-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.dh-quicklinks-form-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.6rem;
+}
+
+@media (min-width: 640px) {
+  .dh-quicklinks-form-grid {
+    grid-template-columns: 1.1fr 1.4fr 0.8fr;
+  }
+}
+
+.dh-quicklinks-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.55rem;
+}
+
+@media (min-width: 580px) {
+  .dh-quicklinks-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dh-quicklink-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 14px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+  min-block-size: 54px;
+}
+
+.dh-quicklink-anchor {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  color: var(--text-primary);
+  text-decoration: none;
+  padding: 0.25rem 0.2rem;
+}
+
+.dh-quicklink-title {
+  font-size: 0.86rem;
+  font-weight: 720;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Feature #4: Shift & OFF Overlap Results */
+.dh-overlap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  max-block-size: 240px;
+  overflow-y: auto;
+  padding-inline-end: 0.15rem;
+}
+
+.dh-overlap-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.55rem 0.72rem;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
