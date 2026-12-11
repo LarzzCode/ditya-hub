@@ -1530,9 +1530,14 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   const ceklisOut = await workerMod.executeTelegramBotCommand('/ceklis waqiah', mockEnv, opts);
   assert.ok(ceklisOut.includes('1/3 Tuntas'));
   const quranOut = await workerMod.executeTelegramBotCommand('/quran', mockEnv, opts);
-  assert.ok(quranOut.includes("[Sudah] Al-Waqi'ah") && quranOut.includes('[Belum] Al-Mulk'));
+  assert.ok(
+    quranOut.includes("<b>Al-Waqi'ah</b>") &&
+      quranOut.includes('(Sudah)') &&
+      quranOut.includes('<b>Al-Mulk</b>') &&
+      quranOut.includes('(Belum)')
+  );
 
-  // Zero em dashes in all bot responses per R-02
+  // Zero em dashes & zero unescaped <-> arrows in all HTML bot responses per R-02 & HTML safety
   for (const reply of [
     helpOut,
     todayOut,
@@ -1548,9 +1553,15 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
     quranOut,
   ]) {
     assert.equal(reply.includes('\u2014'), false);
+    assert.equal(reply.includes('<->'), false);
+    for (const tag of ['b', 'i', 'code', 'blockquote', 'a']) {
+      const opens = (reply.match(new RegExp(`<${tag}(?:\\s|>)`, 'g')) || []).length;
+      const closes = (reply.match(new RegExp(`</${tag}>`, 'g')) || []).length;
+      assert.equal(opens, closes, `Unbalanced <${tag}> tag in reply: ${reply}`);
+    }
   }
 
-  // 5. Authorized end-to-end webhook POST /api/telegram-webhook sends reply cleanly
+  // 5. Authorized end-to-end webhook POST /api/telegram-webhook sends HTML reply cleanly
   const resOwnerMsg = await workerMod.handleTelegramWebhookRequest(
     new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/telegram-webhook', {
       method: 'POST',
@@ -1571,5 +1582,6 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   const sendCall = tgRequests.find((r) => r.url.endsWith('/sendMessage'));
   assert.ok(sendCall);
   assert.equal(sendCall.body.chat_id, '7717115024');
+  assert.equal(sendCall.body.parse_mode, 'HTML');
   assert.ok(sendCall.body.text.includes('Ajeng Putri Wulan Guritno'));
 });
