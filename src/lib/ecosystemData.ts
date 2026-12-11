@@ -838,3 +838,98 @@ export async function triggerTelegramBriefing(
     preview: data.preview || '',
   };
 }
+
+export const DITYA_HANDOFF_API_URL = '/api/handoff';
+
+export type HandoffDevice = 'HP' | 'Laptop';
+export type HandoffStatus = 'unread' | 'done';
+
+export interface HandoffItem {
+  id: string;
+  url: string;
+  title: string;
+  note: string;
+  fromDevice: HandoffDevice;
+  status: HandoffStatus;
+  createdAt: string;
+}
+
+export function detectCurrentDeviceType(): HandoffDevice {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return 'Laptop';
+  const ua = navigator.userAgent || '';
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return 'HP';
+  if (window.innerWidth > 0 && window.innerWidth < 768) return 'HP';
+  return 'Laptop';
+}
+
+export async function fetchHandoffItems(): Promise<HandoffItem[]> {
+  const res = await fetch(DITYA_HANDOFF_API_URL, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal memuat antrean Handoff (${res.status}).`);
+  }
+  const data = (await res.json()) as { items?: HandoffItem[] };
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function createHandoffItem(input: {
+  url: string;
+  title?: string;
+  note?: string;
+  fromDevice: HandoffDevice;
+}): Promise<HandoffItem[]> {
+  const res = await fetch(DITYA_HANDOFF_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as { items?: HandoffItem[]; error?: string };
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal mengirim ke antrean Handoff (${res.status}).`);
+  }
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function toggleHandoffItemStatus(
+  id: string,
+  status: HandoffStatus
+): Promise<HandoffItem[]> {
+  const res = await fetch(DITYA_HANDOFF_API_URL, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({ id, status }),
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal memperbarui status Handoff (${res.status}).`);
+  }
+  const data = (await res.json()) as { items?: HandoffItem[] };
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function deleteHandoffItem(id: string): Promise<HandoffItem[]> {
+  const res = await fetch(`${DITYA_HANDOFF_API_URL}?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal menghapus item Handoff (${res.status}).`);
+  }
+  const data = (await res.json()) as { items?: HandoffItem[] };
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function clearDoneHandoffItems(): Promise<HandoffItem[]> {
+  const res = await fetch(`${DITYA_HANDOFF_API_URL}?done=1`, {
+    method: 'DELETE',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal membersihkan antrean selesai (${res.status}).`);
+  }
+  const data = (await res.json()) as { items?: HandoffItem[] };
+  return Array.isArray(data?.items) ? data.items : [];
+}

@@ -49,10 +49,18 @@ import {
   createQuickLink,
   deleteQuickLink,
   triggerTelegramBriefing,
+  fetchHandoffItems,
+  createHandoffItem,
+  toggleHandoffItemStatus,
+  deleteHandoffItem,
+  clearDoneHandoffItems,
   type CloudSyncStatus,
   type DityaToolShortcut,
   type FinanceConnectionConfig,
   type FinanceLiveSummary,
+  type HandoffDevice,
+  type HandoffItem,
+  type HandoffStatus,
   type QuickLinkCategory,
   type QuickLinkItem,
   type QuranRoutineItem,
@@ -64,6 +72,7 @@ import { QuranQuickReaderDialog } from './components/QuranQuickReaderDialog';
 import { ScheduleShareDialog } from './components/ScheduleShareDialog';
 import { ShiftOverlapDialog } from './components/ShiftOverlapDialog';
 import { QuickLinksPanel } from './components/QuickLinksPanel';
+import { HandoffPanel } from './components/HandoffPanel';
 import { SpotlightDialog } from './components/SpotlightDialog';
 import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
@@ -1122,6 +1131,51 @@ export const App: React.FC = () => {
   const [telegramSending, setTelegramSending] = useState(false);
   const [telegramNotice, setTelegramNotice] = useState<string | null>(null);
 
+  // Feature #6 (Gila): HP <-> Laptop Handoff & Read-It-Later Queue
+  const [handoffItems, setHandoffItems] = useState<HandoffItem[]>([]);
+  const [handoffLoading, setHandoffLoading] = useState(false);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
+
+  const loadHandoffItems = useCallback(async () => {
+    setHandoffLoading(true);
+    setHandoffError(null);
+    try {
+      const list = await fetchHandoffItems();
+      setHandoffItems(list);
+    } catch (err) {
+      setHandoffError(err instanceof Error ? err.message : 'Gagal memuat antrean Handoff.');
+    } finally {
+      setHandoffLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHandoffItems();
+  }, [loadHandoffItems]);
+
+  const handleCreateHandoff = useCallback(
+    async (input: { url: string; title?: string; note?: string; fromDevice: HandoffDevice }) => {
+      const next = await createHandoffItem(input);
+      setHandoffItems(next);
+    },
+    []
+  );
+
+  const handleToggleHandoffStatus = useCallback(async (id: string, status: HandoffStatus) => {
+    const next = await toggleHandoffItemStatus(id, status);
+    setHandoffItems(next);
+  }, []);
+
+  const handleDeleteHandoff = useCallback(async (id: string) => {
+    const next = await deleteHandoffItem(id);
+    setHandoffItems(next);
+  }, []);
+
+  const handleClearDoneHandoff = useCallback(async () => {
+    const next = await clearDoneHandoffItems();
+    setHandoffItems(next);
+  }, []);
+
   const loadQuickLinks = useCallback(async () => {
     setQuickLinksLoading(true);
     setQuickLinksError(null);
@@ -1177,8 +1231,18 @@ export const App: React.FC = () => {
       isStealth,
       remindersEnabled,
       quickLinks,
+      handoffItems,
     }),
-    [dataset, financeSummary, isStealth, jakartaNow.isoDate, quickLinks, remindersEnabled, tomorrowIsoWib]
+    [
+      dataset,
+      financeSummary,
+      handoffItems,
+      isStealth,
+      jakartaNow.isoDate,
+      quickLinks,
+      remindersEnabled,
+      tomorrowIsoWib,
+    ]
   );
 
   const handleExecuteSpotlightAction = useCallback(
@@ -1237,6 +1301,12 @@ export const App: React.FC = () => {
           break;
         case 'send_telegram_briefing':
           void handleSendTelegramBriefing();
+          break;
+        case 'focus_handoff':
+          navigateToView('home');
+          window.setTimeout(() => {
+            document.getElementById('handoff-section')?.scrollIntoView({ behavior: 'smooth' });
+          }, 90);
           break;
       }
     },
@@ -1645,6 +1715,17 @@ export const App: React.FC = () => {
                     <span className="hub-open-cue">Buka 7 Tools</span>
                   </button>
                 </div>
+
+                <HandoffPanel
+                  items={handoffItems}
+                  loading={handoffLoading}
+                  errorMsg={handoffError}
+                  onRetry={() => void loadHandoffItems()}
+                  onCreate={handleCreateHandoff}
+                  onToggleStatus={handleToggleHandoffStatus}
+                  onDelete={handleDeleteHandoff}
+                  onClearDone={handleClearDoneHandoff}
+                />
 
                 <QuickLinksPanel
                   links={quickLinks}

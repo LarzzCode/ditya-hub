@@ -2029,3 +2029,160 @@ li {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
 }
+
+/* Feature #1 (Gila): Live Moving RainViewer Radar Map */
+.dh-radar-box {
+  padding: 0.88rem 0.95rem;
+  border-radius: 18px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 0.68rem;
+}
+
+.dh-radar-stage {
+  position: relative;
+  inline-size: 100%;
+  aspect-ratio: 3 / 2;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border-control);
+  background: #DCE6F7;
+}
+
+.dh-radar-grid {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+}
+
+.dh-radar-overlay {
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+.dh-radar-tile {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.dh-radar-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.dh-radar-pin-dot {
+  inline-size: 12px;
+  block-size: 12px;
+  border-radius: 999px;
+  background: #2563EB;
+  border: 2.5px solid #FFFFFF;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.dh-radar-pin-label {
+  padding: 0.14rem 0.48rem;
+  border-radius: 999px;
+  background: rgba(13, 21, 40, 0.88);
+  color: #FFFFFF;
+  font-size: 0.72rem;
+  font-weight: 740;
+  white-space: nowrap;
+}
+
+.dh-radar-time-badge {
+  position: absolute;
+  inset-inline-end: 0.55rem;
+  inset-block-end: 0.55rem;
+  z-index: 3;
+  padding: 0.22rem 0.6rem;
+  border-radius: 999px;
+  background: rgba(13, 21, 40, 0.86);
+  color: #FFFFFF;
+  font-size: 0.75rem;
+  font-weight: 720;
+}
+
+.dh-radar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.dh-radar-slider {
+  flex: 1 1 140px;
+  min-inline-size: 0;
+  accent-color: var(--cobalt-solid);
+  min-block-size: 44px;
+}
+
+.dh-radar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.dh-radar-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+}
+
+.dh-radar-swatch i {
+  display: inline-block;
+  inline-size: 10px;
+  block-size: 10px;
+  border-radius: 3px;
+}
+
+/* Feature #6 (Gila): HP <-> Laptop Handoff & Read-It-Later Queue */
+.dh-handoff-card {
+  margin-block-start: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.78rem;
+}
+
+.dh-handoff-highlight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: 16px;
+  border: 1.5px solid var(--cobalt-tint-border);
+  background: var(--cobalt-tint-bg);
+}
+
+.dh-handoff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+}
+
+.dh-handoff-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.68rem 0.78rem;
+  border-radius: 14px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+}

@@ -61,6 +61,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/scheduleShareCard.ts',
     'src/lib/shiftOverlap.ts',
     'src/lib/imageDropUtils.ts',
+    'src/lib/rainRadar.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -69,6 +70,8 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/ScheduleShareDialog.tsx',
     'src/components/ShiftOverlapDialog.tsx',
     'src/components/QuickLinksPanel.tsx',
+    'src/components/LiveRainRadarMap.tsx',
+    'src/components/HandoffPanel.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
     'src/components/WeatherIcon.tsx',
@@ -94,6 +97,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/scheduleShareCard.ts',
     'src/lib/shiftOverlap.ts',
     'src/lib/imageDropUtils.ts',
+    'src/lib/rainRadar.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -101,6 +105,8 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/ScheduleShareDialog.tsx',
     'src/components/ShiftOverlapDialog.tsx',
     'src/components/QuickLinksPanel.tsx',
+    'src/components/LiveRainRadarMap.tsx',
+    'src/components/HandoffPanel.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
     'src/components/WeatherIcon.tsx',
@@ -1080,4 +1086,114 @@ test('Telegram 30-min scheduler rules fire exact notifications across OFF, S1, S
     assert.ok(msg.length > 25);
     assert.equal(msg.includes('\u2014'), false, `Em dash found in Telegram message type ${t}`);
   }
+});
+
+test('rainRadar computes Pilangsari slippy tile coordinates, grid bounds, and RainViewer URLs', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-radar-'));
+  try {
+    await transpileTsToTempDir(['src/lib/rainRadar.ts'], tmpDir);
+    const radarMod = await import(pathToFileURL(path.join(tmpDir, 'rainRadar.mjs')).href);
+
+    const frac = radarMod.latLonToTileFraction(-6.715, 108.235, 9);
+    assert.equal(frac.tileX, 409);
+    assert.equal(frac.tileY, 265);
+    assert.ok(frac.fracX > 0 && frac.fracX < 1);
+    assert.ok(frac.fracY > 0 && frac.fracY < 1);
+
+    const grid = radarMod.buildRadarTileGrid(-6.715, 108.235, 9, 3, 2);
+    assert.equal(grid.tiles.length, 6);
+    assert.ok(grid.markerLeftPct >= 4 && grid.markerLeftPct <= 96);
+    assert.ok(grid.markerTopPct >= 6 && grid.markerTopPct <= 94);
+
+    const tileUrl = radarMod.buildRainViewerTileUrl(
+      'https://tilecache.rainviewer.com',
+      '/v2/radar/17c07ba5c783',
+      9,
+      409,
+      265
+    );
+    assert.equal(
+      tileUrl,
+      'https://tilecache.rainviewer.com/v2/radar/17c07ba5c783/256/9/409/265/2/1_1.png'
+    );
+
+    const wib = radarMod.formatRadarTimeWib(1796976000);
+    assert.ok(wib.endsWith('WIB'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Worker /api/handoff supports POST validation, GET, PATCH done/unread toggle, and DELETE cleanup', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+
+  const store = new Map();
+  const mockEnv = {
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = store.get(key) ?? null;
+        if (!val) return null;
+        return type === 'json' ? JSON.parse(val) : val;
+      },
+      async put(key, val) {
+        store.set(key, String(val));
+      },
+    },
+  };
+
+  // Invalid URL -> 400
+  const resBad = await workerMod.handleHandoffRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/handoff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'not-a-url', fromDevice: 'HP' }),
+    }),
+    mockEnv
+  );
+  assert.equal(resBad.status, 400);
+
+  // Create valid handoff item from HP
+  const resPost = await workerMod.handleHandoffRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/handoff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: 'https://example.com/riset-bisnis',
+        title: 'Riset Produk',
+        note: 'Baca di laptop',
+        fromDevice: 'HP',
+      }),
+    }),
+    mockEnv
+  );
+  assert.equal(resPost.status, 201);
+  const postBody = await resPost.json();
+  assert.equal(postBody.item.status, 'unread');
+  assert.equal(postBody.item.fromDevice, 'HP');
+
+  // Toggle status to done via PATCH
+  const resPatch = await workerMod.handleHandoffRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/handoff', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: postBody.item.id, status: 'done' }),
+    }),
+    mockEnv
+  );
+  assert.equal(resPatch.status, 200);
+  const patchBody = await resPatch.json();
+  assert.equal(patchBody.items[0].status, 'done');
+
+  // Clear done items via DELETE ?done=1
+  const resClear = await workerMod.handleHandoffRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/handoff?done=1', {
+      method: 'DELETE',
+    }),
+    mockEnv
+  );
+  assert.equal(resClear.status, 200);
+  const clearBody = await resClear.json();
+  assert.equal(clearBody.items.length, 0);
 });

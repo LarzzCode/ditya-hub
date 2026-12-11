@@ -1,6 +1,7 @@
 import React from 'react';
 import { NativeDialog } from './NativeDialog';
 import { WeatherIcon } from './WeatherIcon';
+import { LiveRainRadarMap } from './LiveRainRadarMap';
 import type { CommuteWeatherSummary } from '../lib/commuteWeather';
 
 interface WeatherRadarDialogProps {
@@ -108,6 +109,9 @@ export const WeatherRadarDialog: React.FC<WeatherRadarDialogProps> = ({
                 <span>Peluang hujan {weather.current.rainProb}%</span>
               </div>
             </div>
+
+            {/* Live Moving Rain Radar Map Pilangsari <-> WH-A */}
+            <LiveRainRadarMap active={open} />
 
             {/* Commute Departure vs Return Grid */}
             <div>

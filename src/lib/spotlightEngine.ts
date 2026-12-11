@@ -8,6 +8,7 @@ import {
   QURAN_ROUTINES,
   formatRupiah,
   type FinanceLiveSummary,
+  type HandoffItem,
   type QuickLinkItem,
 } from './ecosystemData';
 
@@ -24,7 +25,8 @@ export type SpotlightAction =
   | { type: 'open_weather_radar' }
   | { type: 'open_drop' }
   | { type: 'open_shift_overlap' }
-  | { type: 'send_telegram_briefing' };
+  | { type: 'send_telegram_briefing' }
+  | { type: 'focus_handoff' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -42,6 +44,7 @@ export interface SpotlightContext {
   isStealth: boolean;
   remindersEnabled: boolean;
   quickLinks?: QuickLinkItem[];
+  handoffItems?: HandoffItem[];
 }
 
 function addUnique(list: SpotlightResultItem[], seen: Set<string>, item: SpotlightResultItem): void {
@@ -300,6 +303,32 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
           subtitle: `${link.category} • ${link.url}`,
           badge: 'Link Cepat',
           action: { type: 'external_url', url: link.url },
+        });
+      }
+    }
+  }
+
+  if (/(handoff|lanjutkan|baca nanti|antrean baca|lempar link)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-handoff',
+      title: 'Handoff HP <-> Laptop & Antrean Baca',
+      subtitle: 'Lanjutkan tautan atau artikel yang dikirim antar perangkat',
+      badge: 'Handoff',
+      action: { type: 'focus_handoff' },
+    });
+  }
+
+  if (Array.isArray(ctx.handoffItems)) {
+    for (const item of ctx.handoffItems) {
+      if (item.status === 'done') continue;
+      const hay = `${item.title} ${item.note} ${item.url} ${item.fromDevice}`.toLowerCase();
+      if (hay.includes(q) || q.split(/\s+/).filter((t) => t.length >= 2).some((t) => hay.includes(t))) {
+        addUnique(results, seen, {
+          id: `ho-${item.id}`,
+          title: item.title,
+          subtitle: `Dari ${item.fromDevice}${item.note ? ` • ${item.note}` : ''}`,
+          badge: 'Handoff',
+          action: { type: 'external_url', url: item.url },
         });
       }
     }

@@ -13,8 +13,10 @@ const KV_KEY = 'quran_checks_v1';
 const DROP_KV_KEY = 'ditya_drop_items_v1';
 const DROP_IMG_KV_PREFIX = 'ditya_drop_img_';
 const SHORTCUTS_KV_KEY = 'ditya_quick_links_v1';
+const HANDOFF_KV_KEY = 'ditya_handoff_items_v1';
 const TG_DEDUP_KV_PREFIX = 'tg_dedup_';
 const MAX_SHORTCUTS = 24;
+const MAX_HANDOFF_ITEMS = 30;
 const VALID_SHORTCUT_CATEGORIES = new Set(['Kerja', 'Kuliah', 'Bisnis', 'Lainnya']);
 const DROP_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_DROPS = 12;
@@ -80,7 +82,7 @@ function buildCorsHeaders(request) {
 
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -1191,6 +1193,111 @@ export async function handleTelegramBriefingRequest(request, env, fetchImpl = fe
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+export async function handleHandoffRequest(request, env) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  const rawStored = await env.DITYA_SYNC_KV.get(HANDOFF_KV_KEY, 'json');
+  const currentItems = Array.isArray(rawStored)
+    ? rawStored.filter((item) => item && typeof item.id === 'string' && typeof item.url === 'string')
+    : [];
+
+  if (request.method === 'GET') {
+    return jsonResponse({ items: currentItems }, 200, request);
+  }
+
+  if (request.method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    const rawUrl = typeof body?.url === 'string' ? body.url.trim() : '';
+    if (!/^https?:\/\/[^\s]+$/i.test(rawUrl)) {
+      return jsonResponse({ error: 'URL harus diawali http:// atau https://' }, 400, request);
+    }
+
+    let fallbackHost = 'Tautan';
+    try {
+      fallbackHost = new URL(rawUrl).hostname.replace(/^www\./, '') || 'Tautan';
+    } catch {
+      fallbackHost = 'Tautan';
+    }
+
+    const title =
+      typeof body?.title === 'string' && body.title.trim()
+        ? body.title.trim().slice(0, 80)
+        : fallbackHost.slice(0, 80);
+    const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 140) : '';
+    const fromDevice = body?.fromDevice === 'Laptop' ? 'Laptop' : 'HP';
+
+    const newItem = {
+      id: `ho_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      url: rawUrl.slice(0, 600),
+      title,
+      note,
+      fromDevice,
+      status: 'unread',
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextItems = [newItem, ...currentItems].slice(0, MAX_HANDOFF_ITEMS);
+    await env.DITYA_SYNC_KV.put(HANDOFF_KV_KEY, JSON.stringify(nextItems));
+    return jsonResponse({ item: newItem, items: nextItems }, 201, request);
+  }
+
+  if (request.method === 'PATCH') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    const targetId = typeof body?.id === 'string' ? body.id : '';
+    const nextStatus = body?.status === 'done' ? 'done' : body?.status === 'unread' ? 'unread' : null;
+    if (!targetId || !nextStatus) {
+      return jsonResponse({ error: 'Parameter id dan status wajib valid' }, 400, request);
+    }
+
+    const nextItems = currentItems.map((item) =>
+      item.id === targetId ? { ...item, status: nextStatus } : item
+    );
+    await env.DITYA_SYNC_KV.put(HANDOFF_KV_KEY, JSON.stringify(nextItems));
+    return jsonResponse({ items: nextItems }, 200, request);
+  }
+
+  if (request.method === 'DELETE') {
+    const url = new URL(request.url);
+    const clearDone = url.searchParams.get('done') === '1';
+    const targetId = url.searchParams.get('id') || '';
+
+    const nextItems = clearDone
+      ? currentItems.filter((item) => item.status !== 'done')
+      : currentItems.filter((item) => item.id !== targetId);
+
+    await env.DITYA_SYNC_KV.put(HANDOFF_KV_KEY, JSON.stringify(nextItems));
+    return jsonResponse({ items: nextItems }, 200, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -1205,6 +1312,9 @@ export default {
     }
     if (url.pathname === '/api/shortcuts') {
       return handleShortcutsRequest(request, env);
+    }
+    if (url.pathname === '/api/handoff') {
+      return handleHandoffRequest(request, env);
     }
     if (url.pathname === '/api/telegram-briefing') {
       return handleTelegramBriefingRequest(request, env);
