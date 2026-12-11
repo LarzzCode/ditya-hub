@@ -20,6 +20,7 @@ interface HandoffPanelProps {
   onToggleStatus: (id: string, status: HandoffStatus) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onClearDone: () => Promise<void>;
+  embedded?: boolean;
 }
 
 type FilterMode = 'unread' | 'done' | 'all';
@@ -45,6 +46,7 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
   onToggleStatus,
   onDelete,
   onClearDone,
+  embedded = false,
 }) => {
   const urlId = useId();
   const titleId = useId();
@@ -124,16 +126,11 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
     }
   };
 
-  return (
-    <section
-      id="handoff-section"
-      className="dh-card dh-handoff-card stagger-in"
-      style={{ '--i': 4 } as React.CSSProperties}
-      aria-labelledby="handoff-heading"
-    >
+  const content = (
+    <>
       <div className="dh-quicklinks-head">
-        <div>
-          <h2 id="handoff-heading" style={{ fontSize: '0.96rem', fontWeight: 760, margin: 0 }}>
+        <div style={{ minInlineSize: 0 }}>
+          <h2 id="handoff-heading" style={{ fontSize: embedded ? '0.94rem' : '0.96rem', fontWeight: 760, margin: 0 }}>
             Handoff HP &lt;-&gt; Laptop &amp; Antrean Baca
           </h2>
           <p className="dh-person-sub" style={{ margin: '0.15rem 0 0' }}>
@@ -141,7 +138,7 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
           </p>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+        <div className="dh-utility-actions">
           <button
             type="button"
             onClick={() => {
@@ -168,7 +165,7 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
 
       {highlightItem ? (
         <div className="dh-handoff-highlight">
-          <div style={{ minInlineSize: 0, flex: '1 1 220px' }}>
+          <div style={{ minInlineSize: 0, flex: '1 1 200px' }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.4rem', marginBottom: '0.2rem' }}>
               <span className="badge badge-cobalt">
                 Lanjutkan dari {highlightItem.fromDevice}
@@ -187,7 +184,7 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
             ) : null}
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+          <div className="dh-utility-actions">
             <a
               href={highlightItem.url}
               target="_blank"
@@ -289,7 +286,7 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
         </form>
       ) : null}
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.38rem' }}>
+      <div className="dh-chip-rail">
         <button
           type="button"
           onClick={() => setFilter('unread')}
@@ -359,7 +356,7 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
                 </div>
               </div>
 
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+              <div className="dh-utility-actions">
                 <a
                   href={item.url}
                   target="_blank"
@@ -390,6 +387,25 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
           ))}
         </div>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div id="handoff-section" className="dh-utility-pane">
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <section
+      id="handoff-section"
+      className="dh-card dh-handoff-card stagger-in"
+      style={{ '--i': 4 } as React.CSSProperties}
+      aria-labelledby="handoff-heading"
+    >
+      {content}
     </section>
   );
 };

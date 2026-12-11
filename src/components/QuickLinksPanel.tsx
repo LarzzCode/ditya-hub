@@ -12,6 +12,7 @@ interface QuickLinksPanelProps {
     category: QuickLinkCategory;
   }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  embedded?: boolean;
 }
 
 const CATEGORIES: Array<'Semua' | QuickLinkCategory> = [
@@ -37,6 +38,7 @@ export const QuickLinksPanel: React.FC<QuickLinksPanelProps> = ({
   onRetry,
   onCreate,
   onDelete,
+  embedded = false,
 }) => {
   const titleId = useId();
   const urlId = useId();
@@ -80,15 +82,11 @@ export const QuickLinksPanel: React.FC<QuickLinksPanelProps> = ({
     }
   };
 
-  return (
-    <section
-      className="dh-card dh-quicklinks-card stagger-in"
-      style={{ '--i': 5 } as React.CSSProperties}
-      aria-labelledby="quicklinks-heading"
-    >
+  const content = (
+    <>
       <div className="dh-quicklinks-head">
-        <div>
-          <h2 id="quicklinks-heading" style={{ fontSize: '0.96rem', fontWeight: 760, margin: 0 }}>
+        <div style={{ minInlineSize: 0 }}>
+          <h2 id="quicklinks-heading" style={{ fontSize: embedded ? '0.94rem' : '0.96rem', fontWeight: 760, margin: 0 }}>
             Papan Pintasan Kerja &amp; Kuliah UT
           </h2>
           <p className="dh-person-sub" style={{ margin: '0.15rem 0 0' }}>
@@ -96,7 +94,7 @@ export const QuickLinksPanel: React.FC<QuickLinksPanelProps> = ({
           </p>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+        <div className="dh-utility-actions">
           <button
             type="button"
             onClick={() => {
@@ -119,7 +117,7 @@ export const QuickLinksPanel: React.FC<QuickLinksPanelProps> = ({
         </div>
       </div>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.38rem' }}>
+      <div className="dh-chip-rail">
         {CATEGORIES.map((cat) => (
           <button
             key={cat}
@@ -235,7 +233,7 @@ export const QuickLinksPanel: React.FC<QuickLinksPanelProps> = ({
                   onClick={() => void onDelete(item.id)}
                   aria-label={`Hapus pintasan ${item.title}`}
                   className="dh-btn"
-                  style={{ minBlockSize: '40px', paddingInline: '0.65rem', flexShrink: 0 }}
+                  style={{ minBlockSize: '44px', paddingInline: '0.65rem', flexShrink: 0 }}
                 >
                   Hapus
                 </button>
@@ -244,6 +242,25 @@ export const QuickLinksPanel: React.FC<QuickLinksPanelProps> = ({
           ))}
         </div>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div id="quicklinks-section" className="dh-utility-pane">
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <section
+      id="quicklinks-section"
+      className="dh-card dh-quicklinks-card stagger-in"
+      style={{ '--i': 5 } as React.CSSProperties}
+      aria-labelledby="quicklinks-heading"
+    >
+      {content}
     </section>
   );
 };

@@ -73,6 +73,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/LiveRainRadarMap.tsx',
     'src/components/HandoffPanel.tsx',
     'src/components/UptimeMonitorPanel.tsx',
+    'src/components/WorkspaceUtilityDeck.tsx',
     'src/components/StandByModeOverlay.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
@@ -110,6 +111,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/LiveRainRadarMap.tsx',
     'src/components/HandoffPanel.tsx',
     'src/components/UptimeMonitorPanel.tsx',
+    'src/components/WorkspaceUtilityDeck.tsx',
     'src/components/StandByModeOverlay.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
@@ -1349,4 +1351,14 @@ test('Worker /api/uptime & runUptimeChecks monitor websites and send Telegram do
   assert.equal(resDel.status, 200);
   const delBody = await resDel.json();
   assert.equal(delBody.items.some((i) => i.id === customId), false);
+});
+
+test('CSS defines .badge utility class and respects R-10 backdrop-filter dose cap', () => {
+  const css = fs.readFileSync(path.join(root, 'src/index.css'), 'utf8');
+  assert.ok(css.includes('.badge {'), 'Expected .badge base class in src/index.css');
+  const standardMatches = css.match(/^\s*backdrop-filter:/gm) || [];
+  assert.ok(
+    standardMatches.length <= 2,
+    `Expected backdrop-filter on <= 2 elements per R-10, found ${standardMatches.length}`
+  );
 });

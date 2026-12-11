@@ -76,9 +76,11 @@ import { PersonDetailDialog } from './components/PersonDetailDialog';
 import { QuranQuickReaderDialog } from './components/QuranQuickReaderDialog';
 import { ScheduleShareDialog } from './components/ScheduleShareDialog';
 import { ShiftOverlapDialog } from './components/ShiftOverlapDialog';
-import { QuickLinksPanel } from './components/QuickLinksPanel';
-import { HandoffPanel } from './components/HandoffPanel';
-import { UptimeMonitorPanel } from './components/UptimeMonitorPanel';
+import {
+  WorkspaceUtilityDeck,
+  type UtilityDeckTab,
+  type WeekShiftPulseItem,
+} from './components/WorkspaceUtilityDeck';
 import { StandByModeOverlay } from './components/StandByModeOverlay';
 import { SpotlightDialog } from './components/SpotlightDialog';
 import { DityaDropDialog } from './components/DityaDropDialog';
@@ -1133,7 +1135,27 @@ export const App: React.FC = () => {
     void loadWeatherSummary(false);
   }, [loadWeatherSummary]);
 
+  const next7DaysPulse = useMemo<WeekShiftPulseItem[]>(() => {
+    const list: WeekShiftPulseItem[] = [];
+    for (let i = 0; i < 7; i += 1) {
+      const isoDate = addDaysIso(jakartaNow.isoDate, i);
+      const dayShort = new Date(`${isoDate}T12:00:00+07:00`).toLocaleDateString('id-ID', {
+        weekday: 'short',
+        timeZone: 'Asia/Jakarta',
+      });
+      list.push({
+        isoDate,
+        dayShort,
+        dateNum: isoDate.slice(8, 10),
+        shiftCode: resolveOwnerShiftForDate(dataset, isoDate).code,
+        isToday: i === 0,
+      });
+    }
+    return list;
+  }, [dataset, jakartaNow.isoDate]);
+
   // Features #2, #4, #6: Telegram Briefing, Shift Overlap Finder, Cross-Device Quick Links
+  const [utilityTab, setUtilityTab] = useState<UtilityDeckTab>('uptime');
   const [overlapDialogOpen, setOverlapDialogOpen] = useState(false);
   const [standbyOpen, setStandbyOpen] = useState(false);
   const [quickLinks, setQuickLinks] = useState<QuickLinkItem[]>([]);
@@ -1159,10 +1181,6 @@ export const App: React.FC = () => {
       setHandoffLoading(false);
     }
   }, []);
-
-  useEffect(() => {
-    void loadHandoffItems();
-  }, [loadHandoffItems]);
 
   const handleCreateHandoff = useCallback(
     async (input: { url: string; title?: string; note?: string; fromDevice: HandoffDevice }) => {
@@ -1208,10 +1226,6 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  useEffect(() => {
-    void loadUptimeStatus();
-  }, [loadUptimeStatus]);
-
   const handleRunUptimeCheck = useCallback(async () => {
     setUptimeChecking(true);
     setUptimeError(null);
@@ -1250,9 +1264,15 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  // Defer secondary utility deck fetches briefly so Beranda initial paint stays snappy on mobile
   useEffect(() => {
-    void loadQuickLinks();
-  }, [loadQuickLinks]);
+    const timer = window.setTimeout(() => {
+      void loadUptimeStatus();
+      void loadHandoffItems();
+      void loadQuickLinks();
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [loadHandoffItems, loadQuickLinks, loadUptimeStatus]);
 
   const handleCreateQuickLink = useCallback(
     async (input: { title: string; url: string; category: QuickLinkCategory }) => {
@@ -1364,18 +1384,20 @@ export const App: React.FC = () => {
           void handleSendTelegramBriefing();
           break;
         case 'focus_handoff':
+          setUtilityTab('handoff');
           navigateToView('home');
           window.setTimeout(() => {
-            document.getElementById('handoff-section')?.scrollIntoView({ behavior: 'smooth' });
+            document.getElementById('utility-deck-section')?.scrollIntoView({ behavior: 'smooth' });
           }, 90);
           break;
         case 'open_standby':
           setStandbyOpen(true);
           break;
         case 'focus_uptime':
+          setUtilityTab('uptime');
           navigateToView('home');
           window.setTimeout(() => {
-            document.getElementById('uptime-section')?.scrollIntoView({ behavior: 'smooth' });
+            document.getElementById('utility-deck-section')?.scrollIntoView({ behavior: 'smooth' });
           }, 90);
           break;
       }
@@ -1951,7 +1973,7 @@ export const App: React.FC = () => {
                     className="hub-tile hub-tile-wide stagger-in"
                     style={{ '--i': 4 } as React.CSSProperties}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flex: '1 1 260px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flex: '1 1 220px', minInlineSize: 0 }}>
                       <span className="hub-icon-well" aria-hidden="true">
                         <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
                           <rect x="4" y="4" width="6.5" height="6.5" rx="1.8" stroke="currentColor" strokeWidth="1.8" />
@@ -1960,7 +1982,7 @@ export const App: React.FC = () => {
                           <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8" stroke="currentColor" strokeWidth="1.8" />
                         </svg>
                       </span>
-                      <div>
+                      <div style={{ minInlineSize: 0 }}>
                         <div className="hub-menu-kicker">04 • Utilitas Browser Tanpa Iklan</div>
                         <h2 className="hub-menu-title">Ditya Tools</h2>
                         <p className="hub-menu-summary">
@@ -1972,36 +1994,37 @@ export const App: React.FC = () => {
                   </button>
                 </div>
 
-                <HandoffPanel
-                  items={handoffItems}
-                  loading={handoffLoading}
-                  errorMsg={handoffError}
-                  onRetry={() => void loadHandoffItems()}
-                  onCreate={handleCreateHandoff}
-                  onToggleStatus={handleToggleHandoffStatus}
-                  onDelete={handleDeleteHandoff}
-                  onClearDone={handleClearDoneHandoff}
-                />
-
-                <QuickLinksPanel
-                  links={quickLinks}
-                  loading={quickLinksLoading}
-                  errorMsg={quickLinksError}
-                  onRetry={() => void loadQuickLinks()}
-                  onCreate={handleCreateQuickLink}
-                  onDelete={handleDeleteQuickLink}
-                />
-
-                <UptimeMonitorPanel
-                  items={uptimeItems}
-                  lastCheckedAt={uptimeLastChecked}
-                  loading={uptimeLoading}
-                  checking={uptimeChecking}
-                  errorMsg={uptimeError}
-                  onRetry={() => void loadUptimeStatus()}
-                  onRunCheck={handleRunUptimeCheck}
-                  onAddTarget={handleAddUptimeTarget}
-                  onDeleteTarget={handleDeleteUptimeTarget}
+                <WorkspaceUtilityDeck
+                  activeTab={utilityTab}
+                  onTabChange={setUtilityTab}
+                  weekShifts={next7DaysPulse}
+                  onJumpToShiftDate={(isoDate) => {
+                    handleSelectDate(isoDate);
+                    navigateToView('shift', 'forward');
+                  }}
+                  uptimeItems={uptimeItems}
+                  uptimeLastChecked={uptimeLastChecked}
+                  uptimeLoading={uptimeLoading}
+                  uptimeChecking={uptimeChecking}
+                  uptimeError={uptimeError}
+                  onRetryUptime={() => void loadUptimeStatus()}
+                  onRunUptimeCheck={handleRunUptimeCheck}
+                  onAddUptimeTarget={handleAddUptimeTarget}
+                  onDeleteUptimeTarget={handleDeleteUptimeTarget}
+                  handoffItems={handoffItems}
+                  handoffLoading={handoffLoading}
+                  handoffError={handoffError}
+                  onRetryHandoff={() => void loadHandoffItems()}
+                  onCreateHandoff={handleCreateHandoff}
+                  onToggleHandoffStatus={handleToggleHandoffStatus}
+                  onDeleteHandoff={handleDeleteHandoff}
+                  onClearDoneHandoff={handleClearDoneHandoff}
+                  quickLinks={quickLinks}
+                  quickLinksLoading={quickLinksLoading}
+                  quickLinksError={quickLinksError}
+                  onRetryQuickLinks={() => void loadQuickLinks()}
+                  onCreateQuickLink={handleCreateQuickLink}
+                  onDeleteQuickLink={handleDeleteQuickLink}
                 />
               </section>
             ) : null}
