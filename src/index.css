@@ -2071,6 +2071,21 @@ li {
   object-fit: cover;
 }
 
+.dh-radar-tile-clip {
+  position: relative;
+  overflow: hidden;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.dh-radar-tile-overzoom {
+  position: absolute;
+  max-inline-size: none;
+  max-block-size: none;
+  display: block;
+  image-rendering: auto;
+}
+
 .dh-radar-pin {
   position: absolute;
   transform: translate(-50%, -50%);

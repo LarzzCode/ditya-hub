@@ -4,6 +4,7 @@ import {
   buildBaseMapTileUrl,
   buildRadarTileGrid,
   buildRainViewerTileUrl,
+  computeRainViewerOverzoomTile,
   fetchRainViewerFrames,
   formatRadarTimeWib,
   type RainViewerFeed,
@@ -135,19 +136,32 @@ export const LiveRainRadarMap: React.FC<LiveRainRadarMapProps> = ({ active }) =>
               ))}
             </div>
 
-            {/* Live Precipitation Radar Overlay Layer */}
+            {/* Live Precipitation Radar Overlay Layer (Overzoomed cleanly from z<=7) */}
             {feed && currentFrame ? (
               <div className="dh-radar-grid dh-radar-overlay" aria-hidden="true">
-                {grid.tiles.map((cell) => (
-                  <img
-                    key={`rad-${currentFrame.time}-${cell.z}-${cell.x}-${cell.y}`}
-                    src={buildRainViewerTileUrl(feed.host, currentFrame.path, cell.z, cell.x, cell.y)}
-                    alt=""
-                    width={256}
-                    height={256}
-                    className="dh-radar-tile"
-                  />
-                ))}
+                {grid.tiles.map((cell) => {
+                  const oz = computeRainViewerOverzoomTile(cell.z, cell.x, cell.y);
+                  return (
+                    <div
+                      key={`rad-${currentFrame.time}-${cell.z}-${cell.x}-${cell.y}`}
+                      className="dh-radar-tile-clip"
+                    >
+                      <img
+                        src={buildRainViewerTileUrl(feed.host, currentFrame.path, oz.radarZ, oz.rx, oz.ry)}
+                        alt=""
+                        width={256}
+                        height={256}
+                        className="dh-radar-tile-overzoom"
+                        style={{
+                          width: `${oz.scale * 100}%`,
+                          height: `${oz.scale * 100}%`,
+                          insetInlineStart: `${oz.leftPct}%`,
+                          insetBlockStart: `${oz.topPct}%`,
+                        }}
+                      />
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
 
@@ -212,6 +226,9 @@ export const LiveRainRadarMap: React.FC<LiveRainRadarMapProps> = ({ active }) =>
             <span className="dh-radar-swatch"><i style={{ background: '#2563EB' }} /> Sedang</span>
             <span className="dh-radar-swatch"><i style={{ background: '#F59E0B' }} /> Lebat</span>
             <span className="dh-radar-swatch"><i style={{ background: '#DC2626' }} /> Badai</span>
+            <span className="dh-person-sub" style={{ marginInlineStart: 'auto' }}>
+              Peta: OpenStreetMap • Radar: RainViewer
+            </span>
           </div>
         </>
       )}

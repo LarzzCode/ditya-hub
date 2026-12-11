@@ -1120,6 +1120,27 @@ test('rainRadar computes Pilangsari slippy tile coordinates, grid bounds, and Ra
 
     const wib = radarMod.formatRadarTimeWib(1796976000);
     assert.ok(wib.endsWith('WIB'));
+
+    assert.equal(
+      radarMod.buildBaseMapTileUrl(9, 409, 265),
+      'https://tile.openstreetmap.org/9/409/265.png'
+    );
+    assert.deepEqual(radarMod.computeRainViewerOverzoomTile(9, 409, 265), {
+      radarZ: 7,
+      rx: 102,
+      ry: 66,
+      scale: 4,
+      leftPct: -100,
+      topPct: -100,
+    });
+    assert.deepEqual(radarMod.computeRainViewerOverzoomTile(7, 102, 66), {
+      radarZ: 7,
+      rx: 102,
+      ry: 66,
+      scale: 1,
+      leftPct: -0,
+      topPct: -0,
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

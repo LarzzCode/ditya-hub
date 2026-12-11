@@ -90,8 +90,38 @@ export function buildRadarTileGrid(
   };
 }
 
+export const MAX_RAINVIEWER_ZOOM = 7;
+
 export function buildBaseMapTileUrl(z: number, x: number, y: number): string {
-  return `https://basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}.png`;
+  return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+}
+
+export function computeRainViewerOverzoomTile(
+  z: number,
+  x: number,
+  y: number
+): {
+  radarZ: number;
+  rx: number;
+  ry: number;
+  scale: number;
+  leftPct: number;
+  topPct: number;
+} {
+  const radarZ = Math.min(z, MAX_RAINVIEWER_ZOOM);
+  const scale = Math.pow(2, z - radarZ);
+  const rx = Math.floor(x / scale);
+  const ry = Math.floor(y / scale);
+  const subX = x % scale;
+  const subY = y % scale;
+  return {
+    radarZ,
+    rx,
+    ry,
+    scale,
+    leftPct: -subX * 100,
+    topPct: -subY * 100,
+  };
 }
 
 export function buildRainViewerTileUrl(
