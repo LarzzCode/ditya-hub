@@ -76,7 +76,7 @@ export const TelegramBotDialog: React.FC<TelegramBotDialogProps> = ({
         commands: res.commands,
       }));
       setActionNotice(
-        `Webhook 2-arah aktif dan ${res.commandsCount} perintah terdaftar ke @DityaHermesbot.`
+        `Webhook 2-arah aktif dan ${res.commandsCount} perintah terdaftar ke @DityaHub_Bot.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengaktifkan webhook Telegram.');
@@ -114,7 +114,7 @@ export const TelegramBotDialog: React.FC<TelegramBotDialogProps> = ({
     <NativeDialog
       open={open}
       onClose={onClose}
-      title="Bot Telegram 2-Arah (@DityaHermesbot)"
+      title="Bot Telegram 2-Arah (@DityaHub_Bot)"
       subtitle="Asisten pribadi langsung dari chat Telegram tanpa menambah beban cron Cloudflare."
     >
       <div className="dh-state-box" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
@@ -176,7 +176,7 @@ export const TelegramBotDialog: React.FC<TelegramBotDialogProps> = ({
             {briefingSending ? 'Mengirim...' : 'Kirim Briefing Sekarang'}
           </button>
           <a
-            href="https://t.me/DityaHermesbot"
+            href="https://t.me/DityaHub_Bot"
             target="_blank"
             rel="noopener noreferrer"
             className="dh-btn"

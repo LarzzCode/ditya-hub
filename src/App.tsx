@@ -1295,7 +1295,7 @@ export const App: React.FC = () => {
     try {
       const res = await triggerTelegramBriefing('auto');
       setTelegramNotice(
-        `Briefing ${res.mode === 'evening' ? 'malam' : 'pagi'} terkirim ke Telegram (@DityaHermesbot).`
+        `Briefing ${res.mode === 'evening' ? 'malam' : 'pagi'} terkirim ke Telegram (@DityaHub_Bot).`
       );
     } catch (err) {
       setTelegramNotice(err instanceof Error ? err.message : 'Gagal mengirim briefing Telegram.');

@@ -1675,7 +1675,7 @@ export function resolveTelegramDateArg(arg, todayIso) {
 
 function formatTelegramHelpText() {
   return [
-    'Ditya Hub Assistant (@DityaHermesbot)',
+    'Ditya Hub Assistant (@DityaHub_Bot)',
     '',
     'Perintah yang tersedia:',
     '/hariini - Shift hari ini, rekan WH-A, cuaca & progres wirid',

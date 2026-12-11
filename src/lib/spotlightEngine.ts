@@ -286,10 +286,10 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
     });
   }
 
-  if (/(telegram|briefing|bot|kirim jadwal pagi|webhook|perintah|hermes|\/hariini)/.test(q)) {
+  if (/(telegram|briefing|bot|kirim jadwal pagi|webhook|perintah|dityahub|\/hariini)/.test(q)) {
     addUnique(results, seen, {
       id: 'sys-telegram-bot',
-      title: 'Bot Telegram 2-Arah (@DityaHermesbot)',
+      title: 'Bot Telegram 2-Arah (@DityaHub_Bot)',
       subtitle: 'Aktifkan webhook, lihat 11 perintah cepat (/hariini, /cari, /drop), atau uji briefing',
       badge: 'Bot',
       action: { type: 'open_telegram_bot' },
@@ -297,7 +297,7 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
     addUnique(results, seen, {
       id: 'sys-telegram-briefing',
       title: 'Kirim Briefing Harian ke Telegram Sekarang',
-      subtitle: 'Kirim ringkasan shift, cuaca rute WH-A, dan progres wirid ke @DityaHermesbot',
+      subtitle: 'Kirim ringkasan shift, cuaca rute WH-A, dan progres wirid ke @DityaHub_Bot',
       badge: 'Telegram',
       action: { type: 'send_telegram_briefing' },
     });
