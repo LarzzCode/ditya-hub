@@ -73,6 +73,7 @@ import { ScheduleShareDialog } from './components/ScheduleShareDialog';
 import { ShiftOverlapDialog } from './components/ShiftOverlapDialog';
 import { QuickLinksPanel } from './components/QuickLinksPanel';
 import { HandoffPanel } from './components/HandoffPanel';
+import { StandByModeOverlay } from './components/StandByModeOverlay';
 import { SpotlightDialog } from './components/SpotlightDialog';
 import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
@@ -1125,6 +1126,7 @@ export const App: React.FC = () => {
 
   // Features #2, #4, #6: Telegram Briefing, Shift Overlap Finder, Cross-Device Quick Links
   const [overlapDialogOpen, setOverlapDialogOpen] = useState(false);
+  const [standbyOpen, setStandbyOpen] = useState(false);
   const [quickLinks, setQuickLinks] = useState<QuickLinkItem[]>([]);
   const [quickLinksLoading, setQuickLinksLoading] = useState(false);
   const [quickLinksError, setQuickLinksError] = useState<string | null>(null);
@@ -1308,6 +1310,9 @@ export const App: React.FC = () => {
             document.getElementById('handoff-section')?.scrollIntoView({ behavior: 'smooth' });
           }, 90);
           break;
+        case 'open_standby':
+          setStandbyOpen(true);
+          break;
       }
     },
     [
@@ -1346,6 +1351,19 @@ export const App: React.FC = () => {
           </div>
 
           <div className="ios-top-actions">
+            <button
+              type="button"
+              onClick={() => setStandbyOpen(true)}
+              aria-label="Buka Mode StandBy jam meja layar penuh"
+              title="Mode StandBy (Jam Meja)"
+              className="ios-round-btn"
+            >
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="10" cy="10" r="6.8" stroke="currentColor" strokeWidth="1.6" />
+                <path d="M10 6.2V10L12.8 11.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+
             <button
               type="button"
               onClick={() => setDropDialogOpen(true)}
@@ -2950,6 +2968,19 @@ export const App: React.FC = () => {
       <DityaDropDialog
         open={dropDialogOpen}
         onClose={() => setDropDialogOpen(false)}
+      />
+
+      <StandByModeOverlay
+        open={standbyOpen}
+        onClose={() => setStandbyOpen(false)}
+        shiftCode={todayShiftInfo.code}
+        shiftTitle={todayMeta.title}
+        shiftHours={todayMeta.hours}
+        nextUp={nextUp}
+        commuteWeather={commuteWeather}
+        quranDoneCount={completedQuranTodayCount}
+        quranTotalCount={QURAN_ROUTINES.length}
+        todayLabel={formatDateIdLong(jakartaNow.isoDate)}
       />
     </>
   );

@@ -2044,24 +2044,90 @@ li {
 .dh-radar-stage {
   position: relative;
   inline-size: 100%;
-  aspect-ratio: 3 / 2;
+  block-size: clamp(240px, 42vh, 330px);
   border-radius: 14px;
   overflow: hidden;
   border: 1px solid var(--border-control);
   background: #DCE6F7;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
 }
 
-.dh-radar-grid {
+.dh-radar-stage:active {
+  cursor: grabbing;
+}
+
+.dh-radar-canvas {
   position: absolute;
   inset: 0;
+  will-change: transform;
+}
+
+.dh-radar-grid-3x3 {
+  position: absolute;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  grid-template-rows: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 256px);
+  grid-template-rows: repeat(3, 256px);
+  pointer-events: none;
+}
+
+.dh-radar-route-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
 }
 
 .dh-radar-overlay {
   opacity: 0.78;
   pointer-events: none;
+}
+
+.dh-radar-zoom-stack {
+  position: absolute;
+  inset-inline-end: 0.5rem;
+  inset-block-start: 0.5rem;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.dh-radar-map-btn {
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding: 0 0.5rem;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(13, 21, 40, 0.88);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 760;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.dh-radar-map-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dh-radar-center-btn {
+  font-size: 0.72rem;
+}
+
+.dh-radar-zoom-badge {
+  padding: 0.16rem 0.48rem;
+  border-radius: 8px;
+  background: rgba(13, 21, 40, 0.82);
+  color: #FFFFFF;
+  font-size: 0.72rem;
+  font-weight: 740;
 }
 
 .dh-radar-tile {
@@ -2200,4 +2266,169 @@ li {
   border-radius: 14px;
   background: var(--bg-raised);
   border: 1px solid var(--border-subtle);
+}
+
+/* Feature #3 (Gila): Full-Screen iOS StandBy Desk Clock Mode */
+.dh-standby-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: #040711;
+  color: #F8FAFC;
+  padding: max(1rem, env(safe-area-inset-top, 0px)) max(1.25rem, env(safe-area-inset-right, 0px)) max(1.25rem, env(safe-area-inset-bottom, 0px)) max(1.25rem, env(safe-area-inset-left, 0px));
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.25rem;
+  overflow-y: auto;
+}
+
+.dh-standby-overlay[data-night-red="true"] {
+  background: #000000;
+  color: #FF453A;
+}
+
+.dh-standby-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.dh-standby-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.68rem;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.2);
+  color: #93C5FD;
+  font-size: 0.78rem;
+  font-weight: 740;
+}
+
+.dh-standby-overlay[data-night-red="true"] .dh-standby-pill {
+  background: rgba(255, 69, 58, 0.16);
+  color: #FF453A;
+}
+
+.dh-standby-btn {
+  min-block-size: 44px;
+  padding: 0.45rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.dh-standby-btn-close {
+  background: rgba(59, 130, 246, 0.26);
+  border-color: rgba(96, 165, 250, 0.45);
+}
+
+.dh-standby-overlay[data-night-red="true"] .dh-standby-btn {
+  border-color: rgba(255, 69, 58, 0.35);
+  background: rgba(255, 69, 58, 0.1);
+}
+
+.dh-standby-grid {
+  margin-block: auto;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1.25rem;
+  align-items: center;
+  max-inline-size: 1080px;
+  inline-size: 100%;
+  margin-inline: auto;
+}
+
+@media (min-width: 720px) {
+  .dh-standby-grid {
+    grid-template-columns: 1.15fr 1fr;
+    gap: 2rem;
+  }
+}
+
+.dh-standby-clock-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.dh-standby-date {
+  font-size: clamp(0.95rem, 2vw, 1.15rem);
+  font-weight: 680;
+  opacity: 0.82;
+}
+
+.dh-standby-clock {
+  font-size: clamp(4rem, 13vw, 7.6rem);
+  font-weight: 800;
+  line-height: 0.96;
+  letter-spacing: -0.04em;
+  display: flex;
+  align-items: baseline;
+  gap: 0.2rem;
+}
+
+.dh-standby-sec {
+  font-size: clamp(1.4rem, 3.6vw, 2.4rem);
+  font-weight: 700;
+  opacity: 0.65;
+}
+
+.dh-standby-shift-pill {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.5rem 0.9rem;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 0.9rem;
+  align-self: flex-start;
+}
+
+.dh-standby-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 0.78rem;
+}
+
+.dh-standby-card {
+  padding: 0.95rem 1.05rem;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 0.26rem;
+}
+
+.dh-standby-overlay[data-night-red="true"] .dh-standby-shift-pill,
+.dh-standby-overlay[data-night-red="true"] .dh-standby-card {
+  background: rgba(255, 69, 58, 0.08);
+  border-color: rgba(255, 69, 58, 0.28);
+}
+
+.dh-standby-eyebrow {
+  font-size: 0.72rem;
+  font-weight: 760;
+  letter-spacing: 0.06em;
+  opacity: 0.72;
+}
+
+.dh-standby-card-title {
+  font-size: 1.06rem;
+  font-weight: 760;
+}
+
+.dh-standby-sub {
+  font-size: 0.82rem;
+  opacity: 0.78;
 }

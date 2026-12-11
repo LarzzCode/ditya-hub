@@ -26,7 +26,8 @@ export type SpotlightAction =
   | { type: 'open_drop' }
   | { type: 'open_shift_overlap' }
   | { type: 'send_telegram_briefing' }
-  | { type: 'focus_handoff' };
+  | { type: 'focus_handoff' }
+  | { type: 'open_standby' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -315,6 +316,16 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
       subtitle: 'Lanjutkan tautan atau artikel yang dikirim antar perangkat',
       badge: 'Handoff',
       action: { type: 'focus_handoff' },
+    });
+  }
+
+  if (/(standby|jam meja|layar penuh|clock|mode malam)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-standby',
+      title: 'Buka Mode StandBy (Jam Meja Layar Penuh)',
+      subtitle: 'Tampilan jam besar WIB, agenda berikutnya, dan cuaca Pilangsari',
+      badge: 'StandBy',
+      action: { type: 'open_standby' },
     });
   }
 

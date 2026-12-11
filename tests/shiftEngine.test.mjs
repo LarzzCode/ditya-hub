@@ -72,6 +72,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/QuickLinksPanel.tsx',
     'src/components/LiveRainRadarMap.tsx',
     'src/components/HandoffPanel.tsx',
+    'src/components/StandByModeOverlay.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
     'src/components/WeatherIcon.tsx',
@@ -107,6 +108,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/QuickLinksPanel.tsx',
     'src/components/LiveRainRadarMap.tsx',
     'src/components/HandoffPanel.tsx',
+    'src/components/StandByModeOverlay.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
     'src/components/WeatherIcon.tsx',
@@ -298,6 +300,9 @@ test('Spotlight query matches personnel tomorrow shifts, roster filters, finance
 
     const compress = spotMod.querySpotlight('compress gambar', baseCtx);
     assert.ok(compress.some((r) => r.action.type === 'external_url' && r.action.url.includes('image-compressor')));
+
+    const standby = spotMod.querySpotlight('standby', baseCtx);
+    assert.ok(standby.some((r) => r.action.type === 'open_standby'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1141,6 +1146,20 @@ test('rainRadar computes Pilangsari slippy tile coordinates, grid bounds, and Ra
       leftPct: -0,
       topPct: -0,
     });
+
+    assert.equal(radarMod.clampRadarZoom(3), 6);
+    assert.equal(radarMod.clampRadarZoom(18), 14);
+    const wp = radarMod.latLonToWorldPixel(-6.715, 108.235, 13);
+    const roundTrip = radarMod.worldPixelToLatLon(wp.px, wp.py, 13);
+    assert.ok(Math.abs(roundTrip.lat - -6.715) < 0.001);
+    assert.ok(Math.abs(roundTrip.lon - 108.235) < 0.001);
+
+    const ivp = radarMod.buildInteractiveRadarViewport(-6.715, 108.235, 13, 460, 300);
+    assert.equal(ivp.zoom, 13);
+    assert.equal(ivp.tiles.length, 9);
+    const proj = ivp.projectPoint(-6.715, 108.235);
+    assert.ok(Math.abs(proj.x - 230) < 0.01);
+    assert.ok(Math.abs(proj.y - 150) < 0.01);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
