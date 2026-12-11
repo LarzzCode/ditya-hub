@@ -15,6 +15,16 @@
       "id": "e76334b9f3824e448b3a9317be6c069e"
     }
   ],
+  "services": [
+    {
+      "binding": "LAR_FINANCE_SVC",
+      "service": "lar-finance"
+    },
+    {
+      "binding": "QURAN_PWA_SVC",
+      "service": "alquranpwa"
+    }
+  ],
   "triggers": {
     "crons": ["0,30 * * * *"]
   }

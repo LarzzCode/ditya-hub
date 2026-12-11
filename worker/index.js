@@ -15,8 +15,8 @@ const DROP_IMG_KV_PREFIX = 'ditya_drop_img_';
 const SHORTCUTS_KV_KEY = 'ditya_quick_links_v1';
 const HANDOFF_KV_KEY = 'ditya_handoff_items_v1';
 const UPTIME_TARGETS_KV_KEY = 'ditya_uptime_targets_v1';
-const UPTIME_HISTORY_KV_KEY = 'ditya_uptime_history_v1';
-const UPTIME_ALERTS_KV_KEY = 'ditya_uptime_alerts_v1';
+const UPTIME_HISTORY_KV_KEY = 'ditya_uptime_history_v2';
+const UPTIME_ALERTS_KV_KEY = 'ditya_uptime_alerts_v2';
 const TG_DEDUP_KV_PREFIX = 'tg_dedup_';
 const MAX_SHORTCUTS = 24;
 const MAX_HANDOFF_ITEMS = 30;
@@ -1343,6 +1343,20 @@ async function pingUptimeTarget(target, env, fetchImpl = fetch) {
       typeof env.ASSETS.fetch === 'function'
     ) {
       res = await env.ASSETS.fetch(new Request(target.url));
+    } else if (
+      fetchImpl === fetch &&
+      target.url.startsWith('https://lar-finance.wahidityagilar6.workers.dev') &&
+      env?.LAR_FINANCE_SVC &&
+      typeof env.LAR_FINANCE_SVC.fetch === 'function'
+    ) {
+      res = await env.LAR_FINANCE_SVC.fetch(new Request(target.url));
+    } else if (
+      fetchImpl === fetch &&
+      target.url.startsWith('https://alquranpwa.wahidityagilar6.workers.dev') &&
+      env?.QURAN_PWA_SVC &&
+      typeof env.QURAN_PWA_SVC.fetch === 'function'
+    ) {
+      res = await env.QURAN_PWA_SVC.fetch(new Request(target.url));
     } else {
       res = await fetchImpl(target.url, {
         method: 'GET',
