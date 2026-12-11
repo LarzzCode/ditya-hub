@@ -82,6 +82,7 @@ import {
   type WeekShiftPulseItem,
 } from './components/WorkspaceUtilityDeck';
 import { StandByModeOverlay } from './components/StandByModeOverlay';
+import { TelegramBotDialog } from './components/TelegramBotDialog';
 import { SpotlightDialog } from './components/SpotlightDialog';
 import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
@@ -1156,6 +1157,7 @@ export const App: React.FC = () => {
 
   // Features #2, #4, #6: Telegram Briefing, Shift Overlap Finder, Cross-Device Quick Links
   const [utilityTab, setUtilityTab] = useState<UtilityDeckTab>('uptime');
+  const [telegramDialogOpen, setTelegramDialogOpen] = useState(false);
   const [overlapDialogOpen, setOverlapDialogOpen] = useState(false);
   const [standbyOpen, setStandbyOpen] = useState(false);
   const [quickLinks, setQuickLinks] = useState<QuickLinkItem[]>([]);
@@ -1399,6 +1401,9 @@ export const App: React.FC = () => {
           window.setTimeout(() => {
             document.getElementById('utility-deck-section')?.scrollIntoView({ behavior: 'smooth' });
           }, 90);
+          break;
+        case 'open_telegram_bot':
+          setTelegramDialogOpen(true);
           break;
       }
     },
@@ -1769,11 +1774,10 @@ export const App: React.FC = () => {
                   <div className="dh-nextup-actions">
                     <button
                       type="button"
-                      onClick={() => void handleSendTelegramBriefing()}
-                      disabled={telegramSending}
+                      onClick={() => setTelegramDialogOpen(true)}
                       className="dh-btn"
                     >
-                      {telegramSending ? 'Mengirim Telegram...' : 'Briefing Telegram'}
+                      Bot Telegram
                     </button>
                     <button
                       type="button"
@@ -3241,6 +3245,14 @@ export const App: React.FC = () => {
       <DityaDropDialog
         open={dropDialogOpen}
         onClose={() => setDropDialogOpen(false)}
+      />
+
+      <TelegramBotDialog
+        open={telegramDialogOpen}
+        onClose={() => setTelegramDialogOpen(false)}
+        onSendBriefing={handleSendTelegramBriefing}
+        briefingSending={telegramSending}
+        briefingNotice={telegramNotice}
       />
 
       <StandByModeOverlay

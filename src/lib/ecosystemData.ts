@@ -1033,3 +1033,74 @@ export async function deleteUptimeTarget(id: string): Promise<UptimeMonitorItem[
   const data = (await res.json()) as { items?: UptimeMonitorItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
+
+export const DITYA_TELEGRAM_WEBHOOK_SETUP_URL = '/api/telegram-webhook/setup';
+
+export interface TelegramBotCommandItem {
+  command: string;
+  description: string;
+}
+
+export interface TelegramWebhookStatus {
+  configured: boolean;
+  active: boolean;
+  url: string;
+  pendingUpdateCount: number;
+  lastErrorMessage: string;
+  commands: TelegramBotCommandItem[];
+  error?: string;
+}
+
+export async function fetchTelegramWebhookStatus(): Promise<TelegramWebhookStatus> {
+  const res = await fetch(DITYA_TELEGRAM_WEBHOOK_SETUP_URL, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<TelegramWebhookStatus> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal memuat status webhook Telegram (${res.status}).`);
+  }
+  return {
+    configured: Boolean(data.configured),
+    active: Boolean(data.active),
+    url: typeof data.url === 'string' ? data.url : '',
+    pendingUpdateCount: Number(data.pendingUpdateCount || 0),
+    lastErrorMessage: typeof data.lastErrorMessage === 'string' ? data.lastErrorMessage : '',
+    commands: Array.isArray(data.commands) ? data.commands : [],
+    ...(data.error ? { error: data.error } : {}),
+  };
+}
+
+export async function activateTelegramWebhook(): Promise<{
+  ok: boolean;
+  active: boolean;
+  url: string;
+  commandsCount: number;
+  commands: TelegramBotCommandItem[];
+}> {
+  const res = await fetch(DITYA_TELEGRAM_WEBHOOK_SETUP_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    active?: boolean;
+    url?: string;
+    commandsCount?: number;
+    commands?: TelegramBotCommandItem[];
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal mengaktifkan webhook Telegram (${res.status}).`);
+  }
+  return {
+    ok: Boolean(data.ok),
+    active: Boolean(data.active),
+    url: typeof data.url === 'string' ? data.url : '',
+    commandsCount: Number(data.commandsCount || 0),
+    commands: Array.isArray(data.commands) ? data.commands : [],
+  };
+}

@@ -2,6 +2,7 @@ import {
   findTeammatesForShift,
   resolveGroupCShiftCycle,
   resolveOwnerShiftFromRosterOrCycle,
+  searchPersonnelRoster,
 } from './rosterData.js';
 
 const ALLOWED_ORIGINS = new Set([
@@ -1619,6 +1620,611 @@ export async function handleUptimeRequest(request, env, fetchImpl = fetch) {
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+export const TELEGRAM_BOT_COMMANDS = [
+  { command: 'hariini', description: 'Shift hari ini, rekan WH-A, cuaca, dan wirid' },
+  { command: 'besok', description: 'Shift besok, rekan WH-A, dan prakiraan cuaca' },
+  { command: 'jadwal', description: 'Jadwal 7 hari ke depan atau tanggal tertentu (/jadwal 18)' },
+  { command: 'cari', description: 'Cari jadwal personel gudang (/cari Ajeng)' },
+  { command: 'cuaca', description: 'Cuaca rute Pilangsari menuju PT Nabati hari ini' },
+  { command: 'status', description: 'Cek online dan kecepatan 4 web Ditya Hub' },
+  { command: 'drop', description: 'Simpan teks cepat ke Ditya Drop (/drop catatan)' },
+  { command: 'handoff', description: 'Lempar link ke antrean baca laptop (/handoff https://...)' },
+  { command: 'quran', description: 'Progres wirid Al-Waqiah, Al-Mulk, dan Al-Baqarah' },
+  { command: 'ceklis', description: 'Centang wirid harian (/ceklis waqiah)' },
+  { command: 'help', description: 'Tampilkan daftar perintah asisten Ditya Hub' },
+];
+
+const PUBLIC_WEBHOOK_URL = 'https://ditya-hub.wahidityagilar6.workers.dev/api/telegram-webhook';
+
+export async function deriveTelegramWebhookSecret(token) {
+  const raw = new TextEncoder().encode(`ditya-hub-tg-wh-v1:${String(token || '')}`);
+  const digest = await crypto.subtle.digest('SHA-256', raw);
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  return hex.slice(0, 48);
+}
+
+export function resolveTelegramDateArg(arg, todayIso) {
+  const clean = typeof arg === 'string' ? arg.trim() : '';
+  if (!clean) return null;
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    const dt = new Date(`${clean}T12:00:00Z`);
+    return Number.isNaN(dt.getTime()) || dt.toISOString().slice(0, 10) !== clean ? null : clean;
+  }
+
+  if (/^\d{1,2}$/.test(clean)) {
+    const day = Number(clean);
+    if (day < 1 || day > 31) return null;
+    const candidate = `${todayIso.slice(0, 7)}-${String(day).padStart(2, '0')}`;
+    const dt = new Date(`${candidate}T12:00:00Z`);
+    return Number.isNaN(dt.getTime()) || dt.toISOString().slice(0, 10) !== candidate ? null : candidate;
+  }
+
+  const dmMatch = clean.match(/^(\d{1,2})[-/](\d{1,2})$/);
+  if (dmMatch) {
+    const day = Number(dmMatch[1]);
+    const month = Number(dmMatch[2]);
+    if (day < 1 || day > 31 || month < 1 || month > 12) return null;
+    const candidate = `${todayIso.slice(0, 4)}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const dt = new Date(`${candidate}T12:00:00Z`);
+    return Number.isNaN(dt.getTime()) || dt.toISOString().slice(0, 10) !== candidate ? null : candidate;
+  }
+
+  return null;
+}
+
+function formatTelegramHelpText() {
+  return [
+    'Ditya Hub Assistant (@DityaHermesbot)',
+    '',
+    'Perintah yang tersedia:',
+    '/hariini - Shift hari ini, rekan WH-A, cuaca & progres wirid',
+    '/besok - Shift besok, rekan WH-A & prakiraan cuaca',
+    '/jadwal - Jadwal 7 hari ke depan (atau /jadwal 18)',
+    '/cari <nama> - Cari jadwal personel gudang (contoh: /cari Ajeng)',
+    '/cuaca - Cuaca rute Pilangsari <-> PT Nabati',
+    '/status - Cek online & latency 4 web Ditya Hub',
+    '/drop <teks> - Simpan catatan instan ke Ditya Drop',
+    '/handoff <url> [judul] - Lempar link ke antrean laptop',
+    '/quran - Lihat progres Al-Waqiah, Al-Mulk, Al-Baqarah',
+    '/ceklis <waqiah|mulk|baqarah|semua> - Centang wirid hari ini',
+    '',
+    'Tips: Kirim URL langsung tanpa slash juga otomatis masuk ke antrean Handoff.',
+  ].join('\n');
+}
+
+function appendTeamSummaryLines(lines, shiftCode, teammates) {
+  if (shiftCode !== '1' && shiftCode !== '2' && shiftCode !== '3') return;
+  if (!teammates) return;
+  if (Array.isArray(teammates.groupCTeammates) && teammates.groupCTeammates.length > 0) {
+    lines.push('');
+    lines.push(`Tim Group C WH-A (Shift ${shiftCode}):`);
+    lines.push(`- ${teammates.groupCTeammates.join(', ')}`);
+  }
+  const leadParts = [];
+  if (Array.isArray(teammates.supervisors) && teammates.supervisors.length > 0) {
+    leadParts.push(`SPV: ${teammates.supervisors.join(', ')}`);
+  }
+  if (Array.isArray(teammates.leaders) && teammates.leaders.length > 0) {
+    leadParts.push(`Leader: ${teammates.leaders.join(', ')}`);
+  }
+  if (leadParts.length > 0) {
+    lines.push(`Pengawas: ${leadParts.join(' | ')}`);
+  }
+}
+
+function appendWeatherLines(lines, label, weather) {
+  if (!weather || !Array.isArray(weather.lines) || weather.lines.length === 0) return;
+  lines.push('');
+  lines.push(`${label}:`);
+  for (const wLine of weather.lines) {
+    lines.push(`- ${wLine}`);
+  }
+  lines.push(
+    weather.needsRaincoat
+      ? 'Catatan jalan: Kemungkinan hujan, siapkan jas hujan!'
+      : 'Catatan jalan: Cuaca relatif kondusif.'
+  );
+}
+
+async function saveTelegramDropItem(env, rawContent, nowMs) {
+  if (!env?.DITYA_SYNC_KV) {
+    return { ok: false, error: 'Penyimpanan Ditya Drop (KV) belum tersedia.' };
+  }
+  const content = rawContent.trim().slice(0, MAX_DROP_CHARS);
+  if (!content) {
+    return { ok: false, error: 'Teks kosong.' };
+  }
+  const rawStored = await env.DITYA_SYNC_KV.get(DROP_KV_KEY, 'json');
+  const activeItems = pruneExpiredDrops(rawStored, nowMs);
+  const newItem = {
+    id: `drop_${nowMs}_${Math.random().toString(36).slice(2, 8)}`,
+    label: 'Dari Telegram',
+    content,
+    createdAt: new Date(nowMs).toISOString(),
+    expiresAt: nowMs + DROP_TTL_MS,
+    hasImage: false,
+  };
+  const nextItems = [newItem, ...activeItems].slice(0, MAX_DROPS);
+  await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems), {
+    expirationTtl: 86400,
+  });
+  return { ok: true, count: nextItems.length };
+}
+
+async function saveTelegramHandoffItem(env, argText, nowMs) {
+  if (!env?.DITYA_SYNC_KV) {
+    return { ok: false, error: 'Penyimpanan Handoff (KV) belum tersedia.' };
+  }
+  const tokens = argText.trim().split(/\s+/).filter(Boolean);
+  const urlToken = tokens.find((t) => /^https?:\/\/[^\s]+$/i.test(t));
+  if (!urlToken) {
+    return {
+      ok: false,
+      error: 'Format: /handoff https://contoh.com Judul Opsional',
+    };
+  }
+  let fallbackHost = 'Tautan';
+  try {
+    fallbackHost = new URL(urlToken).hostname.replace(/^www\./, '') || 'Tautan';
+  } catch {
+    fallbackHost = 'Tautan';
+  }
+  const titleText = tokens
+    .filter((t) => t !== urlToken)
+    .join(' ')
+    .trim()
+    .slice(0, 80);
+
+  const rawStored = await env.DITYA_SYNC_KV.get(HANDOFF_KV_KEY, 'json');
+  const currentItems = Array.isArray(rawStored)
+    ? rawStored.filter((item) => item && typeof item.id === 'string' && typeof item.url === 'string')
+    : [];
+
+  const newItem = {
+    id: `ho_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+    url: urlToken.slice(0, 600),
+    title: titleText || fallbackHost.slice(0, 80),
+    note: 'Dikirim dari Telegram',
+    fromDevice: 'HP',
+    status: 'unread',
+    createdAt: new Date(nowMs).toISOString(),
+  };
+
+  const nextItems = [newItem, ...currentItems].slice(0, MAX_HANDOFF_ITEMS);
+  await env.DITYA_SYNC_KV.put(HANDOFF_KV_KEY, JSON.stringify(nextItems));
+  return { ok: true, item: newItem };
+}
+
+export async function executeTelegramBotCommand(
+  rawText,
+  env,
+  { nowMs = Date.now(), fetchImpl = fetch } = {}
+) {
+  const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
+  if (!trimmed) {
+    return formatTelegramHelpText();
+  }
+
+  // Shortcut: plain URL sent without slash saves directly to Handoff
+  if (!trimmed.startsWith('/')) {
+    if (/^https?:\/\/[^\s]+/i.test(trimmed)) {
+      const saved = await saveTelegramHandoffItem(env, trimmed, nowMs);
+      if (!saved.ok) return `Gagal menyimpan tautan: ${saved.error}`;
+      return [
+        'Tersimpan ke Antrean Handoff Ditya Hub!',
+        `Judul: ${saved.item.title}`,
+        `URL: ${saved.item.url}`,
+        'Buka tab Handoff di laptop untuk melanjutkan membaca.',
+      ].join('\n');
+    }
+    return 'Perintah tidak dikenali. Ketik /help untuk melihat semua perintah asisten Ditya Hub.';
+  }
+
+  const spaceIdx = trimmed.search(/\s/);
+  const head = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
+  const cmd = head.slice(1).split('@')[0];
+  const arg = spaceIdx === -1 ? '' : trimmed.slice(spaceIdx + 1).trim();
+
+  const clock = getJakartaBriefingClock(nowMs);
+  const todayCode = resolveOwnerShiftFromRosterOrCycle(clock.todayIso);
+  const tomorrowCode = resolveOwnerShiftFromRosterOrCycle(clock.tomorrowIso);
+
+  if (cmd === 'start' || cmd === 'help') {
+    return formatTelegramHelpText();
+  }
+
+  if (cmd === 'hariini') {
+    const quranToday = await readTodayQuranRecord(env, clock.todayIso);
+    let quranDoneCount = 0;
+    for (const rId of VALID_ROUTINES) {
+      if (quranToday[rId]) quranDoneCount += 1;
+    }
+    const teammates = findTeammatesForShift(clock.todayIso, todayCode);
+    const weather = await fetchPilangsariBriefingWeather(clock.todayIso, todayCode, fetchImpl);
+
+    const lines = [
+      `Ditya Hub - Info Hari Ini (${clock.todayLabel})`,
+      '',
+      `Shift Anda: ${describeBriefingShift(todayCode)}`,
+      `Besok (${clock.tomorrowLabel}): ${describeBriefingShift(tomorrowCode)}`,
+      `Progres Wirid: ${quranDoneCount}/3 surat`,
+    ];
+    appendTeamSummaryLines(lines, todayCode, teammates);
+    appendWeatherLines(lines, 'Cuaca Rute Pilangsari <-> WH-A', weather);
+    lines.push('');
+    lines.push('Buka Ditya Hub: https://ditya-hub.wahidityagilar6.workers.dev');
+    return lines.join('\n');
+  }
+
+  if (cmd === 'besok') {
+    const teammates = findTeammatesForShift(clock.tomorrowIso, tomorrowCode);
+    const weather = await fetchPilangsariBriefingWeather(clock.tomorrowIso, tomorrowCode, fetchImpl);
+    const lines = [
+      `Ditya Hub - Info Besok (${clock.tomorrowLabel})`,
+      '',
+      `Shift Besok: ${describeBriefingShift(tomorrowCode)}`,
+    ];
+    appendTeamSummaryLines(lines, tomorrowCode, teammates);
+    appendWeatherLines(lines, `Prakiraan Cuaca (${clock.tomorrowLabel})`, weather);
+    return lines.join('\n');
+  }
+
+  if (cmd === 'jadwal') {
+    if (!arg) {
+      const lines = [`Ditya Hub - Ritme 7 Hari Kedepan (Mulai ${clock.todayLabel})`, ''];
+      for (let i = 0; i < 7; i += 1) {
+        const iso = addDaysUtcIso(clock.todayIso, i);
+        const code = resolveOwnerShiftFromRosterOrCycle(iso);
+        const label = formatShortWibDate(iso);
+        const tag = i === 0 ? ' [Hari Ini]' : i === 1 ? ' [Besok]' : '';
+        const shiftText =
+          code === 'OFF' ? 'OFF (Libur)' : `Shift ${code} (${getShiftStartEndTimes(code)?.start || '-'})`;
+        lines.push(`- ${label}${tag}: ${shiftText}`);
+      }
+      lines.push('');
+      lines.push('Ketik /jadwal <tanggal> (contoh: /jadwal 18) untuk detail rekan satu shift.');
+      return lines.join('\n');
+    }
+
+    const targetIso = resolveTelegramDateArg(arg, clock.todayIso);
+    if (!targetIso) {
+      return 'Format tanggal tidak valid. Gunakan /jadwal 18, /jadwal 18/12, atau /jadwal 2026-12-18.';
+    }
+    const targetCode = resolveOwnerShiftFromRosterOrCycle(targetIso);
+    const targetLabel = formatShortWibDate(targetIso);
+    const teammates = findTeammatesForShift(targetIso, targetCode);
+
+    const lines = [
+      `Ditya Hub - Jadwal ${targetLabel} (${targetIso})`,
+      '',
+      `Status Shift: ${describeBriefingShift(targetCode)}`,
+    ];
+    appendTeamSummaryLines(lines, targetCode, teammates);
+
+    const dayAfterTomorrowIso = addDaysUtcIso(clock.todayIso, 2);
+    if (targetIso >= clock.todayIso && targetIso <= dayAfterTomorrowIso) {
+      const weather = await fetchPilangsariBriefingWeather(targetIso, targetCode, fetchImpl);
+      appendWeatherLines(lines, `Prakiraan Cuaca (${targetLabel})`, weather);
+    }
+    return lines.join('\n');
+  }
+
+  if (cmd === 'cari') {
+    if (arg.length < 2) {
+      return 'Masukkan minimal 2 huruf nama atau divisi. Contoh: /cari Ajeng atau /cari Picker';
+    }
+    const dayAfterIso = addDaysUtcIso(clock.todayIso, 2);
+    const matches = searchPersonnelRoster(arg, [clock.todayIso, clock.tomorrowIso, dayAfterIso]);
+    if (matches.length === 0) {
+      return `Personel dengan kata kunci "${arg}" tidak ditemukan di data roster WH.`;
+    }
+    const lines = [`Hasil Pencarian Roster "${arg}" (${matches.length} cocok):`, ''];
+    for (const p of matches) {
+      const sToday = p.shifts[clock.todayIso];
+      const sTomorrow = p.shifts[clock.tomorrowIso];
+      const sDayAfter = p.shifts[dayAfterIso];
+      const fmtCode = (c) => (c === '1' || c === '2' || c === '3' ? `S${c}` : c || '-');
+      lines.push(`- ${p.name} (${p.position} | ${p.warehouse} ${p.group})`);
+      lines.push(
+        `  Hari Ini (${clock.todayLabel}): ${fmtCode(sToday)} | Besok: ${fmtCode(sTomorrow)} | Lusa: ${fmtCode(sDayAfter)}`
+      );
+    }
+    return lines.join('\n');
+  }
+
+  if (cmd === 'cuaca') {
+    const weather = await fetchPilangsariBriefingWeather(clock.todayIso, todayCode, fetchImpl);
+    if (!weather) {
+      return 'Data prakiraan cuaca Pilangsari <-> WH-A sedang tidak dapat diakses. Coba sebentar lagi.';
+    }
+    const lines = [
+      `Cuaca Pilangsari <-> PT Nabati (${clock.todayLabel})`,
+      `Konteks Shift: ${describeBriefingShift(todayCode)}`,
+    ];
+    appendWeatherLines(lines, 'Slot Prakiraan Hari Ini', weather);
+    return lines.join('\n');
+  }
+
+  if (cmd === 'status') {
+    const checked = await runUptimeChecks(env, { sendAlerts: false }, fetchImpl);
+    const items = checked.items || [];
+    if (items.length === 0) {
+      return 'Monitor web belum memiliki daftar situs aktif.';
+    }
+    const onlineCount = items.filter((item) => item.latest?.ok).length;
+    const lines = [
+      `Status Ekosistem Web Ditya Hub (${onlineCount}/${items.length} Online)`,
+      '',
+    ];
+    for (const item of items) {
+      const latest = item.latest;
+      const statusText = !latest
+        ? 'Belum dicek'
+        : latest.ok
+        ? `Online (${latest.ms} ms)`
+        : `${latest.status > 0 ? `HTTP ${latest.status}` : latest.error || 'Down'} (${latest.ms} ms)`;
+      lines.push(`- ${item.name}: ${statusText} | Uptime ${item.uptimePct ?? '-'}%`);
+    }
+    lines.push('');
+    lines.push(`Dicek pada ${clock.hhmm} WIB.`);
+    return lines.join('\n');
+  }
+
+  if (cmd === 'drop') {
+    if (!arg) {
+      return 'Ketik teks setelah perintah. Contoh: /drop Nomor resi pengiriman 12345';
+    }
+    const saved = await saveTelegramDropItem(env, arg, nowMs);
+    if (!saved.ok) return `Gagal menyimpan ke Ditya Drop: ${saved.error}`;
+    return [
+      'Tersimpan ke Ditya Drop (berlaku 24 jam)!',
+      `Isi: "${arg.slice(0, 120)}${arg.length > 120 ? '...' : ''}"`,
+      'Ketuk ikon Clipboard di Ditya Hub untuk menyalin atau melihat QR Code-nya.',
+    ].join('\n');
+  }
+
+  if (cmd === 'handoff') {
+    if (!arg) {
+      return 'Format: /handoff https://elearning.ut.ac.id Modul Sesi 3';
+    }
+    const saved = await saveTelegramHandoffItem(env, arg, nowMs);
+    if (!saved.ok) return `Gagal menyimpan Handoff: ${saved.error}`;
+    return [
+      'Berhasil masuk Antrean Handoff!',
+      `Judul: ${saved.item.title}`,
+      `URL: ${saved.item.url}`,
+    ].join('\n');
+  }
+
+  if (cmd === 'quran') {
+    const quranToday = await readTodayQuranRecord(env, clock.todayIso);
+    const mark = (done) => (done ? '[Sudah]' : '[Belum]');
+    const doneCount =
+      (quranToday.waqiah ? 1 : 0) +
+      (quranToday.mulk ? 1 : 0) +
+      (quranToday.baqarah_last3 ? 1 : 0);
+    return [
+      `AlQuran PWA - Progres Wirid (${clock.todayLabel}: ${doneCount}/3)`,
+      '',
+      `${mark(quranToday.waqiah)} Al-Waqi'ah (Pagi)`,
+      `${mark(quranToday.mulk)} Al-Mulk (Malam)`,
+      `${mark(quranToday.baqarah_last3)} 3 Ayat Terakhir Al-Baqarah (Malam)`,
+      '',
+      'Ketik /ceklis waqiah, /ceklis mulk, /ceklis baqarah, atau /ceklis semua untuk menandai selesai.',
+    ].join('\n');
+  }
+
+  if (cmd === 'ceklis') {
+    if (!env?.DITYA_SYNC_KV) {
+      return 'Penyimpanan sinkronisasi AlQuran PWA (KV) belum terhubung.';
+    }
+    const keyArg = arg.toLowerCase().replace(/[^a-z0-9]/g, '');
+    let targetIds = [];
+    if (keyArg === 'waqiah' || keyArg === 'alwaqiah') {
+      targetIds = ['waqiah'];
+    } else if (keyArg === 'mulk' || keyArg === 'almulk') {
+      targetIds = ['mulk'];
+    } else if (keyArg === 'baqarah' || keyArg === 'albaqarah' || keyArg === '3ayat' || keyArg === 'baqarahlast3') {
+      targetIds = ['baqarah_last3'];
+    } else if (keyArg === 'semua' || keyArg === 'all') {
+      targetIds = ['waqiah', 'mulk', 'baqarah_last3'];
+    } else {
+      return 'Pilih surat: /ceklis waqiah, /ceklis mulk, /ceklis baqarah, atau /ceklis semua';
+    }
+
+    const rawStored = await env.DITYA_SYNC_KV.get(KV_KEY, 'json');
+    const currentState =
+      rawStored && typeof rawStored === 'object' && rawStored.checks
+        ? rawStored
+        : { checks: {}, updatedAt: '' };
+    const nextChecks = { ...(currentState.checks || {}) };
+    const dayRecord = { ...(nextChecks[clock.todayIso] || {}) };
+    for (const rId of targetIds) {
+      dayRecord[rId] = true;
+    }
+    nextChecks[clock.todayIso] = dayRecord;
+    const prunedChecks = pruneLast400Days(nextChecks);
+    await env.DITYA_SYNC_KV.put(
+      KV_KEY,
+      JSON.stringify({ checks: prunedChecks, updatedAt: new Date(nowMs).toISOString() })
+    );
+
+    const savedDay = prunedChecks[clock.todayIso] || {};
+    const doneCount =
+      (savedDay.waqiah ? 1 : 0) +
+      (savedDay.mulk ? 1 : 0) +
+      (savedDay.baqarah_last3 ? 1 : 0);
+
+    return [
+      `Wirid ${clock.todayLabel} berhasil dicentang!`,
+      `Progres Hari Ini: ${doneCount}/3 Tuntas`,
+      'Otomatis tersinkron ke Ditya Hub & AlQuran PWA.',
+    ].join('\n');
+  }
+
+  return `Perintah /${cmd} tidak dikenali. Ketik /help untuk melihat daftar perintah.`;
+}
+
+export async function handleTelegramWebhookRequest(request, env, fetchImpl = fetch) {
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'Method not allowed' }, 405, request);
+  }
+
+  const token = env?.TELEGRAM_BOT_TOKEN;
+  const chatId = env?.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) {
+    return jsonResponse({ error: 'Telegram secrets are not configured' }, 503, request);
+  }
+
+  const expectedSecret = await deriveTelegramWebhookSecret(token);
+  const providedSecret = request.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
+  if (!providedSecret || providedSecret !== expectedSecret) {
+    return jsonResponse({ error: 'Forbidden' }, 403, request);
+  }
+
+  let update;
+  try {
+    update = await request.json();
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON' }, 400, request);
+  }
+
+  const msg = update?.message || update?.edited_message;
+  if (!msg || typeof msg.text !== 'string') {
+    return jsonResponse({ ok: true, ignored: true }, 200, request);
+  }
+
+  if (String(msg.chat?.id || '') !== String(chatId)) {
+    return jsonResponse({ ok: true, ignored: true }, 200, request);
+  }
+
+  const replyText = await executeTelegramBotCommand(msg.text, env, { fetchImpl });
+  const sendRes = await postTelegramText(token, chatId, replyText, fetchImpl);
+  return jsonResponse({ ok: true, replied: sendRes.ok }, 200, request);
+}
+
+export async function handleTelegramWebhookSetupRequest(request, env, fetchImpl = fetch) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  const token = env?.TELEGRAM_BOT_TOKEN;
+  const chatId = env?.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) {
+    return jsonResponse(
+      {
+        configured: false,
+        active: false,
+        error: 'Secret TELEGRAM_BOT_TOKEN atau TELEGRAM_CHAT_ID belum dikonfigurasi.',
+        commands: TELEGRAM_BOT_COMMANDS,
+      },
+      request.method === 'GET' ? 200 : 503,
+      request
+    );
+  }
+
+  if (request.method === 'GET') {
+    try {
+      const infoRes = await fetchImpl(`https://api.telegram.org/bot${token}/getWebhookInfo`);
+      const infoJson = await infoRes.json().catch(() => ({}));
+      const result = infoJson?.result || {};
+      const activeUrl = typeof result.url === 'string' ? result.url : '';
+      return jsonResponse(
+        {
+          configured: true,
+          active: activeUrl === PUBLIC_WEBHOOK_URL,
+          url: activeUrl,
+          pendingUpdateCount: Number(result.pending_update_count || 0),
+          lastErrorMessage: typeof result.last_error_message === 'string' ? result.last_error_message : '',
+          commands: TELEGRAM_BOT_COMMANDS,
+        },
+        200,
+        request
+      );
+    } catch (err) {
+      return jsonResponse(
+        {
+          configured: true,
+          active: false,
+          url: '',
+          pendingUpdateCount: 0,
+          lastErrorMessage: err instanceof Error ? err.message : 'Gagal menghubungi Telegram API.',
+          commands: TELEGRAM_BOT_COMMANDS,
+        },
+        200,
+        request
+      );
+    }
+  }
+
+  if (request.method === 'POST') {
+    const secretToken = await deriveTelegramWebhookSecret(token);
+
+    const setWhRes = await fetchImpl(`https://api.telegram.org/bot${token}/setWebhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: PUBLIC_WEBHOOK_URL,
+        secret_token: secretToken,
+        allowed_updates: ['message'],
+        drop_pending_updates: false,
+      }),
+    });
+    const setWhJson = await setWhRes.json().catch(() => ({}));
+    if (!setWhRes.ok || !setWhJson?.ok) {
+      return jsonResponse(
+        {
+          error: `Gagal mendaftarkan webhook Telegram: ${setWhJson?.description || setWhRes.status}`,
+        },
+        502,
+        request
+      );
+    }
+
+    const setCmdRes = await fetchImpl(`https://api.telegram.org/bot${token}/setMyCommands`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        commands: TELEGRAM_BOT_COMMANDS,
+      }),
+    });
+    const setCmdJson = await setCmdRes.json().catch(() => ({}));
+    if (!setCmdRes.ok || !setCmdJson?.ok) {
+      return jsonResponse(
+        {
+          error: `Webhook aktif, namun gagal menyinkronkan menu perintah: ${setCmdJson?.description || setCmdRes.status}`,
+        },
+        502,
+        request
+      );
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        configured: true,
+        active: true,
+        url: PUBLIC_WEBHOOK_URL,
+        commandsCount: TELEGRAM_BOT_COMMANDS.length,
+        commands: TELEGRAM_BOT_COMMANDS,
+      },
+      200,
+      request
+    );
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -1642,6 +2248,12 @@ export default {
     }
     if (url.pathname === '/api/telegram-briefing') {
       return handleTelegramBriefingRequest(request, env);
+    }
+    if (url.pathname === '/api/telegram-webhook') {
+      return handleTelegramWebhookRequest(request, env);
+    }
+    if (url.pathname === '/api/telegram-webhook/setup') {
+      return handleTelegramWebhookSetupRequest(request, env);
     }
     if (env && env.ASSETS && typeof env.ASSETS.fetch === 'function') {
       return env.ASSETS.fetch(request);

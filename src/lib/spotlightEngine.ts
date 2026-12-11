@@ -28,7 +28,8 @@ export type SpotlightAction =
   | { type: 'send_telegram_briefing' }
   | { type: 'focus_handoff' }
   | { type: 'open_standby' }
-  | { type: 'focus_uptime' };
+  | { type: 'focus_uptime' }
+  | { type: 'open_telegram_bot' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -285,7 +286,14 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
     });
   }
 
-  if (/(telegram|briefing|bot|kirim jadwal pagi)/.test(q)) {
+  if (/(telegram|briefing|bot|kirim jadwal pagi|webhook|perintah|hermes|\/hariini)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-telegram-bot',
+      title: 'Bot Telegram 2-Arah (@DityaHermesbot)',
+      subtitle: 'Aktifkan webhook, lihat 11 perintah cepat (/hariini, /cari, /drop), atau uji briefing',
+      badge: 'Bot',
+      action: { type: 'open_telegram_bot' },
+    });
     addUnique(results, seen, {
       id: 'sys-telegram-briefing',
       title: 'Kirim Briefing Harian ke Telegram Sekarang',

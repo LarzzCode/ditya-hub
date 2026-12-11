@@ -3071,3 +3071,38 @@ li {
     gap: 0.4rem;
   }
 }
+
+/* Bot Telegram 2-Arah Command List */
+.dh-tg-cmd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  max-block-size: min(44dvh, 300px);
+  overflow-y: auto;
+  padding-inline-end: 0.15rem;
+}
+
+.dh-tg-cmd-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.65rem;
+  padding: 0.55rem 0.72rem;
+  border-radius: 14px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+  min-inline-size: 0;
+}
+
+.dh-tg-code {
+  display: inline-block;
+  padding: 0.14rem 0.45rem;
+  border-radius: 8px;
+  background: var(--cobalt-tint-bg);
+  color: var(--cobalt-tint-text);
+  border: 1px solid var(--cobalt-tint-border);
+  font-size: 0.78rem;
+  font-weight: 720;
+  word-break: break-word;
+}

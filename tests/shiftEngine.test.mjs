@@ -74,6 +74,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/HandoffPanel.tsx',
     'src/components/UptimeMonitorPanel.tsx',
     'src/components/WorkspaceUtilityDeck.tsx',
+    'src/components/TelegramBotDialog.tsx',
     'src/components/StandByModeOverlay.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
@@ -112,6 +113,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/HandoffPanel.tsx',
     'src/components/UptimeMonitorPanel.tsx',
     'src/components/WorkspaceUtilityDeck.tsx',
+    'src/components/TelegramBotDialog.tsx',
     'src/components/StandByModeOverlay.tsx',
     'src/components/SpotlightDialog.tsx',
     'src/components/DityaDropDialog.tsx',
@@ -1361,4 +1363,213 @@ test('CSS defines .badge utility class and respects R-10 backdrop-filter dose ca
     standardMatches.length <= 2,
     `Expected backdrop-filter on <= 2 elements per R-10, found ${standardMatches.length}`
   );
+});
+
+test('Worker 2-way Telegram webhook validates secret/chat_id and executes all commands', async () => {
+  const wranglerCfg = JSON.parse(fs.readFileSync(path.join(root, 'wrangler.json'), 'utf8'));
+  assert.deepEqual(wranglerCfg.triggers?.crons, ['0,30 * * * *']);
+
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(
+    pathToFileURL(path.join(root, 'worker/index.js')).href
+  );
+
+  const kvStore = new Map();
+  const mockEnv = {
+    TELEGRAM_BOT_TOKEN: '999999:TEST_SECRET_TOKEN_DO_NOT_LEAK',
+    TELEGRAM_CHAT_ID: '7717115024',
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = kvStore.get(key) ?? null;
+        if (val === null) return null;
+        if (type === 'json') return JSON.parse(val);
+        return val;
+      },
+      async put(key, val) {
+        kvStore.set(key, typeof val === 'string' ? val : String(val));
+      },
+      async delete(key) {
+        kvStore.delete(key);
+      },
+    },
+  };
+
+  const tgRequests = [];
+  const mockFetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    if (urlStr.includes('open-meteo.com')) {
+      return new Response(
+        JSON.stringify({
+          hourly: {
+            time: [
+              '2026-12-11T09:00',
+              '2026-12-11T16:00',
+              '2026-12-12T05:00',
+              '2026-12-12T14:00',
+            ],
+            temperature_2m: [28, 30, 24, 31],
+            precipitation_probability: [15, 25, 10, 60],
+            weather_code: [1, 2, 0, 61],
+            wind_speed_10m: [8, 12, 6, 14],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (urlStr.startsWith('https://api.telegram.org/')) {
+      const parsedBody = init.body ? JSON.parse(init.body) : {};
+      tgRequests.push({ url: urlStr, body: parsedBody });
+      return new Response(JSON.stringify({ ok: true, result: { url: parsedBody.url || '' } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('OK', { status: 200 });
+  };
+
+  const validSecret = await workerMod.deriveTelegramWebhookSecret(mockEnv.TELEGRAM_BOT_TOKEN);
+  assert.match(validSecret, /^[0-9a-f]{48}$/);
+
+  // 1. Reject invalid or missing secret header with 403
+  const resForbidden = await workerMod.handleTelegramWebhookRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/telegram-webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': 'wrong' },
+      body: JSON.stringify({ message: { chat: { id: 7717115024 }, text: '/help' } }),
+    }),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(resForbidden.status, 403);
+  assert.equal(tgRequests.length, 0);
+
+  // 2. Ignore unauthorized chat ID silently
+  const resWrongChat = await workerMod.handleTelegramWebhookRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/telegram-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Telegram-Bot-Api-Secret-Token': validSecret,
+      },
+      body: JSON.stringify({ message: { chat: { id: 123456789 }, text: '/hariini' } }),
+    }),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(resWrongChat.status, 200);
+  const wrongChatJson = await resWrongChat.json();
+  assert.equal(wrongChatJson.ignored, true);
+  assert.equal(tgRequests.length, 0);
+
+  // 3. Test POST /api/telegram-webhook/setup registers webhook + commands cleanly without leaking token
+  const resSetup = await workerMod.handleTelegramWebhookSetupRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/telegram-webhook/setup', {
+      method: 'POST',
+      headers: { Origin: 'https://ditya-hub.wahidityagilar6.workers.dev' },
+    }),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(resSetup.status, 200);
+  const setupJson = await resSetup.json();
+  assert.equal(setupJson.active, true);
+  assert.equal(setupJson.commandsCount, 11);
+  assert.equal(JSON.stringify(setupJson).includes(mockEnv.TELEGRAM_BOT_TOKEN), false);
+
+  const setWhCall = tgRequests.find((r) => r.url.endsWith('/setWebhook'));
+  const setCmdCall = tgRequests.find((r) => r.url.endsWith('/setMyCommands'));
+  assert.ok(setWhCall);
+  assert.equal(setWhCall.body.secret_token, validSecret);
+  assert.ok(setCmdCall);
+  assert.equal(setCmdCall.body.commands.length, 11);
+
+  // 4. Execute every command directly via executeTelegramBotCommand (fixed timestamp 2026-12-11 10:00 WIB)
+  const fixedNowMs = Date.UTC(2026, 11, 11, 3, 0, 0);
+  const opts = { nowMs: fixedNowMs, fetchImpl: mockFetch };
+
+  const helpOut = await workerMod.executeTelegramBotCommand('/help', mockEnv, opts);
+  assert.ok(helpOut.includes('/hariini') && helpOut.includes('/cari') && helpOut.includes('/ceklis'));
+
+  const todayOut = await workerMod.executeTelegramBotCommand('/hariini', mockEnv, opts);
+  assert.ok(todayOut.includes('Jum, 11 Des') && todayOut.includes('OFF'));
+
+  const tomorrowOut = await workerMod.executeTelegramBotCommand('/besok', mockEnv, opts);
+  assert.ok(tomorrowOut.includes('Sab, 12 Des') && tomorrowOut.includes('Shift 1'));
+
+  const weekOut = await workerMod.executeTelegramBotCommand('/jadwal', mockEnv, opts);
+  assert.ok(weekOut.includes('Ritme 7 Hari Kedepan') && weekOut.includes('Kam, 17 Des'));
+
+  const date12Out = await workerMod.executeTelegramBotCommand('/jadwal 12', mockEnv, opts);
+  assert.ok(date12Out.includes('2026-12-12') && date12Out.includes('Ajeng Putri Wulan Guritno'));
+
+  const searchOut = await workerMod.executeTelegramBotCommand('/cari Ajeng', mockEnv, opts);
+  assert.ok(searchOut.includes('Ajeng Putri Wulan Guritno') && searchOut.includes('WH-A Group C'));
+
+  const weatherOut = await workerMod.executeTelegramBotCommand('/cuaca', mockEnv, opts);
+  assert.ok(weatherOut.includes('Pilangsari'));
+
+  const statusOut = await workerMod.executeTelegramBotCommand('/status', mockEnv, opts);
+  assert.ok(statusOut.includes('4/4 Online') && statusOut.includes('Lar Finance'));
+
+  const dropOut = await workerMod.executeTelegramBotCommand('/drop Tes catatan telegram', mockEnv, opts);
+  assert.ok(dropOut.includes('Tersimpan ke Ditya Drop'));
+  const savedDrop = JSON.parse(kvStore.get('ditya_drop_items_v1'));
+  assert.equal(savedDrop[0].content, 'Tes catatan telegram');
+  assert.equal(savedDrop[0].label, 'Dari Telegram');
+
+  const handoffOut = await workerMod.executeTelegramBotCommand(
+    '/handoff https://elearning.ut.ac.id Modul Sesi 3',
+    mockEnv,
+    opts
+  );
+  assert.ok(handoffOut.includes('Antrean Handoff') && handoffOut.includes('Modul Sesi 3'));
+  const savedHandoff = JSON.parse(kvStore.get('ditya_handoff_items_v1'));
+  assert.equal(savedHandoff[0].url, 'https://elearning.ut.ac.id');
+  assert.equal(savedHandoff[0].title, 'Modul Sesi 3');
+
+  const ceklisOut = await workerMod.executeTelegramBotCommand('/ceklis waqiah', mockEnv, opts);
+  assert.ok(ceklisOut.includes('1/3 Tuntas'));
+  const quranOut = await workerMod.executeTelegramBotCommand('/quran', mockEnv, opts);
+  assert.ok(quranOut.includes("[Sudah] Al-Waqi'ah") && quranOut.includes('[Belum] Al-Mulk'));
+
+  // Zero em dashes in all bot responses per R-02
+  for (const reply of [
+    helpOut,
+    todayOut,
+    tomorrowOut,
+    weekOut,
+    date12Out,
+    searchOut,
+    weatherOut,
+    statusOut,
+    dropOut,
+    handoffOut,
+    ceklisOut,
+    quranOut,
+  ]) {
+    assert.equal(reply.includes('\u2014'), false);
+  }
+
+  // 5. Authorized end-to-end webhook POST /api/telegram-webhook sends reply cleanly
+  const resOwnerMsg = await workerMod.handleTelegramWebhookRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/telegram-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Telegram-Bot-Api-Secret-Token': validSecret,
+      },
+      body: JSON.stringify({
+        message: { chat: { id: 7717115024 }, text: '/cari Ajeng' },
+      }),
+    }),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(resOwnerMsg.status, 200);
+  const ownerResJson = await resOwnerMsg.json();
+  assert.equal(ownerResJson.replied, true);
+  const sendCall = tgRequests.find((r) => r.url.endsWith('/sendMessage'));
+  assert.ok(sendCall);
+  assert.equal(sendCall.body.chat_id, '7717115024');
+  assert.ok(sendCall.body.text.includes('Ajeng Putri Wulan Guritno'));
 });

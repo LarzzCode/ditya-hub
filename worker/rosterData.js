@@ -238,3 +238,39 @@ export function findTeammatesForShift(isoDate, shiftCode) {
     fromDataset: true,
   };
 }
+
+export function searchPersonnelRoster(query, isoDates = []) {
+  const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
+  if (q.length < 2) return [];
+
+  const { people } = parseRoster();
+  const matches = [];
+
+  for (const person of people) {
+    const nameLower = person.name.toLowerCase();
+    const hay = `${nameLower} ${person.position.toLowerCase()} ${person.group.toLowerCase()} ${person.warehouse.toLowerCase()}`;
+    if (!hay.includes(q)) continue;
+
+    let rank = 2;
+    if (nameLower === q) rank = 0;
+    else if (nameLower.startsWith(q)) rank = 1;
+    else if (nameLower.includes(q)) rank = 1.5;
+
+    const shifts = {};
+    for (const iso of isoDates) {
+      shifts[iso] = person.shifts[iso] || '-';
+    }
+
+    matches.push({
+      rank,
+      name: person.name,
+      position: person.position,
+      warehouse: person.warehouse,
+      group: person.group,
+      shifts,
+    });
+  }
+
+  matches.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
+  return matches.slice(0, 5).map(({ rank: _rank, ...rest }) => rest);
+}
