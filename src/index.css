@@ -2615,7 +2615,7 @@ li {
 
 .dh-uptime-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.65rem;
 }
 
@@ -2626,6 +2626,8 @@ li {
 }
 
 .dh-uptime-item {
+  min-inline-size: 0;
+  overflow: hidden;
   padding: 0.8rem 0.9rem;
   border-radius: 16px;
   background: var(--bg-raised);
@@ -2647,9 +2649,9 @@ li {
   max-inline-size: 12px;
   block-size: 16px;
   border-radius: 3px;
-  background: var(--emerald-solid);
+  background: var(--emerald-tint-border);
 }
 
 .dh-uptime-bar[data-ok="false"] {
-  background: var(--amber-solid);
+  background: var(--amber-tint-border);
 }

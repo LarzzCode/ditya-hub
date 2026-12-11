@@ -234,9 +234,10 @@ export const UptimeMonitorPanel: React.FC<UptimeMonitorPanelProps> = ({
                     alignItems: 'flex-start',
                     justifyContent: 'space-between',
                     gap: '0.5rem',
+                    minInlineSize: 0,
                   }}
                 >
-                  <div style={{ minInlineSize: 0 }}>
+                  <div style={{ flex: '1 1 0', minInlineSize: 0 }}>
                     <div style={{ fontSize: '0.9rem', fontWeight: 740 }}>{item.name}</div>
                     <div
                       className="dh-person-sub"
@@ -249,7 +250,9 @@ export const UptimeMonitorPanel: React.FC<UptimeMonitorPanelProps> = ({
                       {item.url}
                     </div>
                   </div>
-                  <span className={`badge tabular ${badgeClass}`}>{statusText}</span>
+                  <span className={`badge tabular ${badgeClass}`} style={{ flexShrink: 0 }}>
+                    {statusText}
+                  </span>
                 </div>
 
                 <div
