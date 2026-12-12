@@ -84,6 +84,8 @@ import {
 import { StandByModeOverlay } from './components/StandByModeOverlay';
 import { TelegramBotDialog } from './components/TelegramBotDialog';
 import { LiveSkyAtmosphere } from './components/LiveSkyAtmosphere';
+import { PrivacyLockDialog } from './components/PrivacyLockDialog';
+import { PrivacyLockScreen } from './components/PrivacyLockScreen';
 import { SpotlightDialog } from './components/SpotlightDialog';
 import {
   SKY_ATMOSPHERE_STORAGE_KEY,
@@ -92,6 +94,18 @@ import {
   resolveSkyAtmosphere,
   type SkyAtmosphereMode,
 } from './lib/skyAtmosphere';
+import {
+  loadTapticEnabled,
+  saveTapticEnabled,
+  triggerTaptic,
+  type TapticKind,
+} from './lib/tapticEngine';
+import {
+  loadPrivacyLockConfig,
+  savePrivacyLockConfig,
+  shouldAutoLock,
+  type PrivacyLockConfig,
+} from './lib/privacyLock';
 import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
 import { WeatherRadarDialog } from './components/WeatherRadarDialog';
@@ -171,10 +185,75 @@ export const App: React.FC = () => {
   const [toolFilter, setToolFilter] = useState<ToolCategoryFilter>('ALL');
   const [mobileTopbarOpen, setMobileTopbarOpen] = useState(false);
 
+  // Feature #3 (iOS Taptic Engine): Haptic Vibration + Organic Web Audio Clicks
+  const [tapticEnabled, setTapticEnabled] = useState<boolean>(() => loadTapticEnabled());
+  const tapticEnabledRef = useRef(tapticEnabled);
+  tapticEnabledRef.current = tapticEnabled;
+  const fireTaptic = useCallback((kind: TapticKind) => {
+    triggerTaptic(kind, tapticEnabledRef.current);
+  }, []);
+
+  const handleToggleTaptic = useCallback(() => {
+    setTapticEnabled((prev) => {
+      const next = !prev;
+      saveTapticEnabled(next);
+      if (next) {
+        triggerTaptic('toggle', true);
+      }
+      return next;
+    });
+  }, []);
+
+  // Feature #2 (Biometric Privacy Lock): WebAuthn Fingerprint / Windows Hello + Salted PIN
+  const [privacyLockConfig, setPrivacyLockConfig] = useState<PrivacyLockConfig | null>(() =>
+    loadPrivacyLockConfig()
+  );
+  const [privacyLockDialogOpen, setPrivacyLockDialogOpen] = useState(false);
+  const [isAppLocked, setIsAppLocked] = useState<boolean>(() => {
+    const cfg = loadPrivacyLockConfig();
+    return Boolean(cfg?.enabled && cfg.lockOnStartup);
+  });
+  const lastHiddenAtRef = useRef<number>(0);
+
+  const handleSavePrivacyConfig = useCallback((nextCfg: PrivacyLockConfig | null) => {
+    setPrivacyLockConfig(nextCfg);
+    savePrivacyLockConfig(nextCfg);
+    if (!nextCfg?.enabled) {
+      setIsAppLocked(false);
+    }
+  }, []);
+
+  const handleLockAppNow = useCallback(() => {
+    if (!privacyLockConfig?.enabled) {
+      setPrivacyLockDialogOpen(true);
+      return;
+    }
+    fireTaptic('lock');
+    setMobileTopbarOpen(false);
+    setIsAppLocked(true);
+  }, [fireTaptic, privacyLockConfig]);
+
+  useEffect(() => {
+    if (!privacyLockConfig?.enabled) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        lastHiddenAtRef.current = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        if (shouldAutoLock(lastHiddenAtRef.current, Date.now(), privacyLockConfig.autoLockMinutes)) {
+          setIsAppLocked(true);
+        }
+        lastHiddenAtRef.current = 0;
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [privacyLockConfig]);
+
   const navigateToView = useCallback(
     (target: HubView, forcedDir?: 'forward' | 'backward' | 'tab') => {
       setMobileTopbarOpen(false);
       if (target === activeView) return;
+      fireTaptic('tap');
       const dir: 'forward' | 'backward' | 'none' =
         forcedDir === 'tab'
           ? 'none'
@@ -198,7 +277,7 @@ export const App: React.FC = () => {
         stageRef.current?.focus({ preventScroll: true });
       });
     },
-    [activeView]
+    [activeView, fireTaptic]
   );
 
   useEffect(() => {
@@ -278,6 +357,7 @@ export const App: React.FC = () => {
   });
 
   const toggleStealth = useCallback(() => {
+    fireTaptic('toggle');
     setIsStealth((prev) => {
       const next = !prev;
       try {
@@ -287,12 +367,13 @@ export const App: React.FC = () => {
       }
       return next;
     });
-  }, []);
+  }, [fireTaptic]);
 
   const [spotlightOpen, setSpotlightOpen] = useState(false);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isAppLocked) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSpotlightOpen((prev) => !prev);
@@ -317,13 +398,19 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (e.shiftKey && e.key.toLowerCase() === 'l' && privacyLockConfig?.enabled) {
+        e.preventDefault();
+        handleLockAppNow();
+        return;
+      }
+
       if (e.key.toLowerCase() !== 'b') return;
       e.preventDefault();
       toggleStealth();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [toggleStealth]);
+  }, [handleLockAppNow, isAppLocked, privacyLockConfig, toggleStealth]);
 
   // Schedule dataset
   const defaultDataset = useMemo(
@@ -521,6 +608,7 @@ export const App: React.FC = () => {
   const toggleQuranRoutine = (routineId: QuranRoutineItem['id'], dateKey: string = jakartaNow.isoDate) => {
     const currentlyChecked = Boolean(quranChecks[dateKey]?.[routineId]);
     const nextCompleted = !currentlyChecked;
+    fireTaptic(nextCompleted ? 'success' : 'tap');
 
     setQuranChecks((prev) => {
       const dayRecord = prev[dateKey] || {};
@@ -1137,13 +1225,14 @@ export const App: React.FC = () => {
   );
 
   const handleSelectSkyMode = useCallback((nextMode: SkyAtmosphereMode) => {
+    fireTaptic('toggle');
     setSkyMode(nextMode);
     try {
       localStorage.setItem(SKY_ATMOSPHERE_STORAGE_KEY, nextMode);
     } catch {
       // Ignore storage error
     }
-  }, []);
+  }, [fireTaptic]);
 
   const loadWeatherSummary = useCallback(
     async (forceRefresh = false) => {
@@ -1444,6 +1533,15 @@ export const App: React.FC = () => {
           navigateToView('home');
           setSkyPickerOpen(true);
           break;
+        case 'open_privacy_lock':
+          setPrivacyLockDialogOpen(true);
+          break;
+        case 'lock_app_now':
+          handleLockAppNow();
+          break;
+        case 'toggle_taptic':
+          handleToggleTaptic();
+          break;
       }
     },
     [
@@ -1571,6 +1669,50 @@ export const App: React.FC = () => {
                 <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                   <circle cx="9" cy="9" r="5.5" stroke="currentColor" strokeWidth="1.7" />
                   <path d="M13.2 13.2L17 17" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+                </svg>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleTaptic}
+                aria-pressed={tapticEnabled}
+                aria-label={tapticEnabled ? 'Taptic Engine aktif, ketuk untuk matikan' : 'Taptic Engine mati, ketuk untuk aktifkan'}
+                title={tapticEnabled ? 'Taptic Engine: Aktif (Getar & Klik)' : 'Taptic Engine: Mati'}
+                className="ios-round-btn"
+              >
+                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <rect x="7" y="4.2" width="6" height="11.6" rx="1.8" stroke="currentColor" strokeWidth="1.6" />
+                  <path
+                    d="M4.2 7.2C3.3 8.8 3.3 11.2 4.2 12.8M15.8 7.2C16.7 8.8 16.7 11.2 15.8 12.8"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  fireTaptic('tap');
+                  setPrivacyLockDialogOpen(true);
+                }}
+                aria-pressed={Boolean(privacyLockConfig?.enabled)}
+                aria-label={
+                  privacyLockConfig?.enabled
+                    ? 'Pengaturan Kunci Biometrik & PIN Privasi (Aktif)'
+                    : 'Aktifkan Kunci Biometrik & PIN Privasi'
+                }
+                title={
+                  privacyLockConfig?.enabled
+                    ? 'Kunci Privasi: Aktif (Shift+L untuk mengunci)'
+                    : 'Kunci Biometrik & PIN Privasi'
+                }
+                className="ios-round-btn"
+              >
+                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <rect x="4.5" y="9" width="11" height="8" rx="2.2" stroke="currentColor" strokeWidth="1.6" />
+                  <path d="M7 9V6.8C7 5.1 8.3 3.8 10 3.8C11.7 3.8 13 5.1 13 6.8V9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                 </svg>
               </button>
 
@@ -1751,6 +1893,45 @@ export const App: React.FC = () => {
                     </svg>
                   )}
                   <span>Tema</span>
+                </button>
+
+                <button
+                  type="button"
+                  tabIndex={mobileTopbarOpen ? 0 : -1}
+                  onClick={handleToggleTaptic}
+                  aria-pressed={tapticEnabled}
+                  style={{ '--idx': 5 } as React.CSSProperties}
+                  className="ios-mobile-action-btn"
+                >
+                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <rect x="7" y="4.2" width="6" height="11.6" rx="1.8" stroke="currentColor" strokeWidth="1.6" />
+                    <path
+                      d="M4.2 7.2C3.3 8.8 3.3 11.2 4.2 12.8M15.8 7.2C16.7 8.8 16.7 11.2 15.8 12.8"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <span>Taptic</span>
+                </button>
+
+                <button
+                  type="button"
+                  tabIndex={mobileTopbarOpen ? 0 : -1}
+                  onClick={() => {
+                    fireTaptic('tap');
+                    setMobileTopbarOpen(false);
+                    setPrivacyLockDialogOpen(true);
+                  }}
+                  aria-pressed={Boolean(privacyLockConfig?.enabled)}
+                  style={{ '--idx': 6 } as React.CSSProperties}
+                  className="ios-mobile-action-btn"
+                >
+                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <rect x="4.5" y="9" width="11" height="8" rx="2.2" stroke="currentColor" strokeWidth="1.6" />
+                    <path d="M7 9V6.8C7 5.1 8.3 3.8 10 3.8C11.7 3.8 13 5.1 13 6.8V9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                  </svg>
+                  <span>{privacyLockConfig?.enabled ? 'Terkunci' : 'Kunci'}</span>
                 </button>
               </div>
             </div>
@@ -3354,6 +3535,25 @@ export const App: React.FC = () => {
         quranTotalCount={QURAN_ROUTINES.length}
         todayLabel={formatDateIdLong(jakartaNow.isoDate)}
       />
+
+      <PrivacyLockDialog
+        open={privacyLockDialogOpen}
+        onClose={() => setPrivacyLockDialogOpen(false)}
+        config={privacyLockConfig}
+        onSaveConfig={handleSavePrivacyConfig}
+        onLockNow={handleLockAppNow}
+        onTriggerTaptic={fireTaptic}
+      />
+
+      {isAppLocked && privacyLockConfig?.enabled ? (
+        <PrivacyLockScreen
+          config={privacyLockConfig}
+          timeLabel={jakartaNow.timeLabel}
+          dateLabel={formatDateIdShort(jakartaNow.isoDate)}
+          onUnlocked={() => setIsAppLocked(false)}
+          onTriggerTaptic={fireTaptic}
+        />
+      ) : null}
     </>
   );
 };

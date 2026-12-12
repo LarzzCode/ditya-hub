@@ -63,6 +63,8 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/imageDropUtils.ts',
     'src/lib/rainRadar.ts',
     'src/lib/skyAtmosphere.ts',
+    'src/lib/tapticEngine.ts',
+    'src/lib/privacyLock.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -82,6 +84,8 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/WeatherIcon.tsx',
     'src/components/WeatherRadarDialog.tsx',
     'src/components/LiveSkyAtmosphere.tsx',
+    'src/components/PrivacyLockDialog.tsx',
+    'src/components/PrivacyLockScreen.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -105,6 +109,8 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/imageDropUtils.ts',
     'src/lib/rainRadar.ts',
     'src/lib/skyAtmosphere.ts',
+    'src/lib/tapticEngine.ts',
+    'src/lib/privacyLock.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -123,6 +129,8 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/WeatherIcon.tsx',
     'src/components/WeatherRadarDialog.tsx',
     'src/components/LiveSkyAtmosphere.tsx',
+    'src/components/PrivacyLockDialog.tsx',
+    'src/components/PrivacyLockScreen.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -1616,6 +1624,57 @@ test('resolveSkyAtmosphere maps WIB hours, weather scenes, and manual overrides 
 
     const offState = skyMod.resolveSkyAtmosphere(12 * 60, 'rain', 'off');
     assert.equal(offState.active, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('privacyLock hashes/verifies salted PINs, enforces auto-lock, and tapticEngine returns valid patterns', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-priv-'));
+  try {
+    await transpileTsToTempDir(['src/lib/privacyLock.ts', 'src/lib/tapticEngine.ts'], tmpDir);
+    const privMod = await import(pathToFileURL(path.join(tmpDir, 'privacyLock.mjs')).href);
+    const tapticMod = await import(pathToFileURL(path.join(tmpDir, 'tapticEngine.mjs')).href);
+
+    assert.equal(privMod.isValidPinFormat('1234'), true);
+    assert.equal(privMod.isValidPinFormat('123456'), true);
+    assert.equal(privMod.isValidPinFormat('123'), false);
+    assert.equal(privMod.isValidPinFormat('12a4'), false);
+
+    const saltA = privMod.generateRandomHex(16);
+    const saltB = privMod.generateRandomHex(16);
+    assert.equal(saltA.length, 32);
+    assert.notEqual(saltA, saltB);
+
+    const hashA = await privMod.hashPinWithSalt('2468', saltA);
+    const hashB = await privMod.hashPinWithSalt('2468', saltB);
+    assert.equal(hashA.length, 64);
+    assert.notEqual(hashA, hashB);
+
+    const cfg = {
+      enabled: true,
+      pinHash: hashA,
+      pinSalt: saltA,
+      pinLength: 4,
+      biometricCredentialId: null,
+      biometricLabel: 'Sidik Jari / Windows Hello',
+      autoLockMinutes: 5,
+      lockOnStartup: true,
+    };
+
+    assert.equal(await privMod.verifyPinAgainstConfig('2468', cfg), true);
+    assert.equal(await privMod.verifyPinAgainstConfig('9999', cfg), false);
+
+    const baseMs = 1_700_000_000_000;
+    assert.equal(privMod.shouldAutoLock(baseMs, baseMs + 10 * 60_000, 0), false);
+    assert.equal(privMod.shouldAutoLock(baseMs, baseMs + 2 * 60_000, 5), false);
+    assert.equal(privMod.shouldAutoLock(baseMs, baseMs + 5 * 60_000, 5), true);
+
+    for (const kind of ['tap', 'toggle', 'success', 'lock', 'error']) {
+      const pat = tapticMod.getHapticPattern(kind);
+      assert.ok(typeof pat === 'number' || Array.isArray(pat));
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

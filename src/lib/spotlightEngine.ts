@@ -30,7 +30,10 @@ export type SpotlightAction =
   | { type: 'open_standby' }
   | { type: 'focus_uptime' }
   | { type: 'open_telegram_bot' }
-  | { type: 'toggle_sky_picker' };
+  | { type: 'toggle_sky_picker' }
+  | { type: 'open_privacy_lock' }
+  | { type: 'lock_app_now' }
+  | { type: 'toggle_taptic' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -363,6 +366,33 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
         });
       }
     }
+  }
+
+  if (/(kunci|lock|pin|sidik jari|biometrik|fingerprint|windows hello|privasi)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-privacy-lock',
+      title: 'Kunci Biometrik & PIN Privasi',
+      subtitle: 'Atur kunci sidik jari HP, Windows Hello, atau PIN cadangan',
+      badge: 'Privasi',
+      action: { type: 'open_privacy_lock' },
+    });
+    addUnique(results, seen, {
+      id: 'sys-lock-now',
+      title: 'Kunci Ditya Hub Sekarang',
+      subtitle: 'Langsung tampilkan layar kunci privasi (Shift+L)',
+      badge: 'Privasi',
+      action: { type: 'lock_app_now' },
+    });
+  }
+
+  if (/(taptic|haptic|getar|suara klik|sound)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-taptic',
+      title: 'Mesin iOS Taptic Engine (Haptic & Klik)',
+      subtitle: 'Hidupkan atau matikan getar halus dan suara klik organik',
+      badge: 'Taptic',
+      action: { type: 'toggle_taptic' },
+    });
   }
 
   if (/(langit|atmosfer|wallpaper|senja|bintang|fajar|sky)/.test(q)) {
