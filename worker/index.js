@@ -18,6 +18,8 @@ const HANDOFF_KV_KEY = 'ditya_handoff_items_v1';
 const UPTIME_TARGETS_KV_KEY = 'ditya_uptime_targets_v1';
 const UPTIME_HISTORY_KV_KEY = 'ditya_uptime_history_v2';
 const UPTIME_ALERTS_KV_KEY = 'ditya_uptime_alerts_v2';
+const PRIVACY_LOCK_KV_KEY = 'ditya_privacy_lock_v1';
+const VALID_AUTO_LOCK_MINUTES = new Set([-1, 0, 1, 5, 15]);
 const TG_DEDUP_KV_PREFIX = 'tg_dedup_';
 const MAX_SHORTCUTS = 24;
 const MAX_HANDOFF_ITEMS = 30;
@@ -2252,6 +2254,86 @@ export async function handleTelegramWebhookSetupRequest(request, env, fetchImpl 
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+export async function handlePrivacyLockRequest(request, env) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  if (request.method === 'GET') {
+    const rawStored = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json');
+    const config =
+      rawStored &&
+      typeof rawStored === 'object' &&
+      rawStored.enabled === true &&
+      typeof rawStored.pinHash === 'string' &&
+      typeof rawStored.pinSalt === 'string'
+        ? rawStored
+        : null;
+    return jsonResponse({ config }, 200, request);
+  }
+
+  if (request.method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    const pinHash = typeof body?.pinHash === 'string' ? body.pinHash.trim().toLowerCase() : '';
+    const pinSalt = typeof body?.pinSalt === 'string' ? body.pinSalt.trim().toLowerCase() : '';
+    const pinLength = Number(body?.pinLength);
+    const autoLockRaw = Number(body?.autoLockMinutes);
+    const autoLockMinutes = VALID_AUTO_LOCK_MINUTES.has(autoLockRaw) ? autoLockRaw : -1;
+    const lockOnStartup = body?.lockOnStartup !== false;
+
+    if (!/^[0-9a-f]{64}$/.test(pinHash) || !/^[0-9a-f]{16,64}$/.test(pinSalt)) {
+      return jsonResponse({ error: 'Format hash atau salt PIN tidak valid' }, 400, request);
+    }
+    if (!Number.isInteger(pinLength) || pinLength < 4 || pinLength > 6) {
+      return jsonResponse({ error: 'Panjang PIN harus antara 4 sampai 6 angka' }, 400, request);
+    }
+
+    const savedConfig = {
+      enabled: true,
+      pinHash,
+      pinSalt,
+      pinLength,
+      autoLockMinutes,
+      lockOnStartup,
+      updatedAt: new Date().toISOString(),
+    };
+    await env.DITYA_SYNC_KV.put(PRIVACY_LOCK_KV_KEY, JSON.stringify(savedConfig));
+    return jsonResponse({ ok: true, config: savedConfig }, 200, request);
+  }
+
+  if (request.method === 'DELETE') {
+    if (typeof env.DITYA_SYNC_KV.delete === 'function') {
+      await env.DITYA_SYNC_KV.delete(PRIVACY_LOCK_KV_KEY);
+    } else {
+      await env.DITYA_SYNC_KV.put(
+        PRIVACY_LOCK_KV_KEY,
+        JSON.stringify({ enabled: false, updatedAt: new Date().toISOString() })
+      );
+    }
+    return jsonResponse({ ok: true, config: null }, 200, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -2272,6 +2354,9 @@ export default {
     }
     if (url.pathname === '/api/uptime') {
       return handleUptimeRequest(request, env);
+    }
+    if (url.pathname === '/api/privacy-lock') {
+      return handlePrivacyLockRequest(request, env);
     }
     if (url.pathname === '/api/telegram-briefing') {
       return handleTelegramBriefingRequest(request, env);

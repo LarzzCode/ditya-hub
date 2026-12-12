@@ -3522,3 +3522,50 @@ li {
   font-weight: 700;
   color: var(--text-secondary);
 }
+
+/* Native Pull-to-Refresh Pill Indicator (Zero backdrop-filter) */
+.dh-ptr-indicator {
+  margin-block-start: 0.65rem;
+  margin-inline: auto;
+  width: fit-content;
+  max-inline-size: 100%;
+  padding: 0.38rem 0.85rem;
+  border-radius: var(--radius-capsule);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-control);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  transition: transform 180ms var(--spring-snappy), border-color 140ms ease, color 140ms ease;
+}
+
+.dh-ptr-indicator[data-ready="true"] {
+  border-color: var(--cobalt-solid);
+  color: var(--cobalt-tint-text);
+  background: var(--cobalt-tint-bg);
+}
+
+.dh-ptr-spinner {
+  inline-size: 14px;
+  block-size: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--cobalt-tint-border);
+  border-top-color: var(--cobalt-solid);
+  flex-shrink: 0;
+}
+
+@keyframes dh-ptr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dh-ptr-spinner {
+    animation: dh-ptr-spin 680ms linear infinite;
+  }
+}

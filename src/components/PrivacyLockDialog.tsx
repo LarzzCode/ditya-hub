@@ -16,16 +16,17 @@ interface PrivacyLockDialogProps {
   open: boolean;
   onClose: () => void;
   config: PrivacyLockConfig | null;
-  onSaveConfig: (next: PrivacyLockConfig | null) => void;
+  onSaveConfig: (next: PrivacyLockConfig | null) => Promise<void>;
   onLockNow: () => void;
   onTriggerTaptic: (kind: TapticKind) => void;
 }
 
 const AUTO_LOCK_OPTIONS: ReadonlyArray<{ minutes: AutoLockMinutes; label: string }> = [
-  { minutes: 0, label: 'Manual' },
+  { minutes: -1, label: 'Langsung (Pindah Tab)' },
   { minutes: 1, label: '1 mnt' },
   { minutes: 5, label: '5 mnt' },
   { minutes: 15, label: '15 mnt' },
+  { minutes: 0, label: 'Manual' },
 ];
 
 export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
@@ -92,18 +93,22 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
         pinSalt,
         pinLength: pin.length,
         biometricCredentialId: null,
-        biometricLabel: 'Sidik Jari / Windows Hello',
-        autoLockMinutes: 5,
+        biometricLabel: 'Sidik Jari / Face ID / Windows Hello',
+        autoLockMinutes: -1,
         lockOnStartup: true,
       };
-      onSaveConfig(nextCfg);
+      await onSaveConfig(nextCfg);
       onTriggerTaptic('success');
       setPin('');
       setConfirmPin('');
-      setNoticeMsg('Kunci privasi aktif. Anda juga dapat mendaftarkan biometrik perangkat.');
-    } catch {
+      setNoticeMsg('Kunci privasi aktif dan PIN tersinkron lintas perangkat.');
+    } catch (err) {
       onTriggerTaptic('error');
-      setErrorMsg('Gagal menyimpan konfigurasi PIN di browser.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyinkronkan konfigurasi kunci ke cloud.'
+      );
     } finally {
       setBusy(false);
     }
@@ -116,12 +121,12 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
     setNoticeMsg(null);
     try {
       const res = await registerBiometricPasskey();
-      onSaveConfig({
+      await onSaveConfig({
         ...config,
         biometricCredentialId: res.credentialId,
       });
       onTriggerTaptic('success');
-      setNoticeMsg('Sidik jari / Windows Hello berhasil terdaftar untuk membuka Ditya Hub.');
+      setNoticeMsg('Sidik jari / Face ID / Windows Hello aktif untuk perangkat ini.');
     } catch (err) {
       onTriggerTaptic('error');
       setErrorMsg(
@@ -134,32 +139,42 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
     }
   };
 
-  const handleRemoveBiometric = () => {
+  const handleRemoveBiometric = async () => {
     if (!config) return;
     onTriggerTaptic('toggle');
-    onSaveConfig({
+    await onSaveConfig({
       ...config,
       biometricCredentialId: null,
     });
-    setNoticeMsg('Biometrik dihapus. Pembukaan kunci tetap memakai PIN.');
+    setNoticeMsg('Biometrik perangkat ini dihapus. Kunci PIN tetap aktif lintas perangkat.');
   };
 
-  const handleChangeAutoLock = (minutes: AutoLockMinutes) => {
+  const handleChangeAutoLock = async (minutes: AutoLockMinutes) => {
     if (!config) return;
     onTriggerTaptic('tap');
-    onSaveConfig({
-      ...config,
-      autoLockMinutes: minutes,
-    });
+    setErrorMsg(null);
+    try {
+      await onSaveConfig({
+        ...config,
+        autoLockMinutes: minutes,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui mode auto-lock.');
+    }
   };
 
-  const handleToggleStartupLock = () => {
+  const handleToggleStartupLock = async () => {
     if (!config) return;
     onTriggerTaptic('toggle');
-    onSaveConfig({
-      ...config,
-      lockOnStartup: !config.lockOnStartup,
-    });
+    setErrorMsg(null);
+    try {
+      await onSaveConfig({
+        ...config,
+        lockOnStartup: !config.lockOnStartup,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui pengaturan startup.');
+    }
   };
 
   const handleDisableLock = async (e: React.FormEvent) => {
@@ -173,11 +188,19 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
       setErrorMsg('PIN saat ini salah. Kunci privasi tidak dinonaktifkan.');
       return;
     }
-    onSaveConfig(null);
-    onTriggerTaptic('toggle');
-    setDisablePin('');
-    setShowDisableForm(false);
-    setNoticeMsg('Kunci privasi berhasil dinonaktifkan.');
+    setBusy(true);
+    try {
+      await onSaveConfig(null);
+      onTriggerTaptic('toggle');
+      setDisablePin('');
+      setShowDisableForm(false);
+      setNoticeMsg('Kunci privasi berhasil dinonaktifkan di semua perangkat.');
+    } catch (err) {
+      onTriggerTaptic('error');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menonaktifkan kunci di cloud.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const hwBadgeClass =
@@ -186,21 +209,25 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
     hardwareReady === null
       ? 'Memeriksa sensor...'
       : hardwareReady
-      ? 'Sidik Jari / Windows Hello Siap'
-      : 'Mode PIN Perangkat';
+      ? 'Sidik Jari / Face ID / Windows Hello Siap'
+      : 'Mode PIN Lintas Perangkat';
 
   return (
     <NativeDialog
       open={open}
       onClose={onClose}
       title="Kunci Biometrik & PIN Privasi"
-      subtitle="Amankan saldo Lar Finance, Ditya Drop, dan kontrol pribadi dengan kunci layar perangkat."
+      subtitle="PIN sama di semua perangkat (HP & Laptop), plus Face ID / Sidik Jari / Windows Hello per perangkat."
     >
       <div className="dh-state-box" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.45rem' }}>
           <span style={{ fontSize: '0.88rem', fontWeight: 740 }}>Status Keamanan Layar</span>
           <span className={`badge ${hwBadgeClass}`}>{hwBadgeText}</span>
         </div>
+
+        <p className="dh-person-sub" style={{ margin: 0 }}>
+          PIN tersinkron otomatis ke semua perangkat (HP &amp; Laptop) via Cloudflare KV. Secara default web langsung terkunci saat pindah tab atau aplikasi.
+        </p>
 
         {noticeMsg ? (
           <div className="dh-person-sub" role="status" style={{ color: 'var(--emerald-tint-text)', fontWeight: 650 }}>
@@ -216,10 +243,6 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
 
         {!config?.enabled ? (
           <form onSubmit={(e) => void handleEnableLock(e)} style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-            <p className="dh-person-sub" style={{ margin: 0 }}>
-              Buat PIN 4 sampai 6 angka terlebih dahulu. Setelah aktif, Anda bisa menghubungkan Sidik Jari HP atau Windows Hello.
-            </p>
-
             <div className="dh-quicklinks-form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
               <div className="dh-field">
                 <label htmlFor={pinId} className="dh-label">
@@ -285,12 +308,12 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
                   onClick={() => void handleRegisterBiometric()}
                   className="dh-btn"
                 >
-                  {busy ? 'Memindai...' : 'Daftarkan Sidik Jari / Windows Hello'}
+                  {busy ? 'Memindai...' : 'Daftarkan Face ID / Sidik Jari'}
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={handleRemoveBiometric}
+                  onClick={() => void handleRemoveBiometric()}
                   className="dh-btn"
                 >
                   Hapus Biometrik
@@ -301,19 +324,19 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
             {config.biometricCredentialId ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
                 <span className="badge badge-emerald">Biometrik Aktif</span>
-                <span className="dh-person-sub">Sidik Jari / Windows Hello terhubung.</span>
+                <span className="dh-person-sub">Biometrik perangkat ini siap dipakai.</span>
               </div>
             ) : null}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.38rem' }}>
-              <span className="dh-label">Kunci Otomatis Setelah Ditinggal</span>
+              <span className="dh-label">Kunci Otomatis Saat Pindah Tab / Ditinggal</span>
               <div className="dh-chip-rail">
                 {AUTO_LOCK_OPTIONS.map((opt) => (
                   <button
                     key={opt.minutes}
                     type="button"
                     aria-pressed={config.autoLockMinutes === opt.minutes}
-                    onClick={() => handleChangeAutoLock(opt.minutes)}
+                    onClick={() => void handleChangeAutoLock(opt.minutes)}
                     className="dh-pill-chip"
                   >
                     {opt.label}
@@ -327,7 +350,7 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
               <button
                 type="button"
                 aria-pressed={config.lockOnStartup}
-                onClick={handleToggleStartupLock}
+                onClick={() => void handleToggleStartupLock()}
                 className={`dh-btn ${config.lockOnStartup ? 'dh-btn-primary' : ''}`}
               >
                 {config.lockOnStartup ? 'Aktif' : 'Nonaktif'}
@@ -355,7 +378,7 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
               >
                 <div className="dh-field">
                   <label htmlFor={disablePinId} className="dh-label">
-                    Masukkan PIN Saat Ini untuk Menonaktifkan
+                    Masukkan PIN Saat Ini untuk Menonaktifkan di Semua Perangkat
                   </label>
                   <input
                     id={disablePinId}
@@ -370,8 +393,8 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
                   />
                 </div>
                 <div className="dh-utility-actions">
-                  <button type="submit" className="dh-btn dh-btn-primary">
-                    Konfirmasi Nonaktifkan
+                  <button type="submit" disabled={busy} className="dh-btn dh-btn-primary">
+                    {busy ? 'Memproses...' : 'Konfirmasi Nonaktifkan'}
                   </button>
                   <button
                     type="button"

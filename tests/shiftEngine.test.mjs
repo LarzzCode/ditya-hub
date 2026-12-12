@@ -65,6 +65,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/skyAtmosphere.ts',
     'src/lib/tapticEngine.ts',
     'src/lib/privacyLock.ts',
+    'src/lib/mobileGestures.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -111,6 +112,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/skyAtmosphere.ts',
     'src/lib/tapticEngine.ts',
     'src/lib/privacyLock.ts',
+    'src/lib/mobileGestures.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -1667,14 +1669,128 @@ test('privacyLock hashes/verifies salted PINs, enforces auto-lock, and tapticEng
     assert.equal(await privMod.verifyPinAgainstConfig('9999', cfg), false);
 
     const baseMs = 1_700_000_000_000;
+    assert.equal(privMod.shouldAutoLock(baseMs, baseMs + 50, -1), true);
+    assert.equal(privMod.shouldAutoLock(0, baseMs + 50, -1), false);
     assert.equal(privMod.shouldAutoLock(baseMs, baseMs + 10 * 60_000, 0), false);
     assert.equal(privMod.shouldAutoLock(baseMs, baseMs + 2 * 60_000, 5), false);
     assert.equal(privMod.shouldAutoLock(baseMs, baseMs + 5 * 60_000, 5), true);
+
+    const merged = privMod.mergeCloudWithLocalPrivacyLock(
+      {
+        enabled: true,
+        pinHash: hashB,
+        pinSalt: saltB,
+        pinLength: 4,
+        autoLockMinutes: -1,
+        lockOnStartup: true,
+      },
+      { ...cfg, biometricCredentialId: 'local-cred-xyz' }
+    );
+    assert.equal(merged.pinHash, hashB);
+    assert.equal(merged.biometricCredentialId, 'local-cred-xyz');
+    assert.equal(merged.autoLockMinutes, -1);
+    assert.equal(privMod.mergeCloudWithLocalPrivacyLock(null, cfg), null);
 
     for (const kind of ['tap', 'toggle', 'success', 'lock', 'error']) {
       const pat = tapticMod.getHapticPattern(kind);
       assert.ok(typeof pat === 'number' || Array.isArray(pat));
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Worker /api/privacy-lock syncs salted PIN config across devices and deletes cleanly', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+  const kvStore = new Map();
+  const mockEnv = {
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = kvStore.get(key) ?? null;
+        if (!val) return null;
+        return type === 'json' ? JSON.parse(val) : val;
+      },
+      async put(key, val) {
+        kvStore.set(key, String(val));
+      },
+      async delete(key) {
+        kvStore.delete(key);
+      },
+    },
+  };
+
+  const badRes = await workerMod.handlePrivacyLockRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinHash: 'bad', pinSalt: 'bad', pinLength: 4 }),
+    }),
+    mockEnv
+  );
+  assert.equal(badRes.status, 400);
+
+  const validHash = 'a'.repeat(64);
+  const validSalt = 'b'.repeat(32);
+  const postRes = await workerMod.handlePrivacyLockRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pinHash: validHash,
+        pinSalt: validSalt,
+        pinLength: 4,
+        autoLockMinutes: -1,
+        lockOnStartup: true,
+      }),
+    }),
+    mockEnv
+  );
+  assert.equal(postRes.status, 200);
+
+  const getRes = await workerMod.handlePrivacyLockRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock'),
+    mockEnv
+  );
+  const getJson = await getRes.json();
+  assert.equal(getJson.config.pinHash, validHash);
+  assert.equal(getJson.config.autoLockMinutes, -1);
+
+  const delRes = await workerMod.handlePrivacyLockRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock', {
+      method: 'DELETE',
+    }),
+    mockEnv
+  );
+  assert.equal(delRes.status, 200);
+
+  const getAfter = await workerMod.handlePrivacyLockRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock'),
+    mockEnv
+  );
+  assert.equal((await getAfter.json()).config, null);
+});
+
+test('mobileGestures resolves horizontal tab swipes and pull-to-refresh damping accurately', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-gest-'));
+  try {
+    await transpileTsToTempDir(['src/lib/mobileGestures.ts'], tmpDir);
+    const gestMod = await import(pathToFileURL(path.join(tmpDir, 'mobileGestures.mjs')).href);
+
+    assert.equal(gestMod.resolveSwipeTargetView('home', -120, 12, 220), 'shift');
+    assert.equal(gestMod.resolveSwipeTargetView('home', 120, 10, 220), null);
+    assert.equal(gestMod.resolveSwipeTargetView('tools', -120, 10, 220), null);
+    assert.equal(gestMod.resolveSwipeTargetView('shift', 120, 10, 220), 'home');
+    assert.equal(gestMod.resolveSwipeTargetView('home', -90, 95, 220), null);
+    assert.equal(gestMod.resolveSwipeTargetView('home', -40, 5, 220), null);
+    assert.equal(gestMod.resolveSwipeTargetView('home', -120, 5, 900), null);
+
+    assert.equal(gestMod.computePullRefreshProgress(0).ready, false);
+    assert.equal(gestMod.computePullRefreshProgress(100).ready, false);
+    const readyState = gestMod.computePullRefreshProgress(160);
+    assert.equal(readyState.ready, true);
+    assert.equal(readyState.pullPx, 83);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -101,11 +101,20 @@ import {
   type TapticKind,
 } from './lib/tapticEngine';
 import {
+  deleteCloudPrivacyLockConfig,
+  fetchCloudPrivacyLockConfig,
   loadPrivacyLockConfig,
+  mergeCloudWithLocalPrivacyLock,
+  pushCloudPrivacyLockConfig,
   savePrivacyLockConfig,
   shouldAutoLock,
   type PrivacyLockConfig,
 } from './lib/privacyLock';
+import {
+  computePullRefreshProgress,
+  resolveSwipeTargetView,
+  shouldIgnoreGestureTarget,
+} from './lib/mobileGestures';
 import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
 import { WeatherRadarDialog } from './components/WeatherRadarDialog';
@@ -204,7 +213,7 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Feature #2 (Biometric Privacy Lock): WebAuthn Fingerprint / Windows Hello + Salted PIN
+  // Feature #2 (Biometric Privacy Lock): WebAuthn Face ID / Fingerprint + Cross-Device Cloud PIN
   const [privacyLockConfig, setPrivacyLockConfig] = useState<PrivacyLockConfig | null>(() =>
     loadPrivacyLockConfig()
   );
@@ -214,12 +223,36 @@ export const App: React.FC = () => {
     return Boolean(cfg?.enabled && cfg.lockOnStartup);
   });
   const lastHiddenAtRef = useRef<number>(0);
+  const sessionUnlockedRef = useRef<boolean>(false);
 
-  const handleSavePrivacyConfig = useCallback((nextCfg: PrivacyLockConfig | null) => {
+  const syncPrivacyLockFromCloud = useCallback(async () => {
+    const res = await fetchCloudPrivacyLockConfig();
+    if (!res.reachable) return;
+    const local = loadPrivacyLockConfig();
+    const merged = mergeCloudWithLocalPrivacyLock(res.config, local);
+    setPrivacyLockConfig(merged);
+    savePrivacyLockConfig(merged);
+    if (!merged?.enabled) {
+      setIsAppLocked(false);
+    } else if (merged.lockOnStartup && !sessionUnlockedRef.current) {
+      setIsAppLocked(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncPrivacyLockFromCloud();
+  }, [syncPrivacyLockFromCloud]);
+
+  const handleSavePrivacyConfig = useCallback(async (nextCfg: PrivacyLockConfig | null) => {
     setPrivacyLockConfig(nextCfg);
     savePrivacyLockConfig(nextCfg);
     if (!nextCfg?.enabled) {
+      sessionUnlockedRef.current = true;
       setIsAppLocked(false);
+      await deleteCloudPrivacyLockConfig();
+    } else {
+      sessionUnlockedRef.current = true;
+      await pushCloudPrivacyLockConfig(nextCfg);
     }
   }, []);
 
@@ -229,6 +262,7 @@ export const App: React.FC = () => {
       return;
     }
     fireTaptic('lock');
+    sessionUnlockedRef.current = false;
     setMobileTopbarOpen(false);
     setIsAppLocked(true);
   }, [fireTaptic, privacyLockConfig]);
@@ -236,10 +270,16 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!privacyLockConfig?.enabled) return;
     const onVisibilityChange = () => {
+      if (privacyLockDialogOpen) return;
       if (document.visibilityState === 'hidden') {
         lastHiddenAtRef.current = Date.now();
+        if (privacyLockConfig.autoLockMinutes === -1) {
+          sessionUnlockedRef.current = false;
+          setIsAppLocked(true);
+        }
       } else if (document.visibilityState === 'visible') {
         if (shouldAutoLock(lastHiddenAtRef.current, Date.now(), privacyLockConfig.autoLockMinutes)) {
+          sessionUnlockedRef.current = false;
           setIsAppLocked(true);
         }
         lastHiddenAtRef.current = 0;
@@ -247,7 +287,7 @@ export const App: React.FC = () => {
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [privacyLockConfig]);
+  }, [privacyLockConfig, privacyLockDialogOpen]);
 
   const navigateToView = useCallback(
     (target: HubView, forcedDir?: 'forward' | 'backward' | 'tab') => {
@@ -1578,6 +1618,154 @@ export const App: React.FC = () => {
   const todayQuranRecord = quranChecks[jakartaNow.isoDate] || {};
   const completedQuranTodayCount = QURAN_ROUTINES.filter((r) => Boolean(todayQuranRecord[r.id])).length;
 
+  // Feature #2 (Mobile Gestures): Swipe Left/Right Across 5 Tabs + Pull-to-Refresh + Taptic
+  const [pullPx, setPullPx] = useState(0);
+  const [pullReady, setPullReady] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshStatusText, setRefreshStatusText] = useState<string | null>(null);
+  const touchStartRef = useRef<{
+    x: number;
+    y: number;
+    t: number;
+    atTop: boolean;
+    ignored: boolean;
+  } | null>(null);
+
+  const handleRefreshAllData = useCallback(async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    setRefreshStatusText('Menyegarkan data Ditya Hub...');
+    fireTaptic('toggle');
+    try {
+      await Promise.allSettled([
+        loadWeatherSummary(true),
+        syncQuranFromSharedApi(),
+        loadUptimeStatus(),
+        loadHandoffItems(),
+        loadQuickLinks(),
+        syncPrivacyLockFromCloud(),
+      ]);
+      if (financeConfig) {
+        refreshFinanceSummary(financeConfig);
+      }
+      fireTaptic('success');
+      setRefreshStatusText('Semua data diperbarui');
+      window.setTimeout(() => {
+        setRefreshStatusText(null);
+      }, 1500);
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [
+    financeConfig,
+    fireTaptic,
+    isRefreshing,
+    loadHandoffItems,
+    loadQuickLinks,
+    loadUptimeStatus,
+    loadWeatherSummary,
+    refreshFinanceSummary,
+    syncPrivacyLockFromCloud,
+    syncQuranFromSharedApi,
+  ]);
+
+  const handleShellTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (e.touches.length !== 1) return;
+      if (
+        isAppLocked ||
+        standbyOpen ||
+        privacyLockDialogOpen ||
+        spotlightOpen ||
+        dropDialogOpen ||
+        weatherDialogOpen ||
+        shareDialogOpen ||
+        overlapDialogOpen ||
+        importDialogOpen ||
+        financeDialogOpen ||
+        telegramDialogOpen
+      ) {
+        touchStartRef.current = null;
+        return;
+      }
+      const touch = e.touches[0];
+      touchStartRef.current = {
+        x: touch.clientX,
+        y: touch.clientY,
+        t: Date.now(),
+        atTop: window.scrollY <= 2,
+        ignored: shouldIgnoreGestureTarget(e.target),
+      };
+    },
+    [
+      dropDialogOpen,
+      financeDialogOpen,
+      importDialogOpen,
+      isAppLocked,
+      overlapDialogOpen,
+      privacyLockDialogOpen,
+      shareDialogOpen,
+      spotlightOpen,
+      standbyOpen,
+      telegramDialogOpen,
+      weatherDialogOpen,
+    ]
+  );
+
+  const handleShellTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const start = touchStartRef.current;
+      if (!start || start.ignored || e.touches.length !== 1 || !start.atTop || isRefreshing) {
+        return;
+      }
+      const touch = e.touches[0];
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      if (dy > 8 && Math.abs(dy) > Math.abs(dx) * 1.25 && window.scrollY <= 2) {
+        const res = computePullRefreshProgress(dy);
+        setPullPx(res.pullPx);
+        setPullReady((prev) => {
+          if (!prev && res.ready) fireTaptic('tap');
+          return res.ready;
+        });
+      } else if (pullPx > 0) {
+        setPullPx(0);
+        setPullReady(false);
+      }
+    },
+    [fireTaptic, isRefreshing, pullPx]
+  );
+
+  const handleShellTouchEnd = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const start = touchStartRef.current;
+      touchStartRef.current = null;
+
+      if (pullReady && !isRefreshing) {
+        setPullPx(0);
+        setPullReady(false);
+        void handleRefreshAllData();
+        return;
+      }
+      if (pullPx > 0) {
+        setPullPx(0);
+        setPullReady(false);
+      }
+
+      if (!start || start.ignored || e.changedTouches.length === 0) return;
+      const touch = e.changedTouches[0];
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      const elapsed = Date.now() - start.t;
+
+      const nextView = resolveSwipeTargetView(activeView, dx, dy, elapsed);
+      if (nextView) {
+        navigateToView(nextView);
+      }
+    },
+    [activeView, handleRefreshAllData, isRefreshing, navigateToView, pullPx, pullReady]
+  );
+
   return (
     <>
       <LiveSkyAtmosphere atmosphere={skyAtmosphere} />
@@ -1586,7 +1774,12 @@ export const App: React.FC = () => {
         Lewati ke konten utama
       </a>
 
-      <div className="dh-shell">
+      <div
+        className="dh-shell"
+        onTouchStart={handleShellTouchStart}
+        onTouchMove={handleShellTouchMove}
+        onTouchEnd={handleShellTouchEnd}
+      >
         {/* Liquid Glass Element #1: Floating Top Status Capsule (Dynamic Island Tray on Mobile Portrait) */}
         <header
           ref={topbarRef}
@@ -1939,6 +2132,28 @@ export const App: React.FC = () => {
         </header>
 
         <main id="main-content">
+          {pullPx > 0 || isRefreshing || refreshStatusText ? (
+            <div
+              className="dh-ptr-indicator"
+              data-ready={pullReady ? 'true' : 'false'}
+              role="status"
+              aria-live="polite"
+              style={
+                pullPx > 0
+                  ? { transform: `translate3d(0, ${Math.min(18, Math.round(pullPx * 0.22))}px, 0)` }
+                  : undefined
+              }
+            >
+              {isRefreshing ? <span className="dh-ptr-spinner" aria-hidden="true" /> : null}
+              <span>
+                {refreshStatusText
+                  ? refreshStatusText
+                  : pullReady
+                  ? 'Lepas untuk menyegarkan'
+                  : 'Tarik ke bawah untuk menyegarkan'}
+              </span>
+            </div>
+          ) : null}
           <div ref={stageRef} tabIndex={-1} className="dh-stage-container">
             <div key={activeView} className="dh-view-enter" data-enter-dir={transitionDir}>
             {/* =========================================================
@@ -3550,7 +3765,10 @@ export const App: React.FC = () => {
           config={privacyLockConfig}
           timeLabel={jakartaNow.timeLabel}
           dateLabel={formatDateIdShort(jakartaNow.isoDate)}
-          onUnlocked={() => setIsAppLocked(false)}
+          onUnlocked={() => {
+            sessionUnlockedRef.current = true;
+            setIsAppLocked(false);
+          }}
           onTriggerTaptic={fireTaptic}
         />
       ) : null}

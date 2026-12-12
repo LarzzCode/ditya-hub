@@ -1,6 +1,7 @@
 export const PRIVACY_LOCK_STORAGE_KEY = 'ditya-hub-privacy-lock-v1';
+export const DITYA_PRIVACY_LOCK_API_URL = '/api/privacy-lock';
 
-export type AutoLockMinutes = 0 | 1 | 5 | 15;
+export type AutoLockMinutes = -1 | 0 | 1 | 5 | 15;
 
 export interface PrivacyLockConfig {
   enabled: boolean;
@@ -11,6 +12,16 @@ export interface PrivacyLockConfig {
   biometricLabel: string;
   autoLockMinutes: AutoLockMinutes;
   lockOnStartup: boolean;
+}
+
+export interface CloudPrivacyLockPayload {
+  enabled: boolean;
+  pinHash: string;
+  pinSalt: string;
+  pinLength: number;
+  autoLockMinutes: AutoLockMinutes;
+  lockOnStartup: boolean;
+  updatedAt?: string;
 }
 
 export function isValidPinFormat(pin: string): boolean {
@@ -44,9 +55,17 @@ export function shouldAutoLock(
   nowMs: number,
   autoLockMinutes: AutoLockMinutes
 ): boolean {
+  if (autoLockMinutes === -1) return lastActiveMs > 0;
   if (!autoLockMinutes || autoLockMinutes <= 0) return false;
   if (!Number.isFinite(lastActiveMs) || lastActiveMs <= 0) return false;
   return nowMs - lastActiveMs >= autoLockMinutes * 60_000;
+}
+
+function normalizeAutoLockMinutes(value: unknown): AutoLockMinutes {
+  if (value === -1 || value === 0 || value === 1 || value === 5 || value === 15) {
+    return value;
+  }
+  return -1;
 }
 
 export function loadPrivacyLockConfig(): PrivacyLockConfig | null {
@@ -57,13 +76,6 @@ export function loadPrivacyLockConfig(): PrivacyLockConfig | null {
     if (!parsed || typeof parsed !== 'object' || !parsed.enabled || !parsed.pinHash || !parsed.pinSalt) {
       return null;
     }
-    const autoLock =
-      parsed.autoLockMinutes === 0 ||
-      parsed.autoLockMinutes === 1 ||
-      parsed.autoLockMinutes === 5 ||
-      parsed.autoLockMinutes === 15
-        ? parsed.autoLockMinutes
-        : 5;
     return {
       enabled: true,
       pinHash: String(parsed.pinHash),
@@ -76,8 +88,8 @@ export function loadPrivacyLockConfig(): PrivacyLockConfig | null {
       biometricLabel:
         typeof parsed.biometricLabel === 'string' && parsed.biometricLabel
           ? parsed.biometricLabel
-          : 'Sidik Jari / Windows Hello',
-      autoLockMinutes: autoLock,
+          : 'Sidik Jari / Face ID / Windows Hello',
+      autoLockMinutes: normalizeAutoLockMinutes(parsed.autoLockMinutes),
       lockOnStartup: parsed.lockOnStartup !== false,
     };
   } catch {
@@ -94,6 +106,76 @@ export function savePrivacyLockConfig(cfg: PrivacyLockConfig | null): void {
     localStorage.setItem(PRIVACY_LOCK_STORAGE_KEY, JSON.stringify(cfg));
   } catch {
     // Ignore storage error
+  }
+}
+
+export function mergeCloudWithLocalPrivacyLock(
+  cloud: CloudPrivacyLockPayload | null,
+  local: PrivacyLockConfig | null
+): PrivacyLockConfig | null {
+  if (!cloud || !cloud.enabled || !cloud.pinHash || !cloud.pinSalt) {
+    return null;
+  }
+  return {
+    enabled: true,
+    pinHash: cloud.pinHash,
+    pinSalt: cloud.pinSalt,
+    pinLength: Math.min(6, Math.max(4, Number(cloud.pinLength || 4))),
+    biometricCredentialId: local?.biometricCredentialId ?? null,
+    biometricLabel: local?.biometricLabel || 'Sidik Jari / Face ID / Windows Hello',
+    autoLockMinutes: normalizeAutoLockMinutes(cloud.autoLockMinutes),
+    lockOnStartup: cloud.lockOnStartup !== false,
+  };
+}
+
+export async function fetchCloudPrivacyLockConfig(): Promise<{
+  reachable: boolean;
+  config: CloudPrivacyLockPayload | null;
+}> {
+  try {
+    const res = await fetch(DITYA_PRIVACY_LOCK_API_URL, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      return { reachable: false, config: null };
+    }
+    const data = (await res.json()) as { config?: CloudPrivacyLockPayload | null };
+    return {
+      reachable: true,
+      config: data?.config && data.config.enabled ? data.config : null,
+    };
+  } catch {
+    return { reachable: false, config: null };
+  }
+}
+
+export async function pushCloudPrivacyLockConfig(cfg: PrivacyLockConfig): Promise<void> {
+  const res = await fetch(DITYA_PRIVACY_LOCK_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({
+      pinHash: cfg.pinHash,
+      pinSalt: cfg.pinSalt,
+      pinLength: cfg.pinLength,
+      autoLockMinutes: cfg.autoLockMinutes,
+      lockOnStartup: cfg.lockOnStartup,
+    }),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data?.error || `Gagal menyinkronkan kunci ke cloud (${res.status}).`);
+  }
+}
+
+export async function deleteCloudPrivacyLockConfig(): Promise<void> {
+  const res = await fetch(DITYA_PRIVACY_LOCK_API_URL, {
+    method: 'DELETE',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal menghapus kunci di cloud (${res.status}).`);
   }
 }
 
