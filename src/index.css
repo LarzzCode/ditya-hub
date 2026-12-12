@@ -74,6 +74,7 @@
 
   --spring-out: cubic-bezier(0.22, 1, 0.36, 1);
   --spring-snappy: cubic-bezier(0.16, 1, 0.3, 1);
+  --spring-bouncy: cubic-bezier(0.32, 0.72, 0, 1);
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
 }
 
@@ -181,22 +182,22 @@ li {
 @keyframes view-slide-from-right {
   from {
     opacity: 0;
-    transform: translate3d(16px, 0, 0);
+    transform: translate3d(26px, 0, 0) scale(0.992);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
 @keyframes view-slide-from-left {
   from {
     opacity: 0;
-    transform: translate3d(-16px, 0, 0);
+    transform: translate3d(-26px, 0, 0) scale(0.992);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -211,17 +212,28 @@ li {
   }
 }
 
+.dh-view-enter {
+  will-change: transform, opacity;
+  contain: layout style;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .dh-view-enter[data-enter-dir="forward"] {
-    animation: view-slide-from-right 230ms var(--spring-snappy) both;
+    animation: view-slide-from-right 260ms var(--spring-bouncy) both;
   }
 
   .dh-view-enter[data-enter-dir="backward"] {
-    animation: view-slide-from-left 230ms var(--spring-snappy) both;
+    animation: view-slide-from-left 260ms var(--spring-bouncy) both;
   }
 
   .dh-view-enter[data-enter-dir="none"] {
     animation: view-fade-in 210ms var(--spring-out) both;
+  }
+
+  .dh-view-enter[data-navigated="true"] .stagger-in {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
   }
 
   .dh-panel-swap {
@@ -1779,8 +1791,8 @@ li {
   background: linear-gradient(135deg, var(--cobalt-solid) 0%, var(--violet-solid) 100%);
   z-index: 0;
   pointer-events: none;
-  transform: translate3d(calc(var(--active-idx, 0) * 100%), 0, 0);
-  transition: transform 280ms var(--spring-snappy);
+  transform: translate3d(calc(var(--active-idx, 0) * 100% + var(--drag-shift, 0%)), 0, 0);
+  transition: transform 320ms var(--spring-bouncy);
   will-change: transform;
 }
 
@@ -1807,7 +1819,11 @@ li {
   justify-content: center;
   gap: 0.15rem;
   padding-inline: 0.2rem;
-  transition: color 200ms ease, transform 140ms var(--spring-snappy);
+  transition: color 200ms ease, transform 140ms var(--spring-bouncy);
+}
+
+.ios-dock-btn svg {
+  transition: transform 240ms var(--spring-bouncy);
 }
 
 .ios-dock-btn:active {
@@ -1817,6 +1833,10 @@ li {
 .ios-dock-btn[aria-current="page"] {
   color: #FFFFFF;
   font-weight: 750;
+}
+
+.ios-dock-btn[aria-current="page"] svg {
+  transform: translate3d(0, -1px, 0) scale(1.06);
 }
 
 /* Native <dialog> Smooth Entry & Exit Animations (@starting-style per Modern Web Guidance) */
@@ -3567,5 +3587,339 @@ li {
 @media (prefers-reduced-motion: no-preference) {
   .dh-ptr-spinner {
     animation: dh-ptr-spin 680ms linear infinite;
+  }
+}
+
+/* =========================================================
+   Persistent Dynamic Island Live Activity (Zero backdrop-filter)
+   ========================================================= */
+.dh-island-wrap {
+  margin-block-start: 0.65rem;
+  display: flex;
+  justify-content: center;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.dh-island-shell {
+  inline-size: 100%;
+  max-inline-size: 460px;
+  border-radius: 26px;
+  background: linear-gradient(165deg, var(--bg-surface) 0%, var(--bg-surface-bottom) 100%);
+  border: 1px solid var(--border-control);
+  box-shadow: inset 0 1px 0 var(--specular-edge), 0 10px 26px rgba(4, 8, 22, 0.16);
+  overflow: hidden;
+  transition:
+    max-inline-size 320ms var(--spring-bouncy),
+    border-radius 300ms var(--spring-bouncy),
+    border-color 200ms ease,
+    box-shadow 240ms ease;
+}
+
+.dh-island-shell[data-expanded="true"] {
+  max-inline-size: 560px;
+  border-radius: 24px;
+  box-shadow: inset 0 1px 0 var(--specular-edge), 0 18px 38px rgba(4, 8, 22, 0.26);
+}
+
+.dh-island-shell[data-tone="amber"] {
+  border-color: var(--amber-tint-border);
+}
+
+.dh-island-shell[data-tone="violet"] {
+  border-color: var(--violet-tint-border);
+}
+
+.dh-island-shell[data-tone="emerald"] {
+  border-color: var(--emerald-tint-border);
+}
+
+.dh-island-pill {
+  inline-size: 100%;
+  min-block-size: 44px;
+  padding: 0.42rem 0.65rem 0.42rem 0.78rem;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem;
+  text-align: left;
+}
+
+.dh-island-pill:active {
+  transform: scale(0.99);
+}
+
+.dh-island-left {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+@keyframes dh-island-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.84);
+  }
+}
+
+.dh-island-dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--cobalt-solid);
+  flex-shrink: 0;
+}
+
+.dh-island-dot[data-tone="amber"] {
+  background: var(--amber-tint-border);
+}
+
+.dh-island-dot[data-tone="violet"] {
+  background: var(--violet-solid);
+}
+
+.dh-island-dot[data-tone="emerald"] {
+  background: var(--emerald-tint-border);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dh-island-dot {
+    animation: dh-island-pulse 2s ease-in-out infinite;
+  }
+}
+
+.dh-island-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.dh-island-label {
+  font-size: 0.8rem;
+  font-weight: 710;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dh-island-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.dh-island-badge {
+  padding: 0.16rem 0.52rem;
+  border-radius: var(--radius-capsule);
+  background: var(--cobalt-tint-bg);
+  color: var(--cobalt-tint-text);
+  border: 1px solid var(--cobalt-tint-border);
+  font-size: 0.72rem;
+  font-weight: 760;
+}
+
+.dh-island-badge[data-tone="amber"] {
+  background: var(--amber-tint-bg);
+  color: var(--amber-tint-text);
+  border-color: var(--amber-tint-border);
+}
+
+.dh-island-badge[data-tone="violet"] {
+  background: var(--violet-tint-bg);
+  color: var(--violet-tint-text);
+  border-color: var(--violet-tint-border);
+}
+
+.dh-island-badge[data-tone="emerald"] {
+  background: var(--emerald-tint-bg);
+  color: var(--emerald-tint-text);
+  border-color: var(--emerald-tint-border);
+}
+
+.dh-island-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: transform 280ms var(--spring-bouncy);
+}
+
+.dh-island-shell[data-expanded="true"] .dh-island-chevron {
+  transform: rotate(180deg);
+}
+
+.dh-island-expanded {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 320ms var(--spring-bouncy),
+    opacity 200ms ease;
+}
+
+.dh-island-shell[data-expanded="true"] .dh-island-expanded {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.dh-island-expanded-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.dh-island-body {
+  padding: 0.15rem 0.85rem 0.85rem;
+  border-block-start: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.68rem;
+}
+
+.dh-island-tabs {
+  margin-block-start: 0.55rem;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.35rem;
+  padding: 0.24rem;
+  border-radius: 14px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+}
+
+.dh-island-tab-btn {
+  min-block-size: 36px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.77rem;
+  font-weight: 700;
+  transition: background-color 160ms ease, color 160ms ease, transform 140ms var(--spring-bouncy);
+}
+
+.dh-island-tab-btn[aria-selected="true"] {
+  background: var(--cobalt-solid);
+  color: #FFFFFF;
+}
+
+.dh-island-tab-btn[aria-selected="true"][data-tone="amber"] {
+  background: var(--amber-tint-border);
+  color: #0D1528;
+}
+
+.dh-island-tab-btn[aria-selected="true"][data-tone="violet"] {
+  background: var(--violet-solid);
+  color: #FFFFFF;
+}
+
+.dh-island-tab-btn[aria-selected="true"][data-tone="emerald"] {
+  background: var(--emerald-tint-border);
+  color: #06281E;
+}
+
+.dh-island-detail-card {
+  padding: 0.72rem 0.82rem;
+  border-radius: 16px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+}
+
+.dh-island-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.dh-island-detail-title {
+  font-size: 0.86rem;
+  font-weight: 760;
+  color: var(--text-primary);
+}
+
+.dh-island-detail-pct {
+  font-size: 0.77rem;
+  font-weight: 760;
+  color: var(--text-secondary);
+}
+
+.dh-island-detail-copy {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.dh-island-progress-track {
+  inline-size: 100%;
+  block-size: 6px;
+  border-radius: var(--radius-capsule);
+  background: var(--bg-surface);
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+}
+
+.dh-island-progress-fill {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--cobalt-solid) 0%, var(--violet-solid) 100%);
+  transition: transform 300ms var(--spring-bouncy);
+}
+
+.dh-island-progress-fill[data-tone="amber"] {
+  background: var(--amber-tint-border);
+}
+
+.dh-island-progress-fill[data-tone="violet"] {
+  background: var(--violet-solid);
+}
+
+.dh-island-progress-fill[data-tone="emerald"] {
+  background: var(--emerald-tint-border);
+}
+
+.dh-island-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.dh-island-cta {
+  flex: 1 1 auto;
+}
+
+.dh-island-close {
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dh-island-shell,
+  .dh-island-chevron,
+  .dh-island-expanded,
+  .dh-island-progress-fill,
+  .dh-island-dot {
+    transition-duration: 1ms !important;
+    animation: none !important;
   }
 }

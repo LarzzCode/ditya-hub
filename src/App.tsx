@@ -111,10 +111,16 @@ import {
   type PrivacyLockConfig,
 } from './lib/privacyLock';
 import {
+  computeHorizontalDragOffset,
   computePullRefreshProgress,
   resolveSwipeTargetView,
   shouldIgnoreGestureTarget,
 } from './lib/mobileGestures';
+import {
+  buildLiveActivities,
+  type LiveActivityCtaTarget,
+} from './lib/liveActivity';
+import { DynamicIslandLiveActivity } from './components/DynamicIslandLiveActivity';
 import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
 import { WeatherRadarDialog } from './components/WeatherRadarDialog';
@@ -183,6 +189,8 @@ export const App: React.FC = () => {
   const quranUrlInputId = useId();
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const viewWrapRef = useRef<HTMLDivElement | null>(null);
+  const dockIndicatorRef = useRef<HTMLSpanElement | null>(null);
   const chipScrollerRef = useRef<HTMLDivElement | null>(null);
   const topbarRef = useRef<HTMLElement | null>(null);
 
@@ -190,6 +198,7 @@ export const App: React.FC = () => {
     typeof window !== 'undefined' ? parseHashToView(window.location.hash) : 'home'
   );
   const [transitionDir, setTransitionDir] = useState<'forward' | 'backward' | 'none'>('none');
+  const [hasNavigated, setHasNavigated] = useState(false);
   const [shiftSubTab, setShiftSubTab] = useState<ShiftSubTab>('my_rhythm');
   const [toolFilter, setToolFilter] = useState<ToolCategoryFilter>('ALL');
   const [mobileTopbarOpen, setMobileTopbarOpen] = useState(false);
@@ -298,21 +307,18 @@ export const App: React.FC = () => {
         forcedDir === 'tab'
           ? 'none'
           : forcedDir ||
-            (activeView === 'home'
-              ? 'forward'
-              : target === 'home'
-              ? 'backward'
-              : VIEW_INDEX[target] > VIEW_INDEX[activeView]
-              ? 'forward'
-              : 'backward');
+            (VIEW_INDEX[target] > VIEW_INDEX[activeView] ? 'forward' : 'backward');
 
+      setHasNavigated(true);
       setTransitionDir(dir);
       setActiveView(target);
       const nextHash = target === 'home' ? '#home' : `#${target}`;
       if (window.location.hash !== nextHash) {
         window.history.pushState(null, '', nextHash);
       }
-      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      if (window.scrollY > 4) {
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      }
       window.requestAnimationFrame(() => {
         stageRef.current?.focus({ preventScroll: true });
       });
@@ -1618,11 +1624,50 @@ export const App: React.FC = () => {
   const todayQuranRecord = quranChecks[jakartaNow.isoDate] || {};
   const completedQuranTodayCount = QURAN_ROUTINES.filter((r) => Boolean(todayQuranRecord[r.id])).length;
 
-  // Feature #2 (Mobile Gestures): Swipe Left/Right Across 5 Tabs + Pull-to-Refresh + Taptic
+  const liveActivities = useMemo(
+    () =>
+      buildLiveActivities({
+        shiftCode: todayShiftInfo.code,
+        shiftTitle: todayMeta.title,
+        shiftHours: todayMeta.hours,
+        nextUp,
+        minuteOfDay: jakartaNow.minuteOfDay,
+        commuteWeather,
+        quranDoneCount: completedQuranTodayCount,
+        quranTotalCount: QURAN_ROUTINES.length,
+      }),
+    [
+      commuteWeather,
+      completedQuranTodayCount,
+      jakartaNow.minuteOfDay,
+      nextUp,
+      todayMeta.hours,
+      todayMeta.title,
+      todayShiftInfo.code,
+    ]
+  );
+
+  const handleLiveActivityAction = useCallback(
+    (target: LiveActivityCtaTarget) => {
+      if (target === 'shift') {
+        navigateToView('shift');
+      } else if (target === 'quran') {
+        navigateToView('quran');
+      } else if (target === 'weather') {
+        setWeatherDialogOpen(true);
+      }
+    },
+    [navigateToView]
+  );
+
+  // Feature #2 (Mobile Gestures): 60fps Live Swipe Left/Right Across 5 Tabs + Pull-to-Refresh + Taptic
   const [pullPx, setPullPx] = useState(0);
   const [pullReady, setPullReady] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshStatusText, setRefreshStatusText] = useState<string | null>(null);
+  const swipeAxisRef = useRef<'x' | 'y' | null>(null);
+  const swipeRafRef = useRef<number | null>(null);
+  const lastDragOffsetRef = useRef(0);
   const touchStartRef = useRef<{
     x: number;
     y: number;
@@ -1669,6 +1714,41 @@ export const App: React.FC = () => {
     syncQuranFromSharedApi,
   ]);
 
+  const resetSwipeTransforms = useCallback((animateBack: boolean) => {
+    if (swipeRafRef.current !== null) {
+      window.cancelAnimationFrame(swipeRafRef.current);
+      swipeRafRef.current = null;
+    }
+
+    const hadOffset = lastDragOffsetRef.current !== 0;
+    lastDragOffsetRef.current = 0;
+
+    if (viewWrapRef.current) {
+      const el = viewWrapRef.current;
+      if (animateBack && hadOffset) {
+        el.style.transition = 'transform 260ms var(--spring-bouncy), opacity 200ms ease';
+        el.style.transform = 'translate3d(0, 0, 0)';
+        el.style.opacity = '1';
+        window.setTimeout(() => {
+          if (viewWrapRef.current === el) {
+            el.style.transition = '';
+            el.style.transform = '';
+            el.style.opacity = '';
+          }
+        }, 270);
+      } else {
+        el.style.transition = '';
+        el.style.transform = '';
+        el.style.opacity = '';
+      }
+    }
+
+    if (dockIndicatorRef.current) {
+      dockIndicatorRef.current.style.transition = '';
+      dockIndicatorRef.current.style.setProperty('--drag-shift', '0%');
+    }
+  }, []);
+
   const handleShellTouchStart = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       if (e.touches.length !== 1) return;
@@ -1688,6 +1768,12 @@ export const App: React.FC = () => {
         touchStartRef.current = null;
         return;
       }
+      if (swipeRafRef.current !== null) {
+        window.cancelAnimationFrame(swipeRafRef.current);
+        swipeRafRef.current = null;
+      }
+      swipeAxisRef.current = null;
+      lastDragOffsetRef.current = 0;
       const touch = e.touches[0];
       touchStartRef.current = {
         x: touch.clientX,
@@ -1715,35 +1801,73 @@ export const App: React.FC = () => {
   const handleShellTouchMove = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       const start = touchStartRef.current;
-      if (!start || start.ignored || e.touches.length !== 1 || !start.atTop || isRefreshing) {
+      if (!start || start.ignored || e.touches.length !== 1 || isRefreshing) {
         return;
       }
       const touch = e.touches[0];
       const dx = touch.clientX - start.x;
       const dy = touch.clientY - start.y;
-      if (dy > 8 && Math.abs(dy) > Math.abs(dx) * 1.25 && window.scrollY <= 2) {
-        const res = computePullRefreshProgress(dy);
-        setPullPx(res.pullPx);
-        setPullReady((prev) => {
-          if (!prev && res.ready) fireTaptic('tap');
-          return res.ready;
-        });
-      } else if (pullPx > 0) {
-        setPullPx(0);
-        setPullReady(false);
+
+      if (!swipeAxisRef.current) {
+        if (Math.abs(dx) <= 10 && Math.abs(dy) <= 10) {
+          return;
+        }
+        swipeAxisRef.current = Math.abs(dx) > Math.abs(dy) * 1.15 ? 'x' : 'y';
       }
+
+      if (swipeAxisRef.current === 'y') {
+        if (!start.atTop) return;
+        if (dy > 8 && Math.abs(dy) > Math.abs(dx) * 1.25 && window.scrollY <= 2) {
+          const res = computePullRefreshProgress(dy);
+          setPullPx(res.pullPx);
+          setPullReady((prev) => {
+            if (!prev && res.ready) fireTaptic('tap');
+            return res.ready;
+          });
+        } else if (pullPx > 0) {
+          setPullPx(0);
+          setPullReady(false);
+        }
+        return;
+      }
+
+      const offset = computeHorizontalDragOffset(activeView, dx);
+      lastDragOffsetRef.current = offset;
+      if (swipeRafRef.current !== null) {
+        window.cancelAnimationFrame(swipeRafRef.current);
+      }
+      swipeRafRef.current = window.requestAnimationFrame(() => {
+        swipeRafRef.current = null;
+        if (viewWrapRef.current) {
+          viewWrapRef.current.style.transition = 'none';
+          viewWrapRef.current.style.transform = `translate3d(${offset}px, 0, 0)`;
+          viewWrapRef.current.style.opacity = String(
+            Math.max(0.76, 1 - Math.abs(offset) / 420)
+          );
+        }
+        if (dockIndicatorRef.current) {
+          dockIndicatorRef.current.style.transition = 'none';
+          dockIndicatorRef.current.style.setProperty(
+            '--drag-shift',
+            `${(-offset / 170) * 100}%`
+          );
+        }
+      });
     },
-    [fireTaptic, isRefreshing, pullPx]
+    [activeView, fireTaptic, isRefreshing, pullPx]
   );
 
   const handleShellTouchEnd = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       const start = touchStartRef.current;
+      const axis = swipeAxisRef.current;
       touchStartRef.current = null;
+      swipeAxisRef.current = null;
 
       if (pullReady && !isRefreshing) {
         setPullPx(0);
         setPullReady(false);
+        resetSwipeTransforms(false);
         void handleRefreshAllData();
         return;
       }
@@ -1752,7 +1876,10 @@ export const App: React.FC = () => {
         setPullReady(false);
       }
 
-      if (!start || start.ignored || e.changedTouches.length === 0) return;
+      if (!start || start.ignored || e.changedTouches.length === 0 || axis === 'y') {
+        resetSwipeTransforms(true);
+        return;
+      }
       const touch = e.changedTouches[0];
       const dx = touch.clientX - start.x;
       const dy = touch.clientY - start.y;
@@ -1760,11 +1887,32 @@ export const App: React.FC = () => {
 
       const nextView = resolveSwipeTargetView(activeView, dx, dy, elapsed);
       if (nextView) {
+        resetSwipeTransforms(false);
         navigateToView(nextView);
+      } else {
+        resetSwipeTransforms(true);
       }
     },
-    [activeView, handleRefreshAllData, isRefreshing, navigateToView, pullPx, pullReady]
+    [
+      activeView,
+      handleRefreshAllData,
+      isRefreshing,
+      navigateToView,
+      pullPx,
+      pullReady,
+      resetSwipeTransforms,
+    ]
   );
+
+  const handleShellTouchCancel = useCallback(() => {
+    touchStartRef.current = null;
+    swipeAxisRef.current = null;
+    if (pullPx > 0) {
+      setPullPx(0);
+      setPullReady(false);
+    }
+    resetSwipeTransforms(true);
+  }, [pullPx, resetSwipeTransforms]);
 
   return (
     <>
@@ -1779,6 +1927,7 @@ export const App: React.FC = () => {
         onTouchStart={handleShellTouchStart}
         onTouchMove={handleShellTouchMove}
         onTouchEnd={handleShellTouchEnd}
+        onTouchCancel={handleShellTouchCancel}
       >
         {/* Liquid Glass Element #1: Floating Top Status Capsule (Dynamic Island Tray on Mobile Portrait) */}
         <header
@@ -2131,6 +2280,12 @@ export const App: React.FC = () => {
           </div>
         </header>
 
+        <DynamicIslandLiveActivity
+          activities={liveActivities}
+          onAction={handleLiveActivityAction}
+          onTriggerTaptic={fireTaptic}
+        />
+
         <main id="main-content">
           {pullPx > 0 || isRefreshing || refreshStatusText ? (
             <div
@@ -2155,7 +2310,13 @@ export const App: React.FC = () => {
             </div>
           ) : null}
           <div ref={stageRef} tabIndex={-1} className="dh-stage-container">
-            <div key={activeView} className="dh-view-enter" data-enter-dir={transitionDir}>
+            <div
+              ref={viewWrapRef}
+              key={activeView}
+              className="dh-view-enter"
+              data-enter-dir={transitionDir}
+              data-navigated={hasNavigated ? 'true' : 'false'}
+            >
             {/* =========================================================
                 VIEW 0: BERANDA UTAMA (ONLY THE 4 MAIN HUB MODULES!)
                ========================================================= */}
@@ -3535,6 +3696,7 @@ export const App: React.FC = () => {
       {/* Liquid Glass Element #2: Persistent iOS 27 Bottom Dock with Smooth Sliding Pill */}
       <nav className="ios-dock" aria-label="Navigasi ruang utama">
         <span
+          ref={dockIndicatorRef}
           className="ios-dock-indicator"
           style={{ '--active-idx': VIEW_INDEX[activeView] } as React.CSSProperties}
           aria-hidden="true"

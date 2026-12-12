@@ -45,12 +45,28 @@ export function computePullRefreshProgress(
   };
 }
 
+export function computeHorizontalDragOffset(
+  current: SwipeHubView,
+  deltaX: number
+): number {
+  if (!Number.isFinite(deltaX) || Math.abs(deltaX) < 6) {
+    return 0;
+  }
+  const isAtEdge =
+    (current === 'home' && deltaX > 0) ||
+    (current === 'tools' && deltaX < 0);
+  if (isAtEdge) {
+    return Math.max(-36, Math.min(36, Math.round(deltaX * 0.22)));
+  }
+  return Math.max(-110, Math.min(110, Math.round(deltaX * 0.62)));
+}
+
 export function shouldIgnoreGestureTarget(target: EventTarget | null): boolean {
   if (!target || typeof (target as Element).closest !== 'function') return false;
   const el = target as Element;
   return Boolean(
     el.closest(
-      '.dh-chip-scroller, .dh-chip-rail, .dh-tablist, .dh-wx-hourly-strip, .dh-radar-stage, dialog, [role="dialog"], input, textarea, select, [contenteditable="true"]'
+      '.dh-chip-scroller, .dh-chip-rail, .dh-tablist, .dh-wx-hourly-strip, .dh-radar-stage, .dh-island-wrap, dialog, [role="dialog"], input, textarea, select, [contenteditable="true"]'
     )
   );
 }

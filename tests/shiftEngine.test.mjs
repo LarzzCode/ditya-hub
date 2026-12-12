@@ -66,6 +66,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/tapticEngine.ts',
     'src/lib/privacyLock.ts',
     'src/lib/mobileGestures.ts',
+    'src/lib/liveActivity.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -87,6 +88,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/LiveSkyAtmosphere.tsx',
     'src/components/PrivacyLockDialog.tsx',
     'src/components/PrivacyLockScreen.tsx',
+    'src/components/DynamicIslandLiveActivity.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -113,6 +115,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/tapticEngine.ts',
     'src/lib/privacyLock.ts',
     'src/lib/mobileGestures.ts',
+    'src/lib/liveActivity.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -133,6 +136,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/LiveSkyAtmosphere.tsx',
     'src/components/PrivacyLockDialog.tsx',
     'src/components/PrivacyLockScreen.tsx',
+    'src/components/DynamicIslandLiveActivity.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -1791,6 +1795,95 @@ test('mobileGestures resolves horizontal tab swipes and pull-to-refresh damping 
     const readyState = gestMod.computePullRefreshProgress(160);
     assert.equal(readyState.ready, true);
     assert.equal(readyState.pullPx, 83);
+
+    // Horizontal live drag physics + edge rubber-banding
+    assert.equal(gestMod.computeHorizontalDragOffset('home', 3), 0);
+    assert.equal(gestMod.computeHorizontalDragOffset('home', 120), 26); // edge rubber band
+    assert.equal(gestMod.computeHorizontalDragOffset('home', 400), 36); // edge cap
+    assert.equal(gestMod.computeHorizontalDragOffset('tools', -400), -36); // edge cap
+    assert.equal(gestMod.computeHorizontalDragOffset('shift', -100), -62); // normal drag
+    assert.equal(gestMod.computeHorizontalDragOffset('shift', 300), 110); // normal cap
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('buildLiveActivities prioritizes rain alert, active shift countdown, and quran progress cleanly', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-live-act-'));
+  try {
+    await transpileTsToTempDir(['src/lib/shiftEngine.ts', 'src/lib/liveActivity.ts'], tmpDir);
+    const engineMod = await import(pathToFileURL(path.join(tmpDir, 'shiftEngine.mjs')).href);
+    const liveMod = await import(pathToFileURL(path.join(tmpDir, 'liveActivity.mjs')).href);
+
+    // Case 1: Active Shift 1 at 10:00 WIB (240 min remaining) + rainy commute -> rain_alert (100) then shift_countdown (92)
+    const nextUpWork = engineMod.getNextUpAgenda('1', '1', 10 * 60);
+    const rainyActs = liveMod.buildLiveActivities({
+      shiftCode: '1',
+      shiftTitle: 'Shift 1 Pagi',
+      shiftHours: '06:00 - 14:00 WIB',
+      nextUp: nextUpWork,
+      minuteOfDay: 10 * 60,
+      commuteWeather: {
+        locationLabel: 'Pilangsari',
+        current: {
+          tempC: 27.4,
+          feelsLikeC: 30,
+          humidity: 82,
+          windKmh: 12,
+          rainProb: 75,
+          weatherCode: 61,
+          condition: 'Hujan',
+          isDay: true,
+          scene: 'rain',
+        },
+        slots: [
+          {
+            label: 'Pulang S1',
+            timeLabel: '14:00',
+            tempC: 27,
+            rainProb: 80,
+            windKmh: 15,
+            weatherCode: 61,
+            condition: 'Hujan',
+            isDay: true,
+            scene: 'rain',
+            needsRaincoat: true,
+          },
+        ],
+        hourlyForecast: [],
+        needsRaincoat: true,
+        advice: 'Siapkan jas hujan sebelum berangkat',
+        ridingTips: [],
+        fetchedAt: '2026-12-12T10:00:00',
+      },
+      quranDoneCount: 1,
+      quranTotalCount: 3,
+    });
+
+    assert.equal(rainyActs.length, 3);
+    assert.equal(rainyActs[0].id, 'rain_alert');
+    assert.equal(rainyActs[0].tone, 'amber');
+    assert.equal(rainyActs[0].pillBadge, '80%');
+    assert.equal(rainyActs[1].id, 'shift_countdown');
+    assert.equal(rainyActs[1].pillBadge, 'S1');
+
+    // Case 2: Clear weather + evening unfinished Quran + pre-commute Shift 2
+    const nextUpPreShift = engineMod.getNextUpAgenda('2', '2', 12 * 60 + 30);
+    const clearActs = liveMod.buildLiveActivities({
+      shiftCode: '2',
+      shiftTitle: 'Shift 2 Siang',
+      shiftHours: '14:00 - 22:00 WIB',
+      nextUp: nextUpPreShift,
+      minuteOfDay: 12 * 60 + 30,
+      commuteWeather: null,
+      quranDoneCount: 3,
+      quranTotalCount: 3,
+    });
+    assert.equal(clearActs[0].id, 'shift_countdown');
+    const quranItem = clearActs.find((a) => a.id === 'quran_progress');
+    assert.equal(quranItem.tone, 'emerald');
+    assert.equal(quranItem.progressPercent, 100);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
