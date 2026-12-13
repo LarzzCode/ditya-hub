@@ -66,7 +66,7 @@ export function shouldIgnoreGestureTarget(target: EventTarget | null): boolean {
   const el = target as Element;
   return Boolean(
     el.closest(
-      '.dh-chip-scroller, .dh-chip-rail, .dh-tablist, .dh-wx-hourly-strip, .dh-radar-stage, .dh-island-wrap, .dh-stage-window, .dh-stage-capsule, dialog, [role="dialog"], input, textarea, select, [contenteditable="true"]'
+      '.dh-chip-scroller, .dh-chip-rail, .dh-tablist, .dh-wx-hourly-strip, .dh-radar-stage, .dh-island-wrap, dialog, [role="dialog"], input, textarea, select, [contenteditable="true"]'
     )
   );
 }

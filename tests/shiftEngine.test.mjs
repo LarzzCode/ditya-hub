@@ -67,7 +67,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/privacyLock.ts',
     'src/lib/mobileGestures.ts',
     'src/lib/liveActivity.ts',
-    'src/lib/stageManager.ts',
+    'src/lib/lockScreenWidgets.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -90,7 +90,6 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/PrivacyLockDialog.tsx',
     'src/components/PrivacyLockScreen.tsx',
     'src/components/DynamicIslandLiveActivity.tsx',
-    'src/components/StageManagerWorkspace.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -118,7 +117,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/privacyLock.ts',
     'src/lib/mobileGestures.ts',
     'src/lib/liveActivity.ts',
-    'src/lib/stageManager.ts',
+    'src/lib/lockScreenWidgets.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -140,7 +139,6 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/PrivacyLockDialog.tsx',
     'src/components/PrivacyLockScreen.tsx',
     'src/components/DynamicIslandLiveActivity.tsx',
-    'src/components/StageManagerWorkspace.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -1893,59 +1891,85 @@ test('buildLiveActivities prioritizes rain alert, active shift countdown, and qu
   }
 });
 
-test('stageManager resolves embed policies, sub-routes, and ecosystem app launches cleanly', async () => {
+test('lockScreenWidgets builds shift countdown, weather states, and Quran SVG ring geometry accurately', async () => {
   const { pathToFileURL } = await import('node:url');
-  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-stage-'));
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-lockw-'));
   try {
-    await transpileTsToTempDir(
-      ['src/lib/shiftEngine.ts', 'src/lib/ecosystemData.ts', 'src/lib/stageManager.ts'],
-      tmpDir
-    );
-    const stageMod = await import(pathToFileURL(path.join(tmpDir, 'stageManager.mjs')).href);
+    await transpileTsToTempDir(['src/lib/shiftEngine.ts', 'src/lib/lockScreenWidgets.ts'], tmpDir);
+    const engineMod = await import(pathToFileURL(path.join(tmpDir, 'shiftEngine.mjs')).href);
+    const lockMod = await import(pathToFileURL(path.join(tmpDir, 'lockScreenWidgets.mjs')).href);
 
-    assert.equal(
-      stageMod.detectStageEmbedPolicy('https://alquranpwa.wahidityagilar6.workers.dev'),
-      'iframe_ready'
-    );
-    assert.equal(
-      stageMod.detectStageEmbedPolicy('https://ditya-tools.vercel.app/tools/pdf-merge'),
-      'iframe_ready'
-    );
-    assert.equal(
-      stageMod.detectStageEmbedPolicy('https://lar-finance.wahidityagilar6.workers.dev'),
-      'protected_external'
-    );
-
-    const quranRoutes = stageMod.buildStageSubRoutes('quran');
-    assert.equal(quranRoutes.length, 4);
-    assert.ok(quranRoutes.some((r) => r.url.includes('routine=waqiah')));
-
-    const toolRoutes = stageMod.buildStageSubRoutes('tools');
-    assert.equal(toolRoutes.length, 8);
-    assert.ok(toolRoutes.some((r) => r.url.includes('/tools/pdf-merge')));
-
-    const toolLaunch = stageMod.resolveStageLaunch(
-      {
-        appId: 'tools',
-        url: 'https://ditya-tools.vercel.app/tools/pdf-merge',
-        title: 'Ditya Tools • PDF Merge',
+    const nextUpShift2 = engineMod.getNextUpAgenda('2', '2', 16 * 60);
+    const model = lockMod.buildLockScreenWidgetsModel({
+      timeLabel: '16:00',
+      dateLongLabel: 'Minggu, 13 Desember 2026',
+      skyLabel: 'Senja',
+      shiftCode: '2',
+      shiftTitle: 'Shift 2 Siang',
+      shiftHours: '14:00 - 22:00 WIB',
+      nextUp: nextUpShift2,
+      commuteWeather: {
+        locationLabel: 'Pilangsari',
+        current: {
+          tempC: 28.4,
+          feelsLikeC: 31,
+          humidity: 80,
+          windKmh: 10,
+          rainProb: 70,
+          weatherCode: 61,
+          condition: 'Hujan',
+          isDay: true,
+          scene: 'rain',
+        },
+        slots: [],
+        hourlyForecast: [],
+        needsRaincoat: true,
+        advice: 'Siapkan jas hujan sebelum berangkat',
+        ridingTips: [],
+        fetchedAt: '2026-12-13T16:00:00',
       },
-      '',
-      'split_view'
-    );
-    assert.equal(toolLaunch.app.id, 'tools');
-    assert.equal(toolLaunch.app.embedPolicy, 'iframe_ready');
-    assert.equal(toolLaunch.mode, 'split_view');
-
-    const customLaunch = stageMod.resolveStageLaunch({
-      url: 'elearning.ut.ac.id/course/view.php',
-      title: 'Tuton UT',
-      preferredMode: 'slide_over',
+      weatherLoading: false,
+      quranDoneCount: 2,
+      quranTotalCount: 3,
+      quranStreakDays: 4,
     });
-    assert.equal(customLaunch.app.id, 'custom');
-    assert.equal(customLaunch.app.url, 'https://elearning.ut.ac.id/course/view.php');
-    assert.equal(customLaunch.app.embedPolicy, 'protected_external');
-    assert.equal(customLaunch.mode, 'slide_over');
+
+    assert.equal(model.clockDisplay, '16:00');
+    assert.equal(model.atmosphereTag, 'Senja • Pilangsari');
+    assert.equal(model.shiftWidget.badge, 'S2');
+    assert.ok(model.shiftWidget.countdownText.includes('Sisa dinas'));
+    assert.equal(model.weatherWidget.state, 'ready');
+    assert.equal(model.weatherWidget.tone, 'amber');
+    assert.equal(model.weatherWidget.tempAndCond, '28°C • Hujan');
+    assert.equal(model.quranWidget.ratioLabel, '2/3');
+    assert.equal(model.quranWidget.allDone, false);
+    assert.ok(model.quranWidget.ringDashOffset > 0 && model.quranWidget.ringDashOffset < model.quranWidget.ringCircumference);
+
+    // Loading weather fallback + completed Quran streak
+    const nextUpOff = engineMod.getNextUpAgenda('OFF', '1', 21 * 60);
+    const offModel = lockMod.buildLockScreenWidgetsModel({
+      timeLabel: '21:00 WIB',
+      dateLongLabel: 'Senin, 14 Desember 2026',
+      skyLabel: 'Malam Berbintang',
+      shiftCode: 'OFF',
+      shiftTitle: 'Hari Libur Kerja',
+      shiftHours: 'Pemulihan Penuh',
+      nextUp: nextUpOff,
+      commuteWeather: null,
+      weatherLoading: true,
+      quranDoneCount: 3,
+      quranTotalCount: 3,
+      quranStreakDays: 5,
+    });
+
+    assert.equal(offModel.clockDisplay, '21:00');
+    assert.equal(offModel.shiftWidget.badge, 'OFF');
+    assert.equal(offModel.shiftWidget.tone, 'emerald');
+    assert.equal(offModel.weatherWidget.state, 'loading');
+    assert.equal(offModel.weatherWidget.tempAndCond, 'Memuat cuaca...');
+    assert.equal(offModel.quranWidget.allDone, true);
+    assert.equal(offModel.quranWidget.ringDashOffset, 0);
+    assert.equal(offModel.quranWidget.sublabel, 'Streak 5 hari terjaga');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

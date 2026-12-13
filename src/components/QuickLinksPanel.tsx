@@ -12,7 +12,6 @@ interface QuickLinksPanelProps {
     category: QuickLinkCategory;
   }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
-  onOpenInStage?: (title: string, url: string) => void;
   embedded?: boolean;
 }
 
@@ -39,7 +38,6 @@ export const QuickLinksPanel: React.FC<QuickLinksPanelProps> = ({
   onRetry,
   onCreate,
   onDelete,
-  onOpenInStage,
   embedded = false,
 }) => {
   const titleId = useId();
@@ -238,16 +236,6 @@ export const QuickLinksPanel: React.FC<QuickLinksPanelProps> = ({
                   style={{ minBlockSize: '44px', paddingInline: '0.65rem', flexShrink: 0 }}
                 >
                   Hapus
-                </button>
-              ) : onOpenInStage ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenInStage(item.title, item.url)}
-                  aria-label={`Buka ${item.title} di Stage Manager`}
-                  className="dh-btn"
-                  style={{ minBlockSize: '44px', paddingInline: '0.68rem', flexShrink: 0 }}
-                >
-                  Stage
                 </button>
               ) : null}
             </div>
