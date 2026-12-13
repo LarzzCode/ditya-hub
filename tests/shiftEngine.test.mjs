@@ -67,6 +67,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/privacyLock.ts',
     'src/lib/mobileGestures.ts',
     'src/lib/liveActivity.ts',
+    'src/lib/stageManager.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -89,6 +90,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/PrivacyLockDialog.tsx',
     'src/components/PrivacyLockScreen.tsx',
     'src/components/DynamicIslandLiveActivity.tsx',
+    'src/components/StageManagerWorkspace.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -116,6 +118,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/privacyLock.ts',
     'src/lib/mobileGestures.ts',
     'src/lib/liveActivity.ts',
+    'src/lib/stageManager.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -137,6 +140,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/PrivacyLockDialog.tsx',
     'src/components/PrivacyLockScreen.tsx',
     'src/components/DynamicIslandLiveActivity.tsx',
+    'src/components/StageManagerWorkspace.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -1884,6 +1888,64 @@ test('buildLiveActivities prioritizes rain alert, active shift countdown, and qu
     const quranItem = clearActs.find((a) => a.id === 'quran_progress');
     assert.equal(quranItem.tone, 'emerald');
     assert.equal(quranItem.progressPercent, 100);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('stageManager resolves embed policies, sub-routes, and ecosystem app launches cleanly', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-stage-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/shiftEngine.ts', 'src/lib/ecosystemData.ts', 'src/lib/stageManager.ts'],
+      tmpDir
+    );
+    const stageMod = await import(pathToFileURL(path.join(tmpDir, 'stageManager.mjs')).href);
+
+    assert.equal(
+      stageMod.detectStageEmbedPolicy('https://alquranpwa.wahidityagilar6.workers.dev'),
+      'iframe_ready'
+    );
+    assert.equal(
+      stageMod.detectStageEmbedPolicy('https://ditya-tools.vercel.app/tools/pdf-merge'),
+      'iframe_ready'
+    );
+    assert.equal(
+      stageMod.detectStageEmbedPolicy('https://lar-finance.wahidityagilar6.workers.dev'),
+      'protected_external'
+    );
+
+    const quranRoutes = stageMod.buildStageSubRoutes('quran');
+    assert.equal(quranRoutes.length, 4);
+    assert.ok(quranRoutes.some((r) => r.url.includes('routine=waqiah')));
+
+    const toolRoutes = stageMod.buildStageSubRoutes('tools');
+    assert.equal(toolRoutes.length, 8);
+    assert.ok(toolRoutes.some((r) => r.url.includes('/tools/pdf-merge')));
+
+    const toolLaunch = stageMod.resolveStageLaunch(
+      {
+        appId: 'tools',
+        url: 'https://ditya-tools.vercel.app/tools/pdf-merge',
+        title: 'Ditya Tools • PDF Merge',
+      },
+      '',
+      'split_view'
+    );
+    assert.equal(toolLaunch.app.id, 'tools');
+    assert.equal(toolLaunch.app.embedPolicy, 'iframe_ready');
+    assert.equal(toolLaunch.mode, 'split_view');
+
+    const customLaunch = stageMod.resolveStageLaunch({
+      url: 'elearning.ut.ac.id/course/view.php',
+      title: 'Tuton UT',
+      preferredMode: 'slide_over',
+    });
+    assert.equal(customLaunch.app.id, 'custom');
+    assert.equal(customLaunch.app.url, 'https://elearning.ut.ac.id/course/view.php');
+    assert.equal(customLaunch.app.embedPolicy, 'protected_external');
+    assert.equal(customLaunch.mode, 'slide_over');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

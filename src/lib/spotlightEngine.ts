@@ -33,7 +33,12 @@ export type SpotlightAction =
   | { type: 'toggle_sky_picker' }
   | { type: 'open_privacy_lock' }
   | { type: 'lock_app_now' }
-  | { type: 'toggle_taptic' };
+  | { type: 'toggle_taptic' }
+  | {
+      type: 'open_stage_manager';
+      appId: 'quran' | 'tools' | 'finance';
+      mode?: 'slide_over' | 'split_view';
+    };
 
 export interface SpotlightResultItem {
   id: string;
@@ -402,6 +407,30 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
       subtitle: 'Ubah atau pratinjau suasana latar langit Pagi, Siang, Senja, Malam, atau Hujan',
       badge: 'Langit',
       action: { type: 'toggle_sky_picker' },
+    });
+  }
+
+  if (/(stage|slide|split|multitask|melayang|jendela|layar belah|side by side)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-stage-tools',
+      title: 'Stage Manager: Slide-Over Ditya Tools',
+      subtitle: 'Jalankan utilitas PDF, gambar, atau QR melayang di dalam Ditya Hub (Alt+S)',
+      badge: 'Stage',
+      action: { type: 'open_stage_manager', appId: 'tools', mode: 'slide_over' },
+    });
+    addUnique(results, seen, {
+      id: 'sys-stage-quran',
+      title: 'Stage Manager: Slide-Over AlQuran PWA',
+      subtitle: 'Buka AlQuran PWA langsung di jendela mengambang tanpa pindah tab',
+      badge: 'Stage',
+      action: { type: 'open_stage_manager', appId: 'quran', mode: 'slide_over' },
+    });
+    addUnique(results, seen, {
+      id: 'sys-stage-split',
+      title: 'Stage Manager: Mode Split View (Layar Belah)',
+      subtitle: 'Buka jendela aplikasi ekosistem berdampingan di layar besar',
+      badge: 'Split View',
+      action: { type: 'open_stage_manager', appId: 'tools', mode: 'split_view' },
     });
   }
 

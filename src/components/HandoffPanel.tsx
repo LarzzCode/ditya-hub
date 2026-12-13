@@ -20,6 +20,7 @@ interface HandoffPanelProps {
   onToggleStatus: (id: string, status: HandoffStatus) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onClearDone: () => Promise<void>;
+  onOpenInStage?: (title: string, url: string) => void;
   embedded?: boolean;
 }
 
@@ -46,6 +47,7 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
   onToggleStatus,
   onDelete,
   onClearDone,
+  onOpenInStage,
   embedded = false,
 }) => {
   const urlId = useId();
@@ -185,11 +187,20 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
           </div>
 
           <div className="dh-utility-actions">
+            {onOpenInStage ? (
+              <button
+                type="button"
+                onClick={() => onOpenInStage(highlightItem.title, highlightItem.url)}
+                className="dh-btn dh-btn-primary"
+              >
+                Buka di Stage
+              </button>
+            ) : null}
             <a
               href={highlightItem.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="dh-btn dh-btn-primary"
+              className={onOpenInStage ? 'dh-btn' : 'dh-btn dh-btn-primary'}
             >
               Buka Sekarang
             </a>
@@ -357,6 +368,15 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
               </div>
 
               <div className="dh-utility-actions">
+                {onOpenInStage ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenInStage(item.title, item.url)}
+                    className="dh-btn"
+                  >
+                    Stage
+                  </button>
+                ) : null}
                 <a
                   href={item.url}
                   target="_blank"

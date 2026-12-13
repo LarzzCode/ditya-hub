@@ -66,6 +66,7 @@ interface WorkspaceUtilityDeckProps {
     category: QuickLinkCategory;
   }) => Promise<void>;
   onDeleteQuickLink: (id: string) => Promise<void>;
+  onOpenInStage?: (title: string, url: string) => void;
 }
 
 function shortShiftLabel(code: ShiftCode): string {
@@ -112,6 +113,7 @@ const WorkspaceUtilityDeckInner: React.FC<WorkspaceUtilityDeckProps> = ({
   onRetryQuickLinks,
   onCreateQuickLink,
   onDeleteQuickLink,
+  onOpenInStage,
 }) => {
   const currentDevice = useMemo(() => detectCurrentDeviceType(), []);
   const otherDevice: HandoffDevice = currentDevice === 'HP' ? 'Laptop' : 'HP';
@@ -269,11 +271,20 @@ const WorkspaceUtilityDeckInner: React.FC<WorkspaceUtilityDeckProps> = ({
               </div>
             </div>
             <div className="dh-utility-actions" style={{ flexShrink: 0 }}>
+              {onOpenInStage ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenInStage(peekHandoff.title, peekHandoff.url)}
+                  className="dh-btn dh-btn-primary"
+                >
+                  Stage
+                </button>
+              ) : null}
               <a
                 href={peekHandoff.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="dh-btn dh-btn-primary"
+                className={onOpenInStage ? 'dh-btn' : 'dh-btn dh-btn-primary'}
               >
                 Buka
               </a>
@@ -319,6 +330,7 @@ const WorkspaceUtilityDeckInner: React.FC<WorkspaceUtilityDeckProps> = ({
               onToggleStatus={onToggleHandoffStatus}
               onDelete={onDeleteHandoff}
               onClearDone={onClearDoneHandoff}
+              onOpenInStage={onOpenInStage}
             />
           ) : (
             <QuickLinksPanel
@@ -329,6 +341,7 @@ const WorkspaceUtilityDeckInner: React.FC<WorkspaceUtilityDeckProps> = ({
               onRetry={onRetryQuickLinks}
               onCreate={onCreateQuickLink}
               onDelete={onDeleteQuickLink}
+              onOpenInStage={onOpenInStage}
             />
           )}
         </div>

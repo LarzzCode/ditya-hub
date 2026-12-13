@@ -120,7 +120,16 @@ import {
   buildLiveActivities,
   type LiveActivityCtaTarget,
 } from './lib/liveActivity';
+import {
+  buildEcosystemStageApps,
+  resolveStageLaunch,
+  type StageAppDescriptor,
+  type StageAppId,
+  type StageExpandedMode,
+  type StageWindowMode,
+} from './lib/stageManager';
 import { DynamicIslandLiveActivity } from './components/DynamicIslandLiveActivity';
+import { StageManagerWorkspace } from './components/StageManagerWorkspace';
 import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
 import { WeatherRadarDialog } from './components/WeatherRadarDialog';
@@ -202,6 +211,38 @@ export const App: React.FC = () => {
   const [shiftSubTab, setShiftSubTab] = useState<ShiftSubTab>('my_rhythm');
   const [toolFilter, setToolFilter] = useState<ToolCategoryFilter>('ALL');
   const [mobileTopbarOpen, setMobileTopbarOpen] = useState(false);
+
+  // iPadOS 27 Stage Manager (Slide-Over & Split View Workspace)
+  const [stageMode, setStageMode] = useState<StageWindowMode>('closed');
+  const [lastExpandedStageMode, setLastExpandedStageMode] = useState<StageExpandedMode>('slide_over');
+  const [stageApp, setStageApp] = useState<StageAppDescriptor>(() => buildEcosystemStageApps().tools);
+  const externalQuranUrlRef = useRef<string>(DEFAULT_QURAN_WEB_URL);
+
+  const openInStageManager = useCallback(
+    (input: {
+      appId?: StageAppId;
+      url?: string;
+      title?: string;
+      preferredMode?: StageExpandedMode;
+    }) => {
+      const resolved = resolveStageLaunch(input, externalQuranUrlRef.current, stageMode);
+      setStageApp(resolved.app);
+      setLastExpandedStageMode(resolved.mode);
+      setStageMode(resolved.mode);
+      setMobileTopbarOpen(false);
+    },
+    [stageMode]
+  );
+
+  const handleToggleStageManager = useCallback(() => {
+    setMobileTopbarOpen(false);
+    setStageMode((prev) => {
+      if (prev === 'closed' || prev === 'minimized') {
+        return lastExpandedStageMode;
+      }
+      return 'minimized';
+    });
+  }, [lastExpandedStageMode]);
 
   // Feature #3 (iOS Taptic Engine): Haptic Vibration + Organic Web Audio Clicks
   const [tapticEnabled, setTapticEnabled] = useState<boolean>(() => loadTapticEnabled());
@@ -426,15 +467,24 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (
+      const isEditable = Boolean(
         target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 's' && !isEditable) {
+        e.preventDefault();
+        fireTaptic('toggle');
+        handleToggleStageManager();
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditable) {
         return;
       }
 
@@ -456,7 +506,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleLockAppNow, isAppLocked, privacyLockConfig, toggleStealth]);
+  }, [fireTaptic, handleLockAppNow, handleToggleStageManager, isAppLocked, privacyLockConfig, toggleStealth]);
 
   // Schedule dataset
   const defaultDataset = useMemo(
@@ -762,6 +812,7 @@ export const App: React.FC = () => {
     }
     return DEFAULT_QURAN_WEB_URL;
   });
+  externalQuranUrlRef.current = externalQuranUrl;
   const [editingQuranUrl, setEditingQuranUrl] = useState(false);
   const [activeReaderRoutine, setActiveReaderRoutine] = useState<QuranRoutineItem | null>(null);
 
@@ -1588,14 +1639,25 @@ export const App: React.FC = () => {
         case 'toggle_taptic':
           handleToggleTaptic();
           break;
+        case 'open_stage_manager':
+          fireTaptic('tap');
+          openInStageManager({
+            appId: action.appId,
+            preferredMode: action.mode,
+          });
+          break;
       }
     },
     [
       dataset.people,
+      fireTaptic,
       handleCycleScheme,
+      handleLockAppNow,
       handleSendTelegramBriefing,
       handleToggleReminders,
+      handleToggleTaptic,
       navigateToView,
+      openInStageManager,
       toggleStealth,
     ]
   );
@@ -1924,6 +1986,7 @@ export const App: React.FC = () => {
 
       <div
         className="dh-shell"
+        data-stage-split={stageMode === 'split_view' ? 'true' : 'false'}
         onTouchStart={handleShellTouchStart}
         onTouchMove={handleShellTouchMove}
         onTouchEnd={handleShellTouchEnd}
@@ -1974,6 +2037,23 @@ export const App: React.FC = () => {
             </button>
 
             <div className="ios-top-actions">
+              <button
+                type="button"
+                onClick={() => {
+                  fireTaptic('tap');
+                  handleToggleStageManager();
+                }}
+                aria-pressed={stageMode !== 'closed'}
+                aria-label="Buka Stage Manager Slide-Over dan Split View (Alt+S)"
+                title="Stage Manager Slide-Over (Alt+S)"
+                className="ios-round-btn"
+              >
+                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <rect x="2.8" y="4" width="14.4" height="12" rx="2.4" stroke="currentColor" strokeWidth="1.6" />
+                  <path d="M9.5 4.5V15.5" stroke="currentColor" strokeWidth="1.6" />
+                </svg>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setStandbyOpen(true)}
@@ -2274,6 +2354,24 @@ export const App: React.FC = () => {
                     <path d="M7 9V6.8C7 5.1 8.3 3.8 10 3.8C11.7 3.8 13 5.1 13 6.8V9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                   </svg>
                   <span>{privacyLockConfig?.enabled ? 'Terkunci' : 'Kunci'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  tabIndex={mobileTopbarOpen ? 0 : -1}
+                  onClick={() => {
+                    fireTaptic('tap');
+                    handleToggleStageManager();
+                  }}
+                  aria-pressed={stageMode !== 'closed'}
+                  style={{ '--idx': 7 } as React.CSSProperties}
+                  className="ios-mobile-action-btn"
+                >
+                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <rect x="2.8" y="4" width="14.4" height="12" rx="2.4" stroke="currentColor" strokeWidth="1.6" />
+                    <path d="M9.5 4.5V15.5" stroke="currentColor" strokeWidth="1.6" />
+                  </svg>
+                  <span>Stage</span>
                 </button>
               </div>
             </div>
@@ -2673,6 +2771,10 @@ export const App: React.FC = () => {
                   onRetryQuickLinks={() => void loadQuickLinks()}
                   onCreateQuickLink={handleCreateQuickLink}
                   onDeleteQuickLink={handleDeleteQuickLink}
+                  onOpenInStage={(title, url) => {
+                    fireTaptic('tap');
+                    openInStageManager({ url, title });
+                  }}
                 />
               </section>
             ) : null}
@@ -3252,14 +3354,26 @@ export const App: React.FC = () => {
                     <span>Beranda</span>
                   </button>
 
-                  <a
-                    href={LAR_FINANCE_WEB_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="dh-btn dh-btn-primary"
-                  >
-                    Buka App Lar Finance Penuh
-                  </a>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fireTaptic('tap');
+                        openInStageManager({ appId: 'finance' });
+                      }}
+                      className="dh-btn"
+                    >
+                      Stage / Pop-Out
+                    </button>
+                    <a
+                      href={LAR_FINANCE_WEB_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="dh-btn dh-btn-primary"
+                    >
+                      Buka App Lar Finance Penuh
+                    </a>
+                  </div>
                 </div>
 
                 <div className="stagger-in" style={{ '--i': 1, marginBottom: '1.1rem' } as React.CSSProperties}>
@@ -3441,6 +3555,16 @@ export const App: React.FC = () => {
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
                     <button
                       type="button"
+                      onClick={() => {
+                        fireTaptic('tap');
+                        openInStageManager({ appId: 'quran' });
+                      }}
+                      className="dh-btn dh-btn-primary"
+                    >
+                      Slide-Over Stage
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setEditingQuranUrl((v) => !v)}
                       className="dh-btn"
                     >
@@ -3450,7 +3574,7 @@ export const App: React.FC = () => {
                       href={externalQuranUrl || DEFAULT_QURAN_WEB_URL}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="dh-btn dh-btn-primary"
+                      className="dh-btn"
                     >
                       Buka App Quran PWA
                     </a>
@@ -3552,6 +3676,20 @@ export const App: React.FC = () => {
                             >
                               Baca Cepat
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                fireTaptic('tap');
+                                openInStageManager({
+                                  appId: 'quran',
+                                  url: `${(externalQuranUrl || DEFAULT_QURAN_WEB_URL).replace(/\/+$/, '')}/?routine=${routine.queryParam}`,
+                                  title: `AlQuran PWA • ${routine.title}`,
+                                });
+                              }}
+                              className="dh-btn"
+                            >
+                              Slide-Over
+                            </button>
                             <a
                               href={`${(externalQuranUrl || DEFAULT_QURAN_WEB_URL).replace(/\/+$/, '')}/?routine=${routine.queryParam}`}
                               target="_blank"
@@ -3592,14 +3730,26 @@ export const App: React.FC = () => {
                     <span>Beranda</span>
                   </button>
 
-                  <a
-                    href={DITYA_TOOLS_WEB_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="dh-btn dh-btn-primary"
-                  >
-                    Buka Web Ditya Tools Penuh
-                  </a>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fireTaptic('tap');
+                        openInStageManager({ appId: 'tools' });
+                      }}
+                      className="dh-btn dh-btn-primary"
+                    >
+                      Buka di Stage Manager
+                    </button>
+                    <a
+                      href={DITYA_TOOLS_WEB_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="dh-btn"
+                    >
+                      Tab Penuh
+                    </a>
+                  </div>
                 </div>
 
                 <div className="stagger-in" style={{ '--i': 1, marginBottom: '1rem' } as React.CSSProperties}>
@@ -3640,13 +3790,7 @@ export const App: React.FC = () => {
 
                 <div className="dh-tools-grid">
                   {filteredTools.map((tool) => (
-                    <a
-                      key={tool.id}
-                      href={tool.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="dh-tool-card"
-                    >
+                    <div key={tool.id} className="dh-tool-card">
                       <div>
                         <div
                           style={{
@@ -3669,16 +3813,31 @@ export const App: React.FC = () => {
                           {tool.purpose}
                         </p>
                       </div>
-                      <span
-                        style={{
-                          fontSize: '0.82rem',
-                          fontWeight: 700,
-                          color: 'var(--cobalt-tint-text)',
-                        }}
-                      >
-                        Jalankan Tool
-                      </span>
-                    </a>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            fireTaptic('tap');
+                            openInStageManager({
+                              appId: 'tools',
+                              url: tool.url,
+                              title: `Ditya Tools • ${tool.name}`,
+                            });
+                          }}
+                          className="dh-btn dh-btn-primary"
+                        >
+                          Buka di Stage
+                        </button>
+                        <a
+                          href={tool.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="dh-btn"
+                        >
+                          Tab Baru
+                        </a>
+                      </div>
+                    </div>
                   ))}
                 </div>
               </section>
@@ -3694,7 +3853,11 @@ export const App: React.FC = () => {
       </div>
 
       {/* Liquid Glass Element #2: Persistent iOS 27 Bottom Dock with Smooth Sliding Pill */}
-      <nav className="ios-dock" aria-label="Navigasi ruang utama">
+      <nav
+        className="ios-dock"
+        data-stage-split={stageMode === 'split_view' ? 'true' : 'false'}
+        aria-label="Navigasi ruang utama"
+      >
         <span
           ref={dockIndicatorRef}
           className="ios-dock-indicator"
@@ -3777,6 +3940,38 @@ export const App: React.FC = () => {
           );
         })}
       </nav>
+
+      {!(isAppLocked && privacyLockConfig?.enabled) ? (
+        <StageManagerWorkspace
+          mode={stageMode}
+          previousExpandedMode={lastExpandedStageMode}
+          activeApp={stageApp}
+          externalQuranUrl={externalQuranUrl}
+          financeSummary={financeSummary}
+          isStealth={isStealth}
+          onToggleStealth={toggleStealth}
+          onRefreshFinance={
+            financeConfig ? () => refreshFinanceSummary(financeConfig) : undefined
+          }
+          onSelectApp={(appId) => openInStageManager({ appId })}
+          onSelectSubRoute={(url, title) =>
+            openInStageManager({
+              appId: stageApp.id === 'custom' ? undefined : stageApp.id,
+              url,
+              title,
+            })
+          }
+          onSwitchMode={(nextMode) => {
+            setLastExpandedStageMode(nextMode);
+            setStageMode(nextMode);
+          }}
+          onMinimize={() => setStageMode('minimized')}
+          onRestore={() => setStageMode(lastExpandedStageMode)}
+          onClose={() => setStageMode('closed')}
+          onOpenFullDrop={() => setDropDialogOpen(true)}
+          onTriggerTaptic={fireTaptic}
+        />
+      ) : null}
 
       {/* Modals */}
       <ScheduleImportDialog
