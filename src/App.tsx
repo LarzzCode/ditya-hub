@@ -122,6 +122,7 @@ import {
 } from './lib/liveActivity';
 import { buildLockScreenWidgetsModel } from './lib/lockScreenWidgets';
 import { DynamicIslandLiveActivity } from './components/DynamicIslandLiveActivity';
+import { EcosystemWebWidgets } from './components/EcosystemWebWidgets';
 import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
 import { WeatherRadarDialog } from './components/WeatherRadarDialog';
@@ -2562,120 +2563,18 @@ export const App: React.FC = () => {
                     </div>
                   </button>
 
-                  {/* DUET ROW: LAR FINANCE + QURAN PWA */}
-                  <div className="hub-duet-row">
-                    {/* MENU 2: LAR FINANCE */}
-                    <button
-                      type="button"
-                      onClick={() => navigateToView('finance', 'forward')}
-                      className="hub-tile stagger-in"
-                      style={{ '--i': 2 } as React.CSSProperties}
-                    >
-                      <div className="hub-tile-top">
-                        <span className="hub-icon-well" aria-hidden="true">
-                          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-                            <rect x="3" y="6" width="18" height="13" rx="3.5" stroke="currentColor" strokeWidth="1.9" />
-                            <path d="M16 12.5H18.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-                            <path d="M3 10H21" stroke="currentColor" strokeWidth="1.7" />
-                          </svg>
-                        </span>
-                        <span className="hub-open-cue">Buka Kas</span>
-                      </div>
-
-                      <div>
-                        <div className="hub-menu-kicker">02 • Arus Kas &amp; Modal Usaha</div>
-                        <h2 className="hub-menu-title">Lar Finance</h2>
-                        <p className="hub-menu-summary tabular">
-                          {financeSummary
-                            ? `Sisa saldo: ${formatRupiah(financeSummary.totalBalance, isStealth)} • Hari ini: ${formatRupiah(financeSummary.todayExpense, isStealth)}`
-                            : 'Pantau sisa keseluruhan saldo dan pengeluaran hari ini langsung dari akun Lar Finance.'}
-                        </p>
-                      </div>
-
-                      <div className="dh-obsidian-tags">
-                        <span className="dh-obsidian-tag">
-                          {financeSummary
-                            ? 'Supabase Aktif'
-                            : financeConfig
-                            ? 'Server Siap'
-                            : 'Siap Sinkron'}
-                        </span>
-                        <span className="dh-obsidian-tag">
-                          {isStealth ? 'Saldo Disensor' : 'Sensor Siap'}
-                        </span>
-                      </div>
-                    </button>
-
-                    {/* MENU 3: QURAN PWA */}
-                    <button
-                      type="button"
-                      onClick={() => navigateToView('quran', 'forward')}
-                      className="hub-tile stagger-in"
-                      style={{ '--i': 3 } as React.CSSProperties}
-                    >
-                      <div className="hub-tile-top">
-                        <span className="hub-icon-well hub-icon-well-violet" aria-hidden="true">
-                          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-                            <path
-                              d="M4 6.5C4 5.4 4.9 4.5 6 4.5H11.2C12 4.5 12.5 5 12.5 5.8V19.2C12.5 18.5 11.9 18 11.2 18H6C4.9 18 4 17.1 4 16V6.5Z"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                            />
-                            <path
-                              d="M20 6.5C20 5.4 19.1 4.5 18 4.5H12.8C12 4.5 11.5 5 11.5 5.8V19.2C11.5 18.5 12.1 18 12.8 18H18C19.1 18 20 17.1 20 16V6.5Z"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                            />
-                          </svg>
-                        </span>
-                        <span className="hub-open-cue">Buka Wirid</span>
-                      </div>
-
-                      <div>
-                        <div className="hub-menu-kicker tabular">
-                          03 • Progres Hari Ini: {completedQuranTodayCount}/3 Surat
-                        </div>
-                        <h2 className="hub-menu-title">Quran PWA</h2>
-                        <p className="hub-menu-summary">
-                          Bacaan rutin Al-Waqi'ah, Al-Mulk, dan 3 ayat terakhir Al-Baqarah lengkap dengan teks offline.
-                        </p>
-                      </div>
-
-                      <div className="dh-obsidian-tags tabular">
-                        <span className="dh-obsidian-tag">
-                          {completedQuranTodayCount === 3 ? 'Tuntas Hari Ini' : `${3 - completedQuranTodayCount} Belum Dibaca`}
-                        </span>
-                        <span className="dh-obsidian-tag">Streak {quranStreakDays} Hari</span>
-                      </div>
-                    </button>
-                  </div>
-
-                  {/* MENU 4: DITYA TOOLS (Wide Utility Strip) */}
-                  <button
-                    type="button"
-                    onClick={() => navigateToView('tools', 'forward')}
-                    className="hub-tile hub-tile-wide stagger-in"
-                    style={{ '--i': 4 } as React.CSSProperties}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flex: '1 1 220px', minInlineSize: 0 }}>
-                      <span className="hub-icon-well" aria-hidden="true">
-                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-                          <rect x="4" y="4" width="6.5" height="6.5" rx="1.8" stroke="currentColor" strokeWidth="1.8" />
-                          <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8" stroke="currentColor" strokeWidth="1.8" />
-                          <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8" stroke="currentColor" strokeWidth="1.8" />
-                          <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8" stroke="currentColor" strokeWidth="1.8" />
-                        </svg>
-                      </span>
-                      <div style={{ minInlineSize: 0 }}>
-                        <div className="hub-menu-kicker">04 • Utilitas Browser Tanpa Iklan</div>
-                        <h2 className="hub-menu-title">Ditya Tools</h2>
-                        <p className="hub-menu-summary">
-                          Gabung/pecah PDF, kompres foto, hapus background, pembuat QR, dan tautan cepat WhatsApp.
-                        </p>
-                      </div>
-                    </div>
-                    <span className="hub-open-cue">Buka 7 Tools</span>
-                  </button>
+                  {/* iOS 27 Home Screen Web Widgets: Lar Finance, Quran PWA, & Ditya Tools */}
+                  <EcosystemWebWidgets
+                    financeSummary={financeSummary}
+                    hasFinanceConfig={Boolean(financeConfig)}
+                    isStealth={isStealth}
+                    todayQuranRecord={todayQuranRecord}
+                    quranStreakDays={quranStreakDays}
+                    externalQuranUrl={externalQuranUrl}
+                    uptimeItems={uptimeItems}
+                    onOpenHubView={(view) => navigateToView(view, 'forward')}
+                    onTriggerTaptic={fireTaptic}
+                  />
                 </div>
 
                 <WorkspaceUtilityDeck

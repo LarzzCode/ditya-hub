@@ -68,6 +68,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/mobileGestures.ts',
     'src/lib/liveActivity.ts',
     'src/lib/lockScreenWidgets.ts',
+    'src/lib/iosWebWidgets.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -90,6 +91,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/PrivacyLockDialog.tsx',
     'src/components/PrivacyLockScreen.tsx',
     'src/components/DynamicIslandLiveActivity.tsx',
+    'src/components/EcosystemWebWidgets.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -118,6 +120,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/mobileGestures.ts',
     'src/lib/liveActivity.ts',
     'src/lib/lockScreenWidgets.ts',
+    'src/lib/iosWebWidgets.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -139,6 +142,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/PrivacyLockDialog.tsx',
     'src/components/PrivacyLockScreen.tsx',
     'src/components/DynamicIslandLiveActivity.tsx',
+    'src/components/EcosystemWebWidgets.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -1970,6 +1974,85 @@ test('lockScreenWidgets builds shift countdown, weather states, and Quran SVG ri
     assert.equal(offModel.quranWidget.allDone, true);
     assert.equal(offModel.quranWidget.ringDashOffset, 0);
     assert.equal(offModel.quranWidget.sublabel, 'Streak 5 hari terjaga');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('iosWebWidgets resolves live web health badges, Quran SVG ring, and featured shortcuts cleanly', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-iosw-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/shiftEngine.ts', 'src/lib/ecosystemData.ts', 'src/lib/iosWebWidgets.ts'],
+      tmpDir
+    );
+    const ecoMod = await import(pathToFileURL(path.join(tmpDir, 'ecosystemData.mjs')).href);
+    const widgetMod = await import(pathToFileURL(path.join(tmpDir, 'iosWebWidgets.mjs')).href);
+
+    const onlineBadge = widgetMod.resolveWebHealthBadge(
+      [
+        {
+          id: 'fin',
+          name: 'Lar Finance',
+          url: 'https://lar-finance.wahidityagilar6.workers.dev',
+          latest: { t: '2026-12-13T12:00:00Z', ok: true, status: 200, ms: 118 },
+          uptimePct: 100,
+          avgMs: 118,
+          samples: [],
+        },
+        {
+          id: 'tools',
+          name: 'Ditya Tools',
+          url: 'https://ditya-tools.vercel.app',
+          latest: { t: '2026-12-13T12:00:00Z', ok: false, status: 503, ms: 420 },
+          uptimePct: 95,
+          avgMs: 220,
+          samples: [],
+        },
+      ],
+      'https://lar-finance.wahidityagilar6.workers.dev/',
+      'Arus Kas Supabase'
+    );
+    assert.equal(onlineBadge.state, 'online');
+    assert.equal(onlineBadge.label, 'Online • 118 ms');
+
+    const downBadge = widgetMod.resolveWebHealthBadge(
+      [
+        {
+          id: 'tools',
+          name: 'Ditya Tools',
+          url: 'https://ditya-tools.vercel.app',
+          latest: { t: '2026-12-13T12:00:00Z', ok: false, status: 503, ms: 420 },
+          uptimePct: 95,
+          avgMs: 220,
+          samples: [],
+        },
+      ],
+      'https://ditya-tools.vercel.app',
+      '7 utilitas bebas iklan'
+    );
+    assert.equal(downBadge.state, 'down');
+    assert.equal(downBadge.label, 'HTTP 503');
+
+    const idleBadge = widgetMod.resolveWebHealthBadge([], 'https://alquranpwa.wahidityagilar6.workers.dev', 'Sinkron Cloud');
+    assert.equal(idleBadge.state, 'idle');
+    assert.equal(idleBadge.label, 'Sinkron Cloud');
+
+    const qProgress = widgetMod.buildQuranWidgetProgress({ waqiah: true, mulk: false, baqarah_last3: true }, 4);
+    assert.equal(qProgress.doneCount, 2);
+    assert.equal(qProgress.ratioLabel, '2/3');
+    assert.equal(qProgress.allDone, false);
+    assert.equal(qProgress.streakLabel, 'Streak 4 hari');
+    assert.ok(qProgress.ringDashOffset > 0 && qProgress.ringDashOffset < qProgress.ringCircumference);
+
+    const featured = widgetMod.pickFeaturedDityaTools(ecoMod.DITYA_TOOL_SHORTCUTS);
+    assert.equal(featured.length, 3);
+    assert.deepEqual(
+      featured.map((t) => t.id),
+      ['image-to-pdf', 'image-compressor', 'pdf-merge']
+    );
+    assert.equal(featured[0].shortLabel, 'Foto ke PDF');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
