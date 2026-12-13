@@ -19,6 +19,9 @@ const UPTIME_TARGETS_KV_KEY = 'ditya_uptime_targets_v1';
 const UPTIME_HISTORY_KV_KEY = 'ditya_uptime_history_v2';
 const UPTIME_ALERTS_KV_KEY = 'ditya_uptime_alerts_v2';
 const PRIVACY_LOCK_KV_KEY = 'ditya_privacy_lock_v1';
+const AGENDAS_KV_KEY = 'ditya_calendar_agendas_v1';
+const MAX_CALENDAR_AGENDAS = 60;
+const VALID_AGENDA_CATEGORIES = new Set(['Kuliah UT', 'Kerja WH', 'Keuangan', 'Pribadi']);
 const VALID_AUTO_LOCK_MINUTES = new Set([-1, 0, 1, 5, 15]);
 const TG_DEDUP_KV_PREFIX = 'tg_dedup_';
 const MAX_SHORTCUTS = 24;
@@ -1083,6 +1086,41 @@ export async function runScheduledTelegramChecks(env, nowMs = Date.now(), fetchI
     }
   }
 
+  // Calendar pinned agenda reminders: H-1 evening (20:00 WIB) & Hari-H morning (05:00 WIB)
+  const agendaWindowKind =
+    clock.hourWib === 20 && clock.minuteWib < 30
+      ? 'h1'
+      : clock.hourWib === 5 && clock.minuteWib < 30
+      ? 'today'
+      : null;
+
+  if (agendaWindowKind && env?.DITYA_SYNC_KV) {
+    const agendaDedupKey = `${TG_DEDUP_KV_PREFIX}${clock.todayIso}_${bucketHhmm}_agenda_${agendaWindowKind}`;
+    const alreadySentAgenda = await env.DITYA_SYNC_KV.get(agendaDedupKey);
+    if (!alreadySentAgenda) {
+      const targetIso = agendaWindowKind === 'h1' ? clock.tomorrowIso : clock.todayIso;
+      const targetLabel = agendaWindowKind === 'h1' ? clock.tomorrowLabel : clock.todayLabel;
+      const targetShiftCode = resolveOwnerShiftFromRosterOrCycle(targetIso);
+      const rawAgendas = await env.DITYA_SYNC_KV.get(AGENDAS_KV_KEY, 'json');
+      const dueAgendas = normalizeStoredAgendas(rawAgendas, clock.todayIso).filter(
+        (item) => item.notifyTelegram !== false && item.dateIso === targetIso
+      );
+      if (dueAgendas.length > 0) {
+        const agendaHtml = buildAgendaTelegramReminderHtml({
+          kind: agendaWindowKind,
+          dateLabel: targetLabel,
+          shiftCode: targetShiftCode,
+          agendas: dueAgendas,
+        });
+        const agendaSendRes = await postTelegramText(token, chatId, agendaHtml, fetchImpl);
+        if (agendaSendRes.ok) {
+          sentCount += 1;
+          await env.DITYA_SYNC_KV.put(agendaDedupKey, '1', { expirationTtl: 86400 });
+        }
+      }
+    }
+  }
+
   return { sentCount, dueCount: dueItems.length, hhmm: clock.hhmm };
 }
 
@@ -1688,10 +1726,138 @@ function formatTelegramHelpText() {
     '',
     '<b>Monitor Ekosistem</b>',
     '<blockquote>• <code>/status</code> : Cek online &amp; kecepatan 4 web</blockquote>',
+    '<blockquote>• <code>/agenda</code> : Lihat agenda kalender shift terdekat</blockquote>',
     '',
     '<i>Tips: Kirim URL langsung tanpa slash juga otomatis masuk ke antrean Handoff.</i>',
     formatTelegramLink('https://ditya-hub.wahidityagilar6.workers.dev', 'Buka Ditya Hub'),
   ].join('\n');
+}
+
+function normalizeStoredAgendas(raw, minTodayIso = null) {
+  if (!Array.isArray(raw)) return [];
+  const cutoffIso = minTodayIso ? addDaysUtcIso(minTodayIso, -90) : null;
+  return raw
+    .filter(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        isIsoDate(item.dateIso) &&
+        typeof item.title === 'string' &&
+        item.title.trim().length > 0 &&
+        (!cutoffIso || item.dateIso >= cutoffIso)
+    )
+    .map((item) => ({
+      id: item.id,
+      dateIso: item.dateIso,
+      title: String(item.title).trim().slice(0, 80),
+      category: VALID_AGENDA_CATEGORIES.has(item.category) ? item.category : 'Pribadi',
+      note: typeof item.note === 'string' ? item.note.trim().slice(0, 160) : '',
+      notifyTelegram: item.notifyTelegram !== false,
+      createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+    }))
+    .sort((a, b) => a.dateIso.localeCompare(b.dateIso))
+    .slice(0, MAX_CALENDAR_AGENDAS);
+}
+
+export function buildAgendaTelegramReminderHtml({
+  kind,
+  dateLabel,
+  shiftCode,
+  agendas,
+}) {
+  const safeDate = escapeTgHtml(dateLabel);
+  const titleLine =
+    kind === 'h1'
+      ? '<b>Ditya Hub · Pengingat Agenda Besok (H-1)</b>'
+      : '<b>Ditya Hub · Agenda Penting Hari Ini</b>';
+  const rows = agendas.map((item) => {
+    const notePart = item.note ? ` <i>(${escapeTgHtml(item.note)})</i>` : '';
+    return `• <b>[${escapeTgHtml(item.category)}]</b> ${escapeTgHtml(item.title)}${notePart}`;
+  });
+  return [
+    titleLine,
+    `<i>${safeDate}</i>`,
+    '',
+    `<blockquote>${rows.join('\n')}\n\n<b>Jadwal Shift:</b> ${escapeTgHtml(describeBriefingShift(shiftCode))}</blockquote>`,
+    '',
+    formatTelegramLink('https://ditya-hub.wahidityagilar6.workers.dev/#shift', 'Buka Kalender Shift'),
+  ].join('\n');
+}
+
+export async function handleAgendasRequest(request, env, nowMs = Date.now()) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  const clock = getJakartaBriefingClock(nowMs);
+  const rawStored = await env.DITYA_SYNC_KV.get(AGENDAS_KV_KEY, 'json');
+  const agendas = normalizeStoredAgendas(rawStored, clock.todayIso);
+
+  if (request.method === 'GET') {
+    return jsonResponse({ agendas }, 200, request);
+  }
+
+  if (request.method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    const dateIso = typeof body?.dateIso === 'string' ? body.dateIso.trim() : '';
+    const title = typeof body?.title === 'string' ? body.title.trim().slice(0, 80) : '';
+    const category = VALID_AGENDA_CATEGORIES.has(body?.category) ? body.category : 'Pribadi';
+    const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 160) : '';
+    const notifyTelegram = body?.notifyTelegram !== false;
+
+    if (!isIsoDate(dateIso)) {
+      return jsonResponse({ error: 'Tanggal agenda (YYYY-MM-DD) tidak valid' }, 400, request);
+    }
+    if (!title) {
+      return jsonResponse({ error: 'Judul agenda wajib diisi' }, 400, request);
+    }
+
+    const newItem = {
+      id: `ag_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+      dateIso,
+      title,
+      category,
+      note,
+      notifyTelegram,
+      createdAt: new Date(nowMs).toISOString(),
+    };
+
+    const nextAgendas = normalizeStoredAgendas([newItem, ...agendas], clock.todayIso);
+    await env.DITYA_SYNC_KV.put(AGENDAS_KV_KEY, JSON.stringify(nextAgendas));
+    return jsonResponse({ ok: true, item: newItem, agendas: nextAgendas }, 201, request);
+  }
+
+  if (request.method === 'DELETE') {
+    const reqUrl = new URL(request.url);
+    const id = reqUrl.searchParams.get('id') || '';
+    if (!id) {
+      return jsonResponse({ error: 'ID agenda wajib diisi' }, 400, request);
+    }
+    const nextAgendas = agendas.filter((item) => item.id !== id);
+    await env.DITYA_SYNC_KV.put(AGENDAS_KV_KEY, JSON.stringify(nextAgendas));
+    return jsonResponse({ ok: true, agendas: nextAgendas }, 200, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
 function appendTeamSummaryLines(lines, shiftCode, teammates) {
@@ -1992,6 +2158,35 @@ export async function executeTelegramBotCommand(
       `<blockquote>${rows.join('\n')}</blockquote>`,
       '',
       formatTelegramLink('https://ditya-hub.wahidityagilar6.workers.dev', 'Lihat Grafik di Ditya Hub'),
+    ].join('\n');
+  }
+
+  if (cmd === 'agenda') {
+    if (!env?.DITYA_SYNC_KV) {
+      return 'Penyimpanan agenda kalender (KV) belum terhubung.';
+    }
+    const rawAgendas = await env.DITYA_SYNC_KV.get(AGENDAS_KV_KEY, 'json');
+    const upcoming = normalizeStoredAgendas(rawAgendas, clock.todayIso)
+      .filter((item) => item.dateIso >= clock.todayIso)
+      .slice(0, 8);
+    if (upcoming.length === 0) {
+      return [
+        '<b>Agenda Kalender Shift Ditya Hub</b>',
+        '',
+        '<blockquote>Belum ada agenda terdekat yang disematkan. Tambahkan lewat menu <b>Jadwal -> Kalender Bulanan</b> di Ditya Hub.</blockquote>',
+      ].join('\n');
+    }
+    const lines = upcoming.map((item) => {
+      const sCode = resolveOwnerShiftFromRosterOrCycle(item.dateIso);
+      const noteText = item.note ? ` <i>(${escapeTgHtml(item.note)})</i>` : '';
+      return `• <code>${escapeTgHtml(formatBriefingDateLabel(item.dateIso))}</code> · <b>[${escapeTgHtml(item.category)}]</b> ${escapeTgHtml(item.title)} (S${escapeTgHtml(sCode)})${noteText}`;
+    });
+    return [
+      `<b>Agenda Kalender Shift Terdekat (${upcoming.length})</b>`,
+      '',
+      `<blockquote>${lines.join('\n')}</blockquote>`,
+      '',
+      formatTelegramLink('https://ditya-hub.wahidityagilar6.workers.dev/#shift', 'Kelola Kalender di Ditya Hub'),
     ].join('\n');
   }
 
@@ -2357,6 +2552,9 @@ export default {
     }
     if (url.pathname === '/api/privacy-lock') {
       return handlePrivacyLockRequest(request, env);
+    }
+    if (url.pathname === '/api/agendas') {
+      return handleAgendasRequest(request, env);
     }
     if (url.pathname === '/api/telegram-briefing') {
       return handleTelegramBriefingRequest(request, env);

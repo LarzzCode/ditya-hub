@@ -69,6 +69,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/liveActivity.ts',
     'src/lib/lockScreenWidgets.ts',
     'src/lib/iosWebWidgets.ts',
+    'src/lib/shiftCalendar.ts',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -92,6 +93,8 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/PrivacyLockScreen.tsx',
     'src/components/DynamicIslandLiveActivity.tsx',
     'src/components/EcosystemWebWidgets.tsx',
+    'src/components/ShiftHeroWidget.tsx',
+    'src/components/IosShiftMonthCalendar.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -121,6 +124,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/liveActivity.ts',
     'src/lib/lockScreenWidgets.ts',
     'src/lib/iosWebWidgets.ts',
+    'src/lib/shiftCalendar.ts',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -143,6 +147,8 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/PrivacyLockScreen.tsx',
     'src/components/DynamicIslandLiveActivity.tsx',
     'src/components/EcosystemWebWidgets.tsx',
+    'src/components/ShiftHeroWidget.tsx',
+    'src/components/IosShiftMonthCalendar.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -2056,4 +2062,135 @@ test('iosWebWidgets resolves live web health badges, Quran SVG ring, and feature
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('shiftCalendar builds Monday-first monthly grid, 2027 projection, summary, and colleague preview', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-cal-'));
+  try {
+    await transpileTsToTempDir(['src/lib/shiftEngine.ts', 'src/lib/shiftCalendar.ts'], tmpDir);
+    const engineMod = await import(pathToFileURL(path.join(tmpDir, 'shiftEngine.mjs')).href);
+    const calMod = await import(pathToFileURL(path.join(tmpDir, 'shiftCalendar.mjs')).href);
+    const { DEFAULT_SCHEDULE_CSV, DEFAULT_SCHEDULE_LABEL } = await import('../src/data/defaultScheduleCsv.ts');
+    const parserMod = await (async () => {
+      await transpileTsToTempDir(['src/lib/scheduleParser.ts'], tmpDir);
+      return import(pathToFileURL(path.join(tmpDir, 'scheduleParser.mjs')).href);
+    })();
+    const dataset = parserMod.parseDelimitedSchedule(DEFAULT_SCHEDULE_CSV, DEFAULT_SCHEDULE_LABEL);
+
+    // Jan 2027 starts on Friday (leading offset Mon-Thu = 4 days, 31 days -> 35 cells)
+    const jan2027 = calMod.buildMonthCalendarGrid({
+      year: 2027,
+      month: 1,
+      dataset,
+      todayIso: '2026-12-13',
+      selectedIso: '2027-01-15',
+      agendas: [
+        {
+          id: 'ag1',
+          dateIso: '2027-01-15',
+          title: 'UAS Sistem Informasi UT',
+          category: 'Kuliah UT',
+          note: 'Jam 19:00 WIB',
+          notifyTelegram: true,
+          createdAt: '2026-12-13T00:00:00Z',
+        },
+      ],
+    });
+
+    assert.equal(jan2027.cells.length, 35);
+    assert.equal(jan2027.cells[0].isoDate, '2026-12-28'); // Monday
+    assert.equal(jan2027.cells[0].inCurrentMonth, false);
+    const cell15 = jan2027.cells.find((c) => c.isoDate === '2027-01-15');
+    assert.ok(cell15);
+    assert.equal(cell15.isSelected, true);
+    assert.equal(cell15.isProjected, true);
+    assert.equal(cell15.agendas.length, 1);
+    assert.equal(
+      jan2027.summary.s1Days + jan2027.summary.s2Days + jan2027.summary.s3Days + jan2027.summary.offDays,
+      31
+    );
+    assert.equal(jan2027.summary.agendaCount, 1);
+
+    const nextAg = calMod.findNextUpcomingAgenda(
+      [
+        { id: 'old', dateIso: '2026-12-10', title: 'Past', category: 'Pribadi', note: '', notifyTelegram: true, createdAt: '' },
+        { id: 'next', dateIso: '2027-01-15', title: 'UAS UT', category: 'Kuliah UT', note: '', notifyTelegram: true, createdAt: '' },
+      ],
+      '2026-12-13'
+    );
+    assert.equal(nextAg.id, 'next');
+
+    const { colleagues, totalCount } = calMod.pickTodayShiftColleagues(dataset, '2026-12-13', '1');
+    assert.ok(totalCount > 10);
+    assert.equal(colleagues.length, 4);
+    assert.equal(colleagues.some((c) => c.name.includes('Gilar')), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Worker /api/agendas stores pinned agendas and runScheduledTelegramChecks sends H-1 & Hari-H reminders', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+
+  const kvStore = new Map();
+  const mockEnv = {
+    TELEGRAM_BOT_TOKEN: '123456:TEST_TOKEN',
+    TELEGRAM_CHAT_ID: '7717115024',
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = kvStore.get(key) ?? null;
+        if (!val) return null;
+        return type === 'json' ? JSON.parse(val) : val;
+      },
+      async put(key, val) {
+        kvStore.set(key, String(val));
+      },
+    },
+  };
+
+  // POST pinned agenda for 2026-12-14
+  const postRes = await workerMod.handleAgendasRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/agendas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dateIso: '2026-12-14',
+        title: 'UAS Sistem Informasi UT',
+        category: 'Kuliah UT',
+        note: 'Bawa kartu ujian',
+        notifyTelegram: true,
+      }),
+    }),
+    mockEnv,
+    Date.UTC(2026, 11, 13, 12, 0)
+  );
+  assert.equal(postRes.status, 201);
+  const createdJson = await postRes.json();
+  assert.equal(createdJson.agendas.length, 1);
+
+  // Trigger cron at 2026-12-13 20:00 WIB (13:00 UTC) -> should send H-1 reminder for 2026-12-14
+  const sentMessages = [];
+  const mockFetch = async (url, init) => {
+    if (String(url).includes('sendMessage')) {
+      sentMessages.push(JSON.parse(init.body));
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  await workerMod.runScheduledTelegramChecks(mockEnv, Date.UTC(2026, 11, 13, 13, 0), mockFetch);
+  assert.ok(sentMessages.some((m) => m.text.includes('Pengingat Agenda Besok (H-1)') && m.text.includes('UAS Sistem Informasi UT')));
+  assert.equal(sentMessages.some((m) => m.text.includes('\u2014')), false);
+
+  // DELETE agenda
+  const delRes = await workerMod.handleAgendasRequest(
+    new Request(`https://ditya-hub.wahidityagilar6.workers.dev/api/agendas?id=${createdJson.item.id}`, {
+      method: 'DELETE',
+    }),
+    mockEnv,
+    Date.UTC(2026, 11, 13, 13, 5)
+  );
+  assert.equal(delRes.status, 200);
+  assert.equal((await delRes.json()).agendas.length, 0);
 });

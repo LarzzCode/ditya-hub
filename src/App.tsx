@@ -9,7 +9,6 @@ import {
   buildOwnerHeadline,
   buildSleepTransitionProtocol,
   computeOwnerStreakAndNextOff,
-  formatDateChip,
   formatDateIdLong,
   formatDateIdShort,
   formatDurationId,
@@ -121,8 +120,20 @@ import {
   type LiveActivityCtaTarget,
 } from './lib/liveActivity';
 import { buildLockScreenWidgetsModel } from './lib/lockScreenWidgets';
+import {
+  createCalendarAgenda,
+  deleteCalendarAgenda,
+  fetchCalendarAgendas,
+  findNextUpcomingAgenda,
+  loadCachedAgendas,
+  pickTodayShiftColleagues,
+  type AgendaCategory,
+  type ShiftCalendarAgenda,
+} from './lib/shiftCalendar';
 import { DynamicIslandLiveActivity } from './components/DynamicIslandLiveActivity';
 import { EcosystemWebWidgets } from './components/EcosystemWebWidgets';
+import { ShiftHeroWidget } from './components/ShiftHeroWidget';
+import { IosShiftMonthCalendar } from './components/IosShiftMonthCalendar';
 import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
 import { WeatherRadarDialog } from './components/WeatherRadarDialog';
@@ -1438,15 +1449,50 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const [calendarAgendas, setCalendarAgendas] = useState<ShiftCalendarAgenda[]>(() =>
+    loadCachedAgendas()
+  );
+  const [agendasLoading, setAgendasLoading] = useState(false);
+
+  const loadCalendarAgendas = useCallback(async () => {
+    setAgendasLoading(true);
+    try {
+      const list = await fetchCalendarAgendas();
+      setCalendarAgendas(list);
+    } finally {
+      setAgendasLoading(false);
+    }
+  }, []);
+
+  const handleCreateAgenda = useCallback(
+    async (input: {
+      dateIso: string;
+      title: string;
+      category: AgendaCategory;
+      note?: string;
+      notifyTelegram?: boolean;
+    }) => {
+      const next = await createCalendarAgenda(input);
+      setCalendarAgendas(next);
+    },
+    []
+  );
+
+  const handleDeleteAgenda = useCallback(async (id: string) => {
+    const next = await deleteCalendarAgenda(id);
+    setCalendarAgendas(next);
+  }, []);
+
   // Defer secondary utility deck fetches briefly so Beranda initial paint stays snappy on mobile
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadUptimeStatus();
       void loadHandoffItems();
       void loadQuickLinks();
+      void loadCalendarAgendas();
     }, 120);
     return () => window.clearTimeout(timer);
-  }, [loadHandoffItems, loadQuickLinks, loadUptimeStatus]);
+  }, [loadCalendarAgendas, loadHandoffItems, loadQuickLinks, loadUptimeStatus]);
 
   const handleCreateQuickLink = useCallback(
     async (input: { title: string; url: string; category: QuickLinkCategory }) => {
@@ -1651,6 +1697,21 @@ export const App: React.FC = () => {
 
   const isLockedActive = Boolean(isAppLocked && privacyLockConfig?.enabled);
 
+  const activeDutyShiftToday: '1' | '2' | '3' =
+    todayShiftInfo.code === '1' || todayShiftInfo.code === '2' || todayShiftInfo.code === '3'
+      ? todayShiftInfo.code
+      : activeWarehouseShiftAtMinute(jakartaNow.minuteOfDay);
+
+  const todayColleagueSummary = useMemo(
+    () => pickTodayShiftColleagues(dataset, jakartaNow.isoDate, activeDutyShiftToday),
+    [activeDutyShiftToday, dataset, jakartaNow.isoDate]
+  );
+
+  const nextUpcomingAgenda = useMemo(
+    () => findNextUpcomingAgenda(calendarAgendas, jakartaNow.isoDate),
+    [calendarAgendas, jakartaNow.isoDate]
+  );
+
   const lockScreenWidgets = useMemo(
     () =>
       buildLockScreenWidgetsModel({
@@ -1723,6 +1784,7 @@ export const App: React.FC = () => {
         loadUptimeStatus(),
         loadHandoffItems(),
         loadQuickLinks(),
+        loadCalendarAgendas(),
         syncPrivacyLockFromCloud(),
       ]);
       if (financeConfig) {
@@ -1740,6 +1802,7 @@ export const App: React.FC = () => {
     financeConfig,
     fireTaptic,
     isRefreshing,
+    loadCalendarAgendas,
     loadHandoffItems,
     loadQuickLinks,
     loadUptimeStatus,
@@ -2523,45 +2586,28 @@ export const App: React.FC = () => {
                 </div>
 
                 <div className="hub-layout">
-                  {/* MENU 1: JADWAL KERJA (Featured Spatial Stage) */}
-                  <button
-                    type="button"
-                    onClick={() => navigateToView('shift', 'forward')}
-                    className="hub-tile hub-tile-featured stagger-in"
-                    style={{ '--i': 1 } as React.CSSProperties}
-                  >
-                    <div className="hub-tile-top">
-                      <span className="hub-icon-well hub-icon-well-featured" aria-hidden="true">
-                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-                          <rect x="3" y="5" width="18" height="16" rx="4" stroke="currentColor" strokeWidth="1.9" />
-                          <path d="M8 3V7M16 3V7M3 10H21" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-                        </svg>
-                      </span>
-                      <span className="hub-open-cue">Buka Jadwal</span>
-                    </div>
-
-                    <div>
-                      <div className="hub-menu-kicker tabular">
-                        01 • WH-A {OWNER_GROUP} • Siklus 6-2
-                      </div>
-                      <h2 className="hub-menu-title">Jadwal Kerja</h2>
-                      <p className="hub-menu-summary">
-                        {buildOwnerHeadline(todayShiftInfo.code, todayStreakInfo.tomorrowShift)}. Cek timeline hidup 24 jam, daftar {dataset.people.length} personel satu shift, atau unggah Excel baru.
-                      </p>
-                    </div>
-
-                    <div className="hub-meta-pills tabular">
-                      <span className="hub-featured-pill">
-                        Hari ini: {todayMeta.shortLabel} ({todayMeta.hours})
-                      </span>
-                      <span className="hub-featured-pill">
-                        Besok: {todayTomorrowMeta.title}
-                      </span>
-                      <span className="hub-featured-pill">
-                        OFF lagi: {todayStreakInfo.daysUntilNextOff} hari
-                      </span>
-                    </div>
-                  </button>
+                  {/* MENU 1: JADWAL KERJA WH-A (iOS 27 Calendar & Shift Cockpit Widget) */}
+                  <ShiftHeroWidget
+                    todayIso={jakartaNow.isoDate}
+                    ownerGroup={OWNER_GROUP}
+                    totalPeopleCount={dataset.people.length}
+                    todayCode={todayShiftInfo.code}
+                    todayMeta={todayMeta}
+                    tomorrowCode={todayStreakInfo.tomorrowShift}
+                    tomorrowMeta={todayTomorrowMeta}
+                    headline={buildOwnerHeadline(todayShiftInfo.code, todayStreakInfo.tomorrowShift)}
+                    streakIndex={todayStreakInfo.streakIndex}
+                    streakTotal={todayStreakInfo.streakTotal}
+                    daysUntilNextOff={todayStreakInfo.daysUntilNextOff}
+                    nextOffIso={todayStreakInfo.nextOffIso}
+                    activeDutyShift={activeDutyShiftToday}
+                    colleagues={todayColleagueSummary.colleagues}
+                    totalColleagues={todayColleagueSummary.totalCount}
+                    nextAgenda={nextUpcomingAgenda}
+                    onOpenShiftView={() => navigateToView('shift', 'forward')}
+                    onOpenShareDialog={() => setShareDialogOpen(true)}
+                    onTriggerTaptic={fireTaptic}
+                  />
 
                   {/* iOS 27 Home Screen Web Widgets: Lar Finance, Quran PWA, & Ditya Tools */}
                   <EcosystemWebWidgets
@@ -2705,79 +2751,20 @@ export const App: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Date Scroller shared across both sub-modes */}
-                <div className="dh-card stagger-in" style={{ '--i': 3, marginBottom: '1rem' } as React.CSSProperties}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '0.5rem',
-                      marginBottom: '0.55rem',
-                    }}
-                  >
-                    <span style={{ fontSize: '0.84rem', fontWeight: 700 }}>
-                      Pilih Tanggal Shift
-                    </span>
-                    <label
-                      htmlFor={dateInputId}
-                      className="dh-btn"
-                      style={{ paddingBlock: '0.2rem', borderRadius: '999px' }}
-                    >
-                      <span style={{ fontSize: '0.78rem' }}>Kalender:</span>
-                      <input
-                        id={dateInputId}
-                        type="date"
-                        value={selectedDate}
-                        onChange={(e) => {
-                          if (e.target.value) handleSelectDate(e.target.value);
-                        }}
-                        style={{
-                          background: 'transparent',
-                          border: 'none',
-                          color: 'inherit',
-                          fontFamily: 'inherit',
-                          fontWeight: 700,
-                          fontSize: '0.82rem',
-                          minHeight: '38px',
-                        }}
-                      />
-                    </label>
-                  </div>
-
-                  <div
-                    ref={chipScrollerRef}
-                    className="dh-chip-scroller"
-                    role="region"
-                    aria-label="Daftar tanggal jadwal"
-                    tabIndex={0}
-                  >
-                    {dataset.dates.map((iso) => {
-                      const chip = formatDateChip(iso);
-                      const code = resolveOwnerShiftForDate(dataset, iso).code;
-                      const meta = getShiftMeta(code);
-                      const selected = iso === selectedDate;
-                      const isTodayChip = iso === jakartaNow.isoDate;
-
-                      return (
-                        <button
-                          key={iso}
-                          type="button"
-                          onClick={() => handleSelectDate(iso)}
-                          aria-pressed={selected}
-                          aria-label={`${formatDateIdLong(iso)}, status ${meta.title}`}
-                          className="dh-pill-chip tabular"
-                        >
-                          <span>
-                            {isTodayChip ? 'Hari Ini' : `${chip.dow} ${chip.dayNum} ${chip.monthShort}`}
-                          </span>
-                          <span>• {meta.shortLabel}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                {/* Full-Month iOS Shift Calendar Grid + Strip Toggle & Pinned Agendas */}
+                <IosShiftMonthCalendar
+                  dataset={dataset}
+                  todayIso={jakartaNow.isoDate}
+                  selectedDate={selectedDate}
+                  agendas={calendarAgendas}
+                  agendasLoading={agendasLoading}
+                  onSelectDate={handleSelectDate}
+                  onCreateAgenda={handleCreateAgenda}
+                  onDeleteAgenda={handleDeleteAgenda}
+                  chipScrollerRef={chipScrollerRef}
+                  dateInputId={dateInputId}
+                  onTriggerTaptic={fireTaptic}
+                />
 
                 {shiftSubTab === 'my_rhythm' ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
