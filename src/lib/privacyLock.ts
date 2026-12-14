@@ -1,7 +1,18 @@
 export const PRIVACY_LOCK_STORAGE_KEY = 'ditya-hub-privacy-lock-v1';
 export const DITYA_PRIVACY_LOCK_API_URL = '/api/privacy-lock';
+export const DITYA_PASSKEY_API_URL = '/api/privacy-lock/passkey';
 
 export type AutoLockMinutes = -1 | 0 | 1 | 5 | 15;
+
+export interface PasskeyCredentialSummary {
+  id: string;
+  label: string;
+  deviceType: 'singleDevice' | 'multiDevice';
+  backedUp: boolean;
+  transports: string[];
+  createdAt: string;
+  lastUsedAt?: string;
+}
 
 export interface PrivacyLockConfig {
   enabled: boolean;
@@ -10,6 +21,7 @@ export interface PrivacyLockConfig {
   pinLength: number;
   biometricCredentialId: string | null;
   biometricLabel: string;
+  passkeys: PasskeyCredentialSummary[];
   autoLockMinutes: AutoLockMinutes;
   lockOnStartup: boolean;
 }
@@ -19,6 +31,7 @@ export interface CloudPrivacyLockPayload {
   pinHash: string;
   pinSalt: string;
   pinLength: number;
+  passkeys?: PasskeyCredentialSummary[];
   autoLockMinutes: AutoLockMinutes;
   lockOnStartup: boolean;
   updatedAt?: string;
@@ -68,6 +81,28 @@ function normalizeAutoLockMinutes(value: unknown): AutoLockMinutes {
   return -1;
 }
 
+function normalizePasskeyList(raw: unknown): PasskeyCredentialSummary[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PasskeyCredentialSummary[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<PasskeyCredentialSummary>;
+    if (typeof rec.id !== 'string' || !rec.id.trim()) continue;
+    out.push({
+      id: rec.id.trim(),
+      label: typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : 'Perangkat',
+      deviceType: rec.deviceType === 'multiDevice' ? 'multiDevice' : 'singleDevice',
+      backedUp: Boolean(rec.backedUp),
+      transports: Array.isArray(rec.transports)
+        ? rec.transports.filter((t): t is string => typeof t === 'string')
+        : ['internal'],
+      createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : '',
+      ...(typeof rec.lastUsedAt === 'string' && rec.lastUsedAt ? { lastUsedAt: rec.lastUsedAt } : {}),
+    });
+  }
+  return out;
+}
+
 export function loadPrivacyLockConfig(): PrivacyLockConfig | null {
   try {
     const raw = localStorage.getItem(PRIVACY_LOCK_STORAGE_KEY);
@@ -89,6 +124,7 @@ export function loadPrivacyLockConfig(): PrivacyLockConfig | null {
         typeof parsed.biometricLabel === 'string' && parsed.biometricLabel
           ? parsed.biometricLabel
           : 'Sidik Jari / Face ID / Windows Hello',
+      passkeys: normalizePasskeyList(parsed.passkeys),
       autoLockMinutes: normalizeAutoLockMinutes(parsed.autoLockMinutes),
       lockOnStartup: parsed.lockOnStartup !== false,
     };
@@ -116,6 +152,9 @@ export function mergeCloudWithLocalPrivacyLock(
   if (!cloud || !cloud.enabled || !cloud.pinHash || !cloud.pinSalt) {
     return null;
   }
+  const cloudPasskeys = Array.isArray(cloud.passkeys)
+    ? normalizePasskeyList(cloud.passkeys)
+    : normalizePasskeyList(local?.passkeys);
   return {
     enabled: true,
     pinHash: cloud.pinHash,
@@ -123,6 +162,7 @@ export function mergeCloudWithLocalPrivacyLock(
     pinLength: Math.min(6, Math.max(4, Number(cloud.pinLength || 4))),
     biometricCredentialId: local?.biometricCredentialId ?? null,
     biometricLabel: local?.biometricLabel || 'Sidik Jari / Face ID / Windows Hello',
+    passkeys: cloudPasskeys,
     autoLockMinutes: normalizeAutoLockMinutes(cloud.autoLockMinutes),
     lockOnStartup: cloud.lockOnStartup !== false,
   };
@@ -197,6 +237,59 @@ function base64UrlToUint8(b64u: string): Uint8Array {
   return out;
 }
 
+export interface PasskeyCapabilities {
+  supported: boolean;
+  platformAuthenticator: boolean;
+}
+
+function getPkStatic(): {
+  getClientCapabilities?: () => Promise<Record<string, boolean | undefined>>;
+  parseCreationOptionsFromJSON?: (options: unknown) => PublicKeyCredentialCreationOptions;
+  parseRequestOptionsFromJSON?: (options: unknown) => PublicKeyCredentialRequestOptions;
+  signalUnknownCredential?: (opts: { rpId: string; credentialId: string }) => Promise<void>;
+  isUserVerifyingPlatformAuthenticatorAvailable?: () => Promise<boolean>;
+} | null {
+  if (typeof window === 'undefined' || typeof window.PublicKeyCredential === 'undefined') {
+    return null;
+  }
+  return window.PublicKeyCredential as unknown as {
+    getClientCapabilities?: () => Promise<Record<string, boolean | undefined>>;
+    parseCreationOptionsFromJSON?: (options: unknown) => PublicKeyCredentialCreationOptions;
+    parseRequestOptionsFromJSON?: (options: unknown) => PublicKeyCredentialRequestOptions;
+    signalUnknownCredential?: (opts: { rpId: string; credentialId: string }) => Promise<void>;
+    isUserVerifyingPlatformAuthenticatorAvailable?: () => Promise<boolean>;
+  };
+}
+
+export async function detectPasskeyCapabilities(): Promise<PasskeyCapabilities> {
+  const pk = getPkStatic();
+  if (!pk) {
+    return { supported: false, platformAuthenticator: false };
+  }
+  if (typeof pk.getClientCapabilities === 'function') {
+    try {
+      const caps = await pk.getClientCapabilities();
+      const platform =
+        caps?.passkeyPlatformAuthenticator !== undefined
+          ? Boolean(caps.passkeyPlatformAuthenticator)
+          : caps?.userVerifyingPlatformAuthenticator !== undefined
+          ? Boolean(caps.userVerifyingPlatformAuthenticator)
+          : await isBiometricHardwareAvailable();
+      return {
+        supported: true,
+        platformAuthenticator: platform,
+      };
+    } catch {
+      // Fallback to UVPAA check
+    }
+  }
+  const avail = await isBiometricHardwareAvailable();
+  return {
+    supported: true,
+    platformAuthenticator: avail,
+  };
+}
+
 export async function isBiometricHardwareAvailable(): Promise<boolean> {
   if (typeof window === 'undefined' || !window.PublicKeyCredential) return false;
   if (typeof window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable !== 'function') {
@@ -209,49 +302,317 @@ export async function isBiometricHardwareAvailable(): Promise<boolean> {
   }
 }
 
-export async function registerBiometricPasskey(): Promise<{ credentialId: string }> {
+export function detectDefaultDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Perangkat Ini';
+  const ua = navigator.userAgent || '';
+  if (/iPhone/i.test(ua)) return 'iPhone (Face ID)';
+  if (/iPad/i.test(ua)) return 'iPad (Face ID / Touch ID)';
+  if (/Android/i.test(ua)) return 'HP Android (Sidik Jari)';
+  if (/Windows/i.test(ua)) return 'Laptop Windows (Hello)';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac (Touch ID)';
+  return 'Perangkat Ini';
+}
+
+function encodeCredentialForServer(cred: PublicKeyCredential): Record<string, unknown> {
+  const maybeToJson = cred as PublicKeyCredential & { toJSON?: () => Record<string, unknown> };
+  if (typeof maybeToJson.toJSON === 'function') {
+    return maybeToJson.toJSON();
+  }
+  const resp = cred.response as AuthenticatorAttestationResponse &
+    AuthenticatorAssertionResponse & { getTransports?: () => string[] };
+  const base: Record<string, unknown> = {
+    id: cred.id,
+    rawId: uint8ToBase64Url(new Uint8Array(cred.rawId)),
+    type: cred.type,
+    authenticatorAttachment: cred.authenticatorAttachment ?? undefined,
+    clientExtensionResults: cred.getClientExtensionResults?.() ?? {},
+  };
+  if ('attestationObject' in resp && resp.attestationObject) {
+    base.response = {
+      clientDataJSON: uint8ToBase64Url(new Uint8Array(resp.clientDataJSON)),
+      attestationObject: uint8ToBase64Url(new Uint8Array(resp.attestationObject)),
+      transports: typeof resp.getTransports === 'function' ? resp.getTransports() : ['internal'],
+    };
+  } else {
+    base.response = {
+      clientDataJSON: uint8ToBase64Url(new Uint8Array(resp.clientDataJSON)),
+      authenticatorData: uint8ToBase64Url(new Uint8Array(resp.authenticatorData)),
+      signature: uint8ToBase64Url(new Uint8Array(resp.signature)),
+      userHandle: resp.userHandle ? uint8ToBase64Url(new Uint8Array(resp.userHandle)) : null,
+    };
+  }
+  return base;
+}
+
+function parseCreationOptionsFallback(raw: Record<string, unknown>): PublicKeyCredentialCreationOptions {
+  const pk = getPkStatic();
+  if (pk && typeof pk.parseCreationOptionsFromJSON === 'function') {
+    return pk.parseCreationOptionsFromJSON(raw);
+  }
+  const userObj = (raw.user || {}) as Record<string, unknown>;
+  const excludeList = Array.isArray(raw.excludeCredentials)
+    ? (raw.excludeCredentials as Array<Record<string, unknown>>)
+    : [];
+  return {
+    ...(raw as unknown as PublicKeyCredentialCreationOptions),
+    challenge: base64UrlToUint8(String(raw.challenge || '')).buffer as ArrayBuffer,
+    user: {
+      ...(userObj as unknown as PublicKeyCredentialUserEntity),
+      id: base64UrlToUint8(String(userObj.id || '')).buffer as ArrayBuffer,
+    },
+    excludeCredentials: excludeList.map((c) => ({
+      id: base64UrlToUint8(String(c.id || '')).buffer as ArrayBuffer,
+      type: 'public-key' as const,
+      ...(Array.isArray(c.transports) ? { transports: c.transports as AuthenticatorTransport[] } : {}),
+    })),
+  };
+}
+
+function parseRequestOptionsFallback(raw: Record<string, unknown>): PublicKeyCredentialRequestOptions {
+  const pk = getPkStatic();
+  if (pk && typeof pk.parseRequestOptionsFromJSON === 'function') {
+    return pk.parseRequestOptionsFromJSON(raw);
+  }
+  const allowList = Array.isArray(raw.allowCredentials)
+    ? (raw.allowCredentials as Array<Record<string, unknown>>)
+    : [];
+  return {
+    ...(raw as unknown as PublicKeyCredentialRequestOptions),
+    challenge: base64UrlToUint8(String(raw.challenge || '')).buffer as ArrayBuffer,
+    allowCredentials: allowList.map((c) => ({
+      id: base64UrlToUint8(String(c.id || '')).buffer as ArrayBuffer,
+      type: 'public-key' as const,
+      ...(Array.isArray(c.transports) ? { transports: c.transports as AuthenticatorTransport[] } : {}),
+    })),
+  };
+}
+
+async function trySignalUnknownCredential(
+  rpId: unknown,
+  credentialId: string
+): Promise<void> {
+  if (typeof rpId !== 'string' || !rpId || !credentialId) return;
+  const pk = getPkStatic();
+  if (pk && typeof pk.signalUnknownCredential === 'function') {
+    await pk.signalUnknownCredential({ rpId, credentialId }).catch(() => undefined);
+  }
+}
+
+export async function registerCloudPasskey(
+  pin: string,
+  label: string
+): Promise<{ passkeys: PasskeyCredentialSummary[]; createdId: string }> {
   if (typeof window === 'undefined' || !navigator.credentials?.create) {
-    throw new Error('Browser ini belum mendukung pendaftaran biometrik perangkat.');
+    throw new Error('Browser ini belum mendukung pendaftaran Passkey biometrik.');
+  }
+  const caps = await detectPasskeyCapabilities();
+  if (!caps.supported || !caps.platformAuthenticator) {
+    throw new Error('Sensor Face ID / Sidik Jari / Windows Hello tidak tersedia di browser ini.');
   }
 
-  const challenge = new Uint8Array(32);
-  crypto.getRandomValues(challenge);
-  const userId = new Uint8Array(16);
-  crypto.getRandomValues(userId);
+  const optRes = await fetch(DITYA_PASSKEY_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({
+      action: 'register-options',
+      pin,
+      label: label.trim() || detectDefaultDeviceLabel(),
+    }),
+  });
+  const optJson = (await optRes.json().catch(() => ({}))) as {
+    options?: Record<string, unknown>;
+    challengeToken?: string;
+    error?: string;
+  };
+  if (!optRes.ok || !optJson.options || !optJson.challengeToken) {
+    throw new Error(optJson?.error || `Gagal menyiapkan tantangan Passkey (${optRes.status}).`);
+  }
 
-  const rpId = window.location.hostname || 'localhost';
-  const cred = (await navigator.credentials.create({
-    publicKey: {
-      challenge,
-      rp: {
-        name: 'Ditya Hub',
-        id: rpId,
-      },
-      user: {
-        id: userId,
-        name: 'gilar@ditya-hub',
-        displayName: 'Gilar Wahiditya',
-      },
-      pubKeyCredParams: [
-        { alg: -7, type: 'public-key' },
-        { alg: -257, type: 'public-key' },
-      ],
-      authenticatorSelection: {
-        authenticatorAttachment: 'platform',
-        userVerification: 'required',
-        residentKey: 'preferred',
-      },
-      timeout: 60000,
-    },
-  })) as PublicKeyCredential | null;
+  const serverRpId = (optJson.options.rp as { id?: string } | undefined)?.id;
+  const publicKey = parseCreationOptionsFallback(optJson.options);
+
+  let cred: PublicKeyCredential | null = null;
+  try {
+    cred = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential | null;
+  } catch (err) {
+    const errName = err instanceof Error ? err.name : '';
+    if (errName === 'InvalidStateError') {
+      throw new Error('Perangkat ini sudah mendaftarkan Passkey pada akun ini.');
+    }
+    if (errName === 'NotAllowedError' || errName === 'AbortError') {
+      throw new Error('Pendaftaran biometrik dibatalkan.');
+    }
+    if (errName === 'SecurityError') {
+      throw new Error('Domain tidak diizinkan untuk pendaftaran WebAuthn.');
+    }
+    throw err instanceof Error ? err : new Error('Gagal memindai sensor biometrik.');
+  }
 
   if (!cred || !cred.rawId) {
     throw new Error('Pendaftaran biometrik dibatalkan.');
   }
 
-  return {
-    credentialId: uint8ToBase64Url(new Uint8Array(cred.rawId)),
+  const encoded = encodeCredentialForServer(cred);
+  const credentialId = String(encoded.id || '');
+  try {
+    const verifyRes = await fetch(DITYA_PASSKEY_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        action: 'register-verify',
+        challengeToken: optJson.challengeToken,
+        label: label.trim() || detectDefaultDeviceLabel(),
+        credential: encoded,
+      }),
+    });
+    const verifyJson = (await verifyRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      passkeys?: PasskeyCredentialSummary[];
+      error?: string;
+    };
+    if (!verifyRes.ok || !verifyJson.ok) {
+      await trySignalUnknownCredential(serverRpId, credentialId);
+      throw new Error(verifyJson?.error || `Verifikasi Passkey gagal (${verifyRes.status}).`);
+    }
+    return {
+      passkeys: normalizePasskeyList(verifyJson.passkeys),
+      createdId: credentialId,
+    };
+  } catch (verifyErr) {
+    if (!(verifyErr instanceof Error && /Verifikasi Passkey gagal/.test(verifyErr.message))) {
+      await trySignalUnknownCredential(serverRpId, credentialId);
+    }
+    throw verifyErr;
+  }
+}
+
+export interface PasskeyAuthOutcome {
+  verified: boolean;
+  cancelled?: boolean;
+  matchedLabel?: string;
+  passkeys?: PasskeyCredentialSummary[];
+  errorMessage?: string;
+}
+
+export async function authenticateWithCloudPasskey(
+  signal?: AbortSignal
+): Promise<PasskeyAuthOutcome> {
+  if (typeof window === 'undefined' || !navigator.credentials?.get) {
+    return { verified: false, errorMessage: 'Browser ini belum mendukung WebAuthn Passkey.' };
+  }
+
+  const optRes = await fetch(DITYA_PASSKEY_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({ action: 'auth-options' }),
+  });
+  const optJson = (await optRes.json().catch(() => ({}))) as {
+    options?: Record<string, unknown>;
+    challengeToken?: string;
+    error?: string;
   };
+  if (!optRes.ok || !optJson.options || !optJson.challengeToken) {
+    return {
+      verified: false,
+      errorMessage: optJson?.error || 'Belum ada Passkey cloud yang siap digunakan.',
+    };
+  }
+
+  const serverRpId = optJson.options.rpId;
+  const publicKey = parseRequestOptionsFallback(optJson.options);
+
+  let assertion: PublicKeyCredential | null = null;
+  try {
+    assertion = (await navigator.credentials.get({
+      publicKey,
+      ...(signal ? { signal } : {}),
+    })) as PublicKeyCredential | null;
+  } catch (err) {
+    const errName = err instanceof Error ? err.name : '';
+    if (errName === 'NotAllowedError' || errName === 'AbortError') {
+      return {
+        verified: false,
+        cancelled: true,
+        errorMessage: 'Pemindaian dibatalkan. Ketuk tombol biometrik atau masukkan PIN.',
+      };
+    }
+    return {
+      verified: false,
+      errorMessage: 'Gagal mengakses sensor biometrik perangkat.',
+    };
+  }
+
+  if (!assertion || !assertion.rawId) {
+    return { verified: false, cancelled: true };
+  }
+
+  const encoded = encodeCredentialForServer(assertion);
+  const credentialId = String(encoded.id || '');
+  const verifyRes = await fetch(DITYA_PASSKEY_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({
+      action: 'auth-verify',
+      challengeToken: optJson.challengeToken,
+      credential: encoded,
+    }),
+  });
+  const verifyJson = (await verifyRes.json().catch(() => ({}))) as {
+    ok?: boolean;
+    verified?: boolean;
+    matchedLabel?: string;
+    passkeys?: PasskeyCredentialSummary[];
+    error?: string;
+  };
+
+  if (verifyRes.status === 404) {
+    await trySignalUnknownCredential(serverRpId, credentialId);
+    return {
+      verified: false,
+      errorMessage: verifyJson?.error || 'Passkey ini sudah dihapus. Gunakan PIN cadangan.',
+    };
+  }
+
+  if (!verifyRes.ok || !verifyJson.verified) {
+    return {
+      verified: false,
+      errorMessage: verifyJson?.error || 'Verifikasi biometrik gagal. Gunakan PIN cadangan.',
+    };
+  }
+
+  return {
+    verified: true,
+    matchedLabel: verifyJson.matchedLabel,
+    passkeys: normalizePasskeyList(verifyJson.passkeys),
+  };
+}
+
+export async function deleteCloudPasskey(
+  credentialId: string,
+  pin: string
+): Promise<PasskeyCredentialSummary[]> {
+  const res = await fetch(
+    `${DITYA_PASSKEY_API_URL}?id=${encodeURIComponent(credentialId)}`,
+    {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ pin }),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    passkeys?: PasskeyCredentialSummary[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data?.error || `Gagal menghapus Passkey (${res.status}).`);
+  }
+  return normalizePasskeyList(data.passkeys);
 }
 
 export async function verifyBiometricPasskey(credentialId: string): Promise<boolean> {

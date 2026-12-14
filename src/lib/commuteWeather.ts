@@ -1,8 +1,11 @@
 import type { ShiftCode } from './shiftEngine';
 
-export const PILANGSARI_LAT = -6.715;
-export const PILANGSARI_LON = 108.235;
-const WEATHER_CACHE_STORAGE_KEY = 'ditya-hub-weather-cache-v2';
+export const PILANGSARI_LAT = -6.6150747;
+export const PILANGSARI_LON = 108.2124651;
+export const PILANGSARI_HOME_NAME = 'CV. Gilar Buana Permai';
+export const PILANGSARI_HOME_ADDRESS = 'Pilangsari, Kec. Jatitujuh, Majalengka';
+const WEATHER_CACHE_STORAGE_KEY = 'ditya-hub-weather-cache-v3';
+const LEGACY_WEATHER_CACHE_STORAGE_KEY = 'ditya-hub-weather-cache-v2';
 const WEATHER_CACHE_TTL_MS = 30 * 60 * 1000;
 
 export type WeatherSceneKind =
@@ -376,6 +379,7 @@ export function clearPilangsariWeatherCache(): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(WEATHER_CACHE_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_WEATHER_CACHE_STORAGE_KEY);
   } catch {
     // Ignore storage error
   }

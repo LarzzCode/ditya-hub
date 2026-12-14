@@ -16,13 +16,15 @@ interface TelegramBotDialogProps {
 }
 
 const DEFAULT_COMMAND_HINTS: Array<TelegramBotCommandItem & { sample: string }> = [
+  { command: 'panel', sample: '/panel', description: 'Buka panel tombol cepat (cuaca, rekan shift, wirid, status)' },
   { command: 'hariini', sample: '/hariini', description: 'Shift hari ini, rekan WH-A, cuaca, dan progres wirid' },
   { command: 'besok', sample: '/besok', description: 'Shift besok, rekan WH-A, dan prakiraan cuaca' },
   { command: 'jadwal', sample: '/jadwal 18', description: 'Jadwal 7 hari ke depan atau tanggal tertentu' },
   { command: 'cari', sample: '/cari Ajeng', description: 'Cari jadwal personel gudang WH' },
   { command: 'cuaca', sample: '/cuaca', description: 'Cuaca rute Pilangsari menuju PT Nabati' },
   { command: 'status', sample: '/status', description: 'Cek online dan kecepatan 4 web Ditya Hub' },
-  { command: 'drop', sample: '/drop Catatan cepat', description: 'Simpan teks instan ke Ditya Drop' },
+  { command: 'agenda', sample: '/agenda', description: 'Lihat agenda kalender shift terdekat' },
+  { command: 'drop', sample: '/drop Catatan cepat', description: 'Simpan teks atau kirim foto langsung ke Ditya Drop' },
   { command: 'handoff', sample: '/handoff https://elearning.ut.ac.id', description: 'Lempar link ke antrean baca laptop' },
   { command: 'quran', sample: '/quran', description: 'Lihat progres wirid Al-Waqiah, Al-Mulk, Al-Baqarah' },
   { command: 'ceklis', sample: '/ceklis waqiah', description: 'Centang wirid langsung dari Telegram' },
@@ -70,13 +72,14 @@ export const TelegramBotDialog: React.FC<TelegramBotDialogProps> = ({
       setStatus((prev) => ({
         configured: true,
         active: res.active,
+        callbackEnabled: true,
         url: res.url,
         pendingUpdateCount: prev?.pendingUpdateCount ?? 0,
         lastErrorMessage: '',
         commands: res.commands,
       }));
       setActionNotice(
-        `Webhook 2-arah aktif dan ${res.commandsCount} perintah terdaftar ke @DityaHub_Bot.`
+        `Webhook 2-arah & tombol interaktif aktif (${res.commandsCount} perintah terdaftar ke @DityaHub_Bot).`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengaktifkan webhook Telegram.');
@@ -97,15 +100,18 @@ export const TelegramBotDialog: React.FC<TelegramBotDialogProps> = ({
     }
   };
 
+  const needsCallbackUpgrade = Boolean(status?.active && status.callbackEnabled === false);
   const statusBadgeClass = loading
     ? 'badge-neutral'
-    : status?.active
+    : status?.active && !needsCallbackUpgrade
     ? 'badge-emerald'
     : 'badge-amber';
   const statusBadgeText = loading
     ? 'Memeriksa...'
-    : status?.active
-    ? 'Webhook 2-Arah Aktif'
+    : status?.active && !needsCallbackUpgrade
+    ? 'Webhook 2-Arah & Tombol Aktif'
+    : needsCallbackUpgrade
+    ? 'Perlu Perbarui Webhook'
     : status?.configured === false
     ? 'Secret Belum Terpasang'
     : 'Belum Diaktifkan';
@@ -124,8 +130,19 @@ export const TelegramBotDialog: React.FC<TelegramBotDialogProps> = ({
         </div>
 
         <p className="dh-person-sub" style={{ margin: 0 }}>
-          Mode Webhook berjalan event-driven hanya saat pesan masuk (tetap 1 Cron Cloudflare dan 0 write KV saat idle).
+          Mode Webhook berjalan event-driven hanya saat pesan masuk atau tombol ditekan (tetap 1 Cron Cloudflare).
         </p>
+
+        <div className="dh-tg-cmd-row" style={{ marginBlockStart: '0.15rem' }}>
+          <div style={{ minInlineSize: 0 }}>
+            <div style={{ fontSize: '0.82rem', fontWeight: 720 }}>
+              Fitur 2.0: Kirim Foto &amp; Tombol Interaktif
+            </div>
+            <div className="dh-person-sub" style={{ marginTop: '0.16rem' }}>
+              Kirim foto atau screenshot ke chat @DityaHub_Bot untuk otomatis masuk ke Ditya Drop laptop, atau ketuk tombol ceklis wirid langsung di bawah pengingat.
+            </div>
+          </div>
+        </div>
 
         {status?.lastErrorMessage ? (
           <div className="dh-person-sub" role="status" style={{ color: 'var(--amber-tint-text)' }}>

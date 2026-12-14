@@ -318,7 +318,7 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
                 <div className="dh-person-sub">
                   {compressingImage
                     ? 'Mengompresi foto agar unggahan cepat...'
-                    : 'Tarik gambar ke sini, tempel (Ctrl+V), atau pilih file (maks. 2 MB).'}
+                    : 'Tarik gambar, tempel (Ctrl+V), pilih file, atau kirim foto langsung ke @DityaHub_Bot (maks. 2 MB).'}
                 </div>
               </div>
               <button
@@ -413,7 +413,7 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
         ) : items.length === 0 ? (
           <div className="dh-state-box">
             <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-              Belum ada teks atau foto tersimpan. Kirim dari HP atau laptop untuk menyalin lintas perangkat.
+              Belum ada teks atau foto tersimpan. Kirim dari HP, laptop, atau langsung kirim foto ke chat @DityaHub_Bot.
             </p>
           </div>
         ) : (
@@ -464,8 +464,13 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
                       gap: '0.4rem',
                     }}
                   >
-                    <span style={{ fontSize: '0.84rem', fontWeight: 740 }}>
-                      {item.label || (item.hasImage ? 'Lampiran Foto' : 'Catatan Cepat')}
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '0.84rem', fontWeight: 740 }}>
+                        {item.label || (item.hasImage ? 'Lampiran Foto' : 'Catatan Cepat')}
+                      </span>
+                      {item.source === 'telegram' || item.label?.toLowerCase().includes('telegram') ? (
+                        <span className="badge badge-cobalt">Telegram</span>
+                      ) : null}
                     </span>
                     <span className="dh-person-sub tabular">
                       {formatCreatedWib(item.createdAt)} WIB • {formatRemainingHours(item.expiresAt)}

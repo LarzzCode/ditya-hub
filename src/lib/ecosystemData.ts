@@ -678,6 +678,7 @@ export interface DityaDropItem {
   content: string;
   createdAt: string;
   expiresAt: number;
+  source?: 'web' | 'telegram';
   hasImage?: boolean;
   imageName?: string;
   imageMime?: string;
@@ -1044,6 +1045,7 @@ export interface TelegramBotCommandItem {
 export interface TelegramWebhookStatus {
   configured: boolean;
   active: boolean;
+  callbackEnabled?: boolean;
   url: string;
   pendingUpdateCount: number;
   lastErrorMessage: string;
@@ -1065,6 +1067,9 @@ export async function fetchTelegramWebhookStatus(): Promise<TelegramWebhookStatu
   return {
     configured: Boolean(data.configured),
     active: Boolean(data.active),
+    ...(typeof data.callbackEnabled === 'boolean'
+      ? { callbackEnabled: data.callbackEnabled }
+      : {}),
     url: typeof data.url === 'string' ? data.url : '',
     pendingUpdateCount: Number(data.pendingUpdateCount || 0),
     lastErrorMessage: typeof data.lastErrorMessage === 'string' ? data.lastErrorMessage : '',

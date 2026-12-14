@@ -1,7 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  authenticateWithCloudPasskey,
+  detectPasskeyCapabilities,
   verifyBiometricPasskey,
   verifyPinAgainstConfig,
+  type PasskeyCredentialSummary,
   type PrivacyLockConfig,
 } from '../lib/privacyLock';
 import type { LockScreenWidgetsModel } from '../lib/lockScreenWidgets';
@@ -12,6 +15,7 @@ interface PrivacyLockScreenProps {
   config: PrivacyLockConfig;
   widgets: LockScreenWidgetsModel;
   onUnlocked: () => void;
+  onPasskeysUpdated?: (passkeys: PasskeyCredentialSummary[]) => void;
   onTriggerTaptic: (kind: TapticKind) => void;
 }
 
@@ -21,13 +25,35 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
   config,
   widgets,
   onUnlocked,
+  onPasskeysUpdated,
   onTriggerTaptic,
 }) => {
   const [enteredPin, setEnteredPin] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [bioBusy, setBioBusy] = useState(false);
+  const [canUsePasskey, setCanUsePasskey] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [shakeTick, setShakeTick] = useState(0);
+  const authAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void detectPasskeyCapabilities().then((caps) => {
+      if (!cancelled) {
+        setCanUsePasskey(caps.supported && caps.platformAuthenticator);
+      }
+    });
+    return () => {
+      cancelled = true;
+      authAbortRef.current?.abort();
+    };
+  }, []);
+
+  const hasCloudPasskeys = Array.isArray(config.passkeys) && config.passkeys.length > 0;
+  const hasBiometricOption = Boolean(
+    (hasCloudPasskeys || config.biometricCredentialId) && canUsePasskey
+  );
 
   const attemptVerifyPin = useCallback(
     async (candidate: string) => {
@@ -39,11 +65,13 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
           onTriggerTaptic('success');
           setEnteredPin('');
           setErrorMsg(null);
+          setStatusNote(null);
           onUnlocked();
         } else {
           onTriggerTaptic('error');
           setEnteredPin('');
           setErrorMsg('PIN salah. Silakan coba lagi.');
+          setStatusNote(null);
           setShakeTick((prev) => prev + 1);
         }
       } finally {
@@ -58,6 +86,7 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
       if (verifying) return;
       onTriggerTaptic('tap');
       setErrorMsg(null);
+      setStatusNote(null);
       setEnteredPin((prev) => {
         if (prev.length >= config.pinLength) return prev;
         const next = `${prev}${digit}`;
@@ -74,6 +103,7 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
     if (verifying) return;
     onTriggerTaptic('tap');
     setErrorMsg(null);
+    setStatusNote(null);
     setEnteredPin((prev) => prev.slice(0, -1));
   }, [onTriggerTaptic, verifying]);
 
@@ -81,29 +111,66 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
     if (verifying) return;
     onTriggerTaptic('tap');
     setErrorMsg(null);
+    setStatusNote(null);
     setEnteredPin('');
   }, [onTriggerTaptic, verifying]);
 
   const handleBiometricUnlock = useCallback(async () => {
-    if (!config.biometricCredentialId || bioBusy) return;
+    if ((!hasCloudPasskeys && !config.biometricCredentialId) || bioBusy) return;
     setBioBusy(true);
     setErrorMsg(null);
+    setStatusNote(null);
+    authAbortRef.current?.abort();
+    const controller = new AbortController();
+    authAbortRef.current = controller;
+
     try {
-      const ok = await verifyBiometricPasskey(config.biometricCredentialId);
-      if (ok) {
-        onTriggerTaptic('success');
-        onUnlocked();
-      } else {
+      if (hasCloudPasskeys) {
+        const result = await authenticateWithCloudPasskey(controller.signal);
+        if (result.verified) {
+          if (result.passkeys && onPasskeysUpdated) {
+            onPasskeysUpdated(result.passkeys);
+          }
+          onTriggerTaptic('success');
+          onUnlocked();
+          return;
+        }
+        if (result.cancelled) {
+          onTriggerTaptic('tap');
+          setStatusNote(
+            result.errorMessage || 'Pemindaian dibatalkan. Ketuk tombol biometrik atau masukkan PIN.'
+          );
+          return;
+        }
         onTriggerTaptic('error');
-        setErrorMsg('Verifikasi biometrik gagal. Gunakan PIN cadangan.');
+        setErrorMsg(result.errorMessage || 'Verifikasi Passkey gagal. Gunakan PIN cadangan.');
+        return;
+      }
+
+      if (config.biometricCredentialId) {
+        const ok = await verifyBiometricPasskey(config.biometricCredentialId);
+        if (ok) {
+          onTriggerTaptic('success');
+          onUnlocked();
+        } else {
+          onTriggerTaptic('error');
+          setErrorMsg('Verifikasi biometrik gagal. Gunakan PIN cadangan.');
+        }
       }
     } catch {
-      onTriggerTaptic('error');
-      setErrorMsg('Pemindaian biometrik dibatalkan. Masukkan PIN untuk membuka.');
+      onTriggerTaptic('tap');
+      setStatusNote('Pemindaian biometrik dibatalkan. Masukkan PIN untuk membuka.');
     } finally {
       setBioBusy(false);
     }
-  }, [bioBusy, config.biometricCredentialId, onTriggerTaptic, onUnlocked]);
+  }, [
+    bioBusy,
+    config.biometricCredentialId,
+    hasCloudPasskeys,
+    onPasskeysUpdated,
+    onTriggerTaptic,
+    onUnlocked,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -117,11 +184,25 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
       } else if (e.key === 'Enter' && enteredPin.length >= 4) {
         e.preventDefault();
         void attemptVerifyPin(enteredPin);
+      } else if (
+        (e.key === ' ' || e.key === 'Enter') &&
+        enteredPin.length === 0 &&
+        hasBiometricOption
+      ) {
+        e.preventDefault();
+        void handleBiometricUnlock();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [attemptVerifyPin, enteredPin, handleBackspace, handleDigitPress]);
+  }, [
+    attemptVerifyPin,
+    enteredPin,
+    handleBackspace,
+    handleBiometricUnlock,
+    handleDigitPress,
+    hasBiometricOption,
+  ]);
 
   const shiftScale = Math.max(0.04, Math.min(1, widgets.shiftWidget.progressPercent / 100));
 
@@ -239,7 +320,9 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
             <div>
               <h1 className="dh-lock-title">Ditya Hub Terkunci</h1>
               <p className="dh-lock-guard-note">
-                Saldo, Drop &amp; data pribadi terlindungi PIN
+                {hasCloudPasskeys
+                  ? 'Terlindungi Passkey Biometrik & PIN Cloud'
+                  : 'Saldo, Drop & data pribadi terlindungi PIN'}
               </p>
             </div>
           </div>
@@ -266,21 +349,51 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
             >
               {errorMsg}
             </div>
+          ) : statusNote ? (
+            <div
+              className="dh-person-sub"
+              role="status"
+              style={{ color: 'var(--text-secondary)', textAlign: 'center' }}
+            >
+              {statusNote}
+            </div>
           ) : (
             <div className="dh-person-sub" style={{ textAlign: 'center' }}>
               Masukkan {config.pinLength} digit PIN untuk membuka ruang kendali
             </div>
           )}
 
-          {config.biometricCredentialId ? (
+          {hasBiometricOption ? (
             <button
               type="button"
               disabled={bioBusy}
               onClick={() => void handleBiometricUnlock()}
-              className="dh-btn dh-btn-primary"
-              style={{ inlineSize: '100%' }}
+              className="dh-lock-passkey-btn"
             >
-              {bioBusy ? 'Memverifikasi biometrik...' : `Buka dengan ${config.biometricLabel}`}
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+                className="dh-lock-passkey-icon"
+              >
+                <path
+                  d="M4 8V6C4 4.9 4.9 4 6 4H8M16 4H18C19.1 4 20 4.9 20 6V8M20 16V18C20 19.1 19.1 20 18 20H16M8 20H6C4.9 20 4 19.1 4 18V16"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M9 10V11M15 10V11M9.5 15C10.2 15.8 11 16.1 12 16.1C13 16.1 13.8 15.8 14.5 15"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span>
+                {bioBusy ? 'Memindai Face ID / Sidik Jari...' : 'Buka dengan Face ID / Sidik Jari'}
+              </span>
             </button>
           ) : null}
 

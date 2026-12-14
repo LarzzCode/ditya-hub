@@ -3852,6 +3852,14 @@ export const App: React.FC = () => {
             sessionUnlockedRef.current = true;
             setIsAppLocked(false);
           }}
+          onPasskeysUpdated={(nextPasskeys) => {
+            setPrivacyLockConfig((prev) => {
+              if (!prev) return prev;
+              const updated = { ...prev, passkeys: nextPasskeys };
+              savePrivacyLockConfig(updated);
+              return updated;
+            });
+          }}
           onTriggerTaptic={fireTaptic}
         />
       ) : null}

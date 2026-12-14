@@ -1503,15 +1503,17 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   assert.equal(resSetup.status, 200);
   const setupJson = await resSetup.json();
   assert.equal(setupJson.active, true);
-  assert.equal(setupJson.commandsCount, 11);
+  assert.equal(setupJson.callbackEnabled, true);
+  assert.equal(setupJson.commandsCount, 13);
   assert.equal(JSON.stringify(setupJson).includes(mockEnv.TELEGRAM_BOT_TOKEN), false);
 
   const setWhCall = tgRequests.find((r) => r.url.endsWith('/setWebhook'));
   const setCmdCall = tgRequests.find((r) => r.url.endsWith('/setMyCommands'));
   assert.ok(setWhCall);
   assert.equal(setWhCall.body.secret_token, validSecret);
+  assert.deepEqual(setWhCall.body.allowed_updates, ['message', 'callback_query']);
   assert.ok(setCmdCall);
-  assert.equal(setCmdCall.body.commands.length, 11);
+  assert.equal(setCmdCall.body.commands.length, 13);
 
   // 4. Execute every command directly via executeTelegramBotCommand (fixed timestamp 2026-12-11 10:00 WIB)
   const fixedNowMs = Date.UTC(2026, 11, 11, 3, 0, 0);
@@ -2193,4 +2195,299 @@ test('Worker /api/agendas stores pinned agendas and runScheduledTelegramChecks s
   );
   assert.equal(delRes.status, 200);
   assert.equal((await delRes.json()).agendas.length, 0);
+});
+
+test('Home coordinates match CV. Gilar Buana Permai Pilangsari across frontend and worker', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-home-geo-'));
+  try {
+    await transpileTsToTempDir(['src/lib/commuteWeather.ts', 'src/lib/rainRadar.ts'], tmpDir);
+    const wxMod = await import(pathToFileURL(path.join(tmpDir, 'commuteWeather.mjs')).href);
+    const radarMod = await import(pathToFileURL(path.join(tmpDir, 'rainRadar.mjs')).href);
+    const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+
+    assert.equal(wxMod.PILANGSARI_LAT, -6.6150747);
+    assert.equal(wxMod.PILANGSARI_LON, 108.2124651);
+    assert.equal(wxMod.PILANGSARI_HOME_NAME, 'CV. Gilar Buana Permai');
+    assert.equal(workerMod.PILANGSARI_HOME_LAT, -6.6150747);
+    assert.equal(workerMod.PILANGSARI_HOME_LON, 108.2124651);
+    assert.equal(radarMod.ROUTE_MIDPOINT_LAT, -6.6603);
+    assert.equal(radarMod.ROUTE_MIDPOINT_LON, 108.2807);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Telegram Bot 2.0 saves sent photos to Ditya Drop and handles inline callback_query actions', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+
+  const kvStore = new Map();
+  const mockEnv = {
+    TELEGRAM_BOT_TOKEN: '123456:BOT2_TOKEN',
+    TELEGRAM_CHAT_ID: '7717115024',
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = kvStore.get(key) ?? null;
+        if (!val) return null;
+        if (type === 'arrayBuffer') return val;
+        return type === 'json' ? JSON.parse(val) : val;
+      },
+      async getWithMetadata(key) {
+        const val = kvStore.get(key) ?? null;
+        return { value: val, metadata: { contentType: 'image/jpeg', fileName: 'surat.jpg' } };
+      },
+      async put(key, val) {
+        kvStore.set(key, val instanceof Uint8Array ? val : String(val));
+      },
+      async delete(key) {
+        kvStore.delete(key);
+      },
+    },
+  };
+
+  const tgCalls = [];
+  const fakeJpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+  const mockFetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes('/getFile?')) {
+      return new Response(JSON.stringify({ ok: true, result: { file_path: 'photos/surat_jalan.jpg' } }), { status: 200 });
+    }
+    if (u.includes('/file/bot123456:BOT2_TOKEN/photos/surat_jalan.jpg')) {
+      return new Response(fakeJpegBytes, { status: 200 });
+    }
+    if (u.includes('open-meteo.com')) {
+      return new Response(JSON.stringify({ hourly: { time: [], temperature_2m: [], precipitation_probability: [], weather_code: [], wind_speed_10m: [] } }), { status: 200 });
+    }
+    const parsedBody = init?.body ? JSON.parse(init.body) : null;
+    tgCalls.push({ url: u, body: parsedBody });
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), { status: 200 });
+  };
+
+  const validSecret = await workerMod.deriveTelegramWebhookSecret(mockEnv.TELEGRAM_BOT_TOKEN);
+
+  // 1. Send Photo + Caption via webhook -> saved to Ditya Drop + replied with dd:<id> inline button
+  const photoWebhookRes = await workerMod.handleTelegramWebhookRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/telegram-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Telegram-Bot-Api-Secret-Token': validSecret,
+      },
+      body: JSON.stringify({
+        message: {
+          message_id: 501,
+          chat: { id: 7717115024 },
+          caption: 'Surat Jalan WH',
+          photo: [{ file_id: 'small_1', file_size: 400 }, { file_id: 'large_1', file_size: 8192 }],
+        },
+      }),
+    }),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(photoWebhookRes.status, 200);
+  const photoWebhookJson = await photoWebhookRes.json();
+  assert.equal(photoWebhookJson.photoDrop, true);
+  assert.ok(photoWebhookJson.itemId.startsWith('drop_'));
+
+  const dropListRes = await workerMod.handleDropRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/drop'),
+    mockEnv
+  );
+  const dropListJson = await dropListRes.json();
+  assert.equal(dropListJson.items.length, 1);
+  assert.equal(dropListJson.items[0].hasImage, true);
+  assert.equal(dropListJson.items[0].source, 'telegram');
+  assert.equal(dropListJson.items[0].label, 'Surat Jalan WH');
+
+  const sendPhotoMsg = tgCalls.find((c) => c.url.endsWith('/sendMessage'));
+  assert.ok(sendPhotoMsg);
+  assert.equal(sendPhotoMsg.body.reply_markup.inline_keyboard[0][0].callback_data, `dd:${photoWebhookJson.itemId}`);
+  assert.ok(sendPhotoMsg.body.reply_markup.inline_keyboard[0][0].callback_data.length <= 64);
+
+  // 2. Callback query: q:waqiah checks Al-Waqiah, answers callback, edits message with quran_panel
+  const qRes = await workerMod.handleTelegramWebhookRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/telegram-webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Telegram-Bot-Api-Secret-Token': validSecret,
+      },
+      body: JSON.stringify({
+        callback_query: {
+          id: 'cb_1',
+          from: { id: 7717115024 },
+          message: { message_id: 777, chat: { id: 7717115024 } },
+          data: 'q:waqiah',
+        },
+      }),
+    }),
+    mockEnv,
+    mockFetch
+  );
+  assert.equal(qRes.status, 200);
+  assert.ok(tgCalls.some((c) => c.url.endsWith('/answerCallbackQuery') && c.body.callback_query_id === 'cb_1'));
+  const editQuran = tgCalls.find((c) => c.url.endsWith('/editMessageText') && c.body.message_id === 777);
+  assert.ok(editQuran);
+  assert.ok(editQuran.body.text.includes('1/3') || editQuran.body.text.includes('Al-Waqi'));
+  assert.equal(editQuran.body.text.includes('\u2014'), false);
+
+  // 3. Callback query: dd:<itemId> deletes item from Ditya Drop
+  const delCbRes = await workerMod.handleTelegramCallbackQuery(
+    {
+      id: 'cb_del',
+      message: { message_id: 778, chat: { id: 7717115024 } },
+      data: `dd:${photoWebhookJson.itemId}`,
+    },
+    mockEnv,
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(delCbRes.handled, true);
+  assert.equal(delCbRes.action, 'delete_drop');
+
+  const dropAfterDel = await (
+    await workerMod.handleDropRequest(new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/drop'), mockEnv)
+  ).json();
+  assert.equal(dropAfterDel.items.length, 0);
+});
+
+test('Worker /api/privacy-lock/passkey enforces PIN authorization, issues WebAuthn options, and validates unknown credentials', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+
+  const kvStore = new Map();
+  const mockEnv = {
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = kvStore.get(key) ?? null;
+        if (!val) return null;
+        return type === 'json' ? JSON.parse(val) : val;
+      },
+      async put(key, val) {
+        kvStore.set(key, String(val));
+      },
+      async delete(key) {
+        kvStore.delete(key);
+      },
+    },
+  };
+
+  // Setup SHA-256 PIN '123456'
+  const pinSalt = '0123456789abcdef0123456789abcdef';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${pinSalt}:123456`));
+  const pinHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+
+  await workerMod.handlePrivacyLockRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinHash, pinSalt, pinLength: 6, autoLockMinutes: -1, lockOnStartup: true }),
+    }),
+    mockEnv
+  );
+
+  // Wrong PIN rejected with 401
+  const wrongPinRes = await workerMod.handlePrivacyLockPasskeyRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock/passkey', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'register-options', pin: '000000', label: 'HP Test' }),
+    }),
+    mockEnv
+  );
+  assert.equal(wrongPinRes.status, 401);
+
+  // Valid PIN issues registration options with production RP ID
+  const okOptRes = await workerMod.handlePrivacyLockPasskeyRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock/passkey', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'register-options', pin: '123456', label: 'HP Test' }),
+    }),
+    mockEnv,
+    Date.UTC(2026, 11, 14, 12, 0)
+  );
+  assert.equal(okOptRes.status, 200);
+  const okOptJson = await okOptRes.json();
+  assert.equal(okOptJson.options.rp.id, 'ditya-hub.wahidityagilar6.workers.dev');
+  assert.ok(typeof okOptJson.challengeToken === 'string' && okOptJson.options.challenge.length > 10);
+
+  // Seed one mock stored passkey and verify GET /api/privacy-lock strips publicKey
+  kvStore.set(
+    'ditya_privacy_passkeys_v1',
+    JSON.stringify([
+      {
+        id: 'cred_demo_1',
+        publicKey: 'SECRET_PUBLIC_KEY_BYTES',
+        counter: 0,
+        transports: ['internal'],
+        deviceType: 'multiDevice',
+        backedUp: true,
+        label: 'HP Android',
+        createdAt: '2026-12-14T12:00:00Z',
+      },
+    ])
+  );
+
+  const lockCfgRes = await workerMod.handlePrivacyLockRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock'),
+    mockEnv
+  );
+  const lockCfgJson = await lockCfgRes.json();
+  assert.equal(lockCfgJson.config.passkeys.length, 1);
+  assert.equal(lockCfgJson.config.passkeys[0].label, 'HP Android');
+  assert.equal(lockCfgJson.config.passkeys[0].publicKey, undefined);
+
+  // auth-options returns rpId & allowCredentials constrained to cred_demo_1
+  const authOptRes = await workerMod.handlePrivacyLockPasskeyRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock/passkey', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'auth-options' }),
+    }),
+    mockEnv,
+    Date.UTC(2026, 11, 14, 12, 1)
+  );
+  assert.equal(authOptRes.status, 200);
+  const authOptJson = await authOptRes.json();
+  assert.equal(authOptJson.options.rpId, 'ditya-hub.wahidityagilar6.workers.dev');
+  assert.equal(authOptJson.options.allowCredentials[0].id, 'cred_demo_1');
+
+  // auth-verify with unknown credential ID returns 404 (so client triggers signalUnknownCredential)
+  const unknownVerifyRes = await workerMod.handlePrivacyLockPasskeyRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock/passkey', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'auth-verify',
+        challengeToken: authOptJson.challengeToken,
+        credential: { id: 'nonexistent_cred_999' },
+      }),
+    }),
+    mockEnv
+  );
+  assert.equal(unknownVerifyRes.status, 404);
+
+  // DELETE requires valid PIN and removes credential cleanly
+  const badDelRes = await workerMod.handlePrivacyLockPasskeyRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock/passkey?id=cred_demo_1', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: '999999' }),
+    }),
+    mockEnv
+  );
+  assert.equal(badDelRes.status, 401);
+
+  const okDelRes = await workerMod.handlePrivacyLockPasskeyRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock/passkey?id=cred_demo_1', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: '123456' }),
+    }),
+    mockEnv
+  );
+  assert.equal(okDelRes.status, 200);
+  assert.equal((await okDelRes.json()).passkeys.length, 0);
 });

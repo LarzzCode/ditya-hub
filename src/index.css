@@ -5202,3 +5202,73 @@ li {
     transform: scale(0.97);
   }
 }
+
+/* WebAuthn Passkey Unlock Pill & Manager Styles (Zero backdrop-filter) */
+.dh-lock-passkey-btn {
+  inline-size: 100%;
+  min-block-size: 48px;
+  padding: 0.68rem 1rem;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--cobalt-tint-border);
+  background: var(--cobalt-solid);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 740;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 8px 20px rgba(29, 78, 216, 0.28);
+  transition: transform 140ms var(--spring-snappy), background-color 140ms ease, opacity 140ms ease;
+}
+
+.dh-lock-passkey-btn:hover:not(:disabled) {
+  background: var(--cobalt-solid-hover);
+}
+
+.dh-lock-passkey-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.dh-lock-passkey-btn:disabled {
+  opacity: 0.65;
+}
+
+.dh-lock-passkey-icon {
+  flex-shrink: 0;
+}
+
+.dh-passkey-box {
+  padding: 0.78rem 0.85rem;
+  border-radius: var(--radius-control);
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.58rem;
+}
+
+.dh-passkey-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.dh-passkey-row {
+  padding: 0.58rem 0.72rem;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dh-lock-passkey-btn {
+    transition-duration: 1ms !important;
+  }
+}

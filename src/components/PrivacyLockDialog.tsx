@@ -1,12 +1,15 @@
 import React, { useEffect, useId, useState } from 'react';
 import {
+  deleteCloudPasskey,
+  detectDefaultDeviceLabel,
+  detectPasskeyCapabilities,
   generateRandomHex,
   hashPinWithSalt,
-  isBiometricHardwareAvailable,
   isValidPinFormat,
-  registerBiometricPasskey,
+  registerCloudPasskey,
   verifyPinAgainstConfig,
   type AutoLockMinutes,
+  type PasskeyCapabilities,
   type PrivacyLockConfig,
 } from '../lib/privacyLock';
 import type { TapticKind } from '../lib/tapticEngine';
@@ -29,6 +32,20 @@ const AUTO_LOCK_OPTIONS: ReadonlyArray<{ minutes: AutoLockMinutes; label: string
   { minutes: 0, label: 'Manual' },
 ];
 
+function formatPasskeyDate(iso: string): string {
+  if (!iso) return 'Baru saja';
+  try {
+    return new Date(iso).toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'Asia/Jakarta',
+    });
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
 export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
   open,
   onClose,
@@ -39,11 +56,18 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
 }) => {
   const pinId = useId();
   const confirmPinId = useId();
+  const passkeyLabelId = useId();
+  const passkeyPinId = useId();
+  const deletePasskeyPinId = useId();
   const disablePinId = useId();
 
-  const [hardwareReady, setHardwareReady] = useState<boolean | null>(null);
+  const [capabilities, setCapabilities] = useState<PasskeyCapabilities | null>(null);
   const [pin, setPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
+  const [passkeyLabel, setPasskeyLabel] = useState(() => detectDefaultDeviceLabel());
+  const [passkeyPin, setPasskeyPin] = useState('');
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [deletePasskeyPin, setDeletePasskeyPin] = useState('');
   const [disablePin, setDisablePin] = useState('');
   const [showDisableForm, setShowDisableForm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -56,11 +80,15 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
     setNoticeMsg(null);
     setPin('');
     setConfirmPin('');
+    setPasskeyLabel(detectDefaultDeviceLabel());
+    setPasskeyPin('');
+    setPendingDeleteId(null);
+    setDeletePasskeyPin('');
     setDisablePin('');
     setShowDisableForm(false);
     let cancelled = false;
-    void isBiometricHardwareAvailable().then((avail) => {
-      if (!cancelled) setHardwareReady(avail);
+    void detectPasskeyCapabilities().then((caps) => {
+      if (!cancelled) setCapabilities(caps);
     });
     return () => {
       cancelled = true;
@@ -94,6 +122,7 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
         pinLength: pin.length,
         biometricCredentialId: null,
         biometricLabel: 'Sidik Jari / Face ID / Windows Hello',
+        passkeys: [],
         autoLockMinutes: -1,
         lockOnStartup: true,
       };
@@ -114,39 +143,70 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
     }
   };
 
-  const handleRegisterBiometric = async () => {
+  const handleRegisterBiometric = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!config) return;
-    setBusy(true);
     setErrorMsg(null);
     setNoticeMsg(null);
+
+    if (!isValidPinFormat(passkeyPin)) {
+      onTriggerTaptic('error');
+      setErrorMsg('Masukkan PIN saat ini (4 - 6 angka) sebelum mendaftarkan Passkey.');
+      return;
+    }
+
+    setBusy(true);
     try {
-      const res = await registerBiometricPasskey();
+      const res = await registerCloudPasskey(passkeyPin, passkeyLabel);
       await onSaveConfig({
         ...config,
-        biometricCredentialId: res.credentialId,
+        biometricCredentialId: res.createdId,
+        passkeys: res.passkeys,
       });
       onTriggerTaptic('success');
-      setNoticeMsg('Sidik jari / Face ID / Windows Hello aktif untuk perangkat ini.');
+      setPasskeyPin('');
+      setNoticeMsg('Passkey biometrik terverifikasi dan tersimpan ke cloud.');
     } catch (err) {
       onTriggerTaptic('error');
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Pendaftaran biometrik dibatalkan atau belum didukung perangkat ini.'
+          : 'Pendaftaran Passkey dibatalkan atau belum didukung perangkat ini.'
       );
     } finally {
       setBusy(false);
     }
   };
 
-  const handleRemoveBiometric = async () => {
-    if (!config) return;
-    onTriggerTaptic('toggle');
-    await onSaveConfig({
-      ...config,
-      biometricCredentialId: null,
-    });
-    setNoticeMsg('Biometrik perangkat ini dihapus. Kunci PIN tetap aktif lintas perangkat.');
+  const handleConfirmDeletePasskey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!config || !pendingDeleteId) return;
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    if (!isValidPinFormat(deletePasskeyPin)) {
+      onTriggerTaptic('error');
+      setErrorMsg('Masukkan PIN saat ini untuk menghapus Passkey.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const nextPasskeys = await deleteCloudPasskey(pendingDeleteId, deletePasskeyPin);
+      await onSaveConfig({
+        ...config,
+        biometricCredentialId:
+          config.biometricCredentialId === pendingDeleteId ? null : config.biometricCredentialId,
+        passkeys: nextPasskeys,
+      });
+      onTriggerTaptic('toggle');
+      setPendingDeleteId(null);
+      setDeletePasskeyPin('');
+      setNoticeMsg('Passkey perangkat berhasil dihapus. PIN tetap aktif lintas perangkat.');
+    } catch (err) {
+      onTriggerTaptic('error');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus Passkey.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleChangeAutoLock = async (minutes: AutoLockMinutes) => {
@@ -203,21 +263,23 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
     }
   };
 
+  const hwReady = Boolean(capabilities?.supported && capabilities?.platformAuthenticator);
   const hwBadgeClass =
-    hardwareReady === null ? 'badge-neutral' : hardwareReady ? 'badge-emerald' : 'badge-neutral';
+    capabilities === null ? 'badge-neutral' : hwReady ? 'badge-emerald' : 'badge-neutral';
   const hwBadgeText =
-    hardwareReady === null
+    capabilities === null
       ? 'Memeriksa sensor...'
-      : hardwareReady
-      ? 'Sidik Jari / Face ID / Windows Hello Siap'
+      : hwReady
+      ? 'Passkey Face ID / Sidik Jari Siap'
       : 'Mode PIN Lintas Perangkat';
+  const passkeys = Array.isArray(config?.passkeys) ? config.passkeys : [];
 
   return (
     <NativeDialog
       open={open}
       onClose={onClose}
       title="Kunci Biometrik & PIN Privasi"
-      subtitle="PIN sama di semua perangkat (HP & Laptop), plus Face ID / Sidik Jari / Windows Hello per perangkat."
+      subtitle="PIN terenkripsi sama di HP & Laptop, ditambah Passkey WebAuthn (Face ID / Sidik Jari / Windows Hello)."
     >
       <div className="dh-state-box" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.45rem' }}>
@@ -300,33 +362,143 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
               >
                 Kunci Sekarang
               </button>
-
-              {!config.biometricCredentialId ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleRegisterBiometric()}
-                  className="dh-btn"
-                >
-                  {busy ? 'Memindai...' : 'Daftarkan Face ID / Sidik Jari'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void handleRemoveBiometric()}
-                  className="dh-btn"
-                >
-                  Hapus Biometrik
-                </button>
-              )}
             </div>
 
-            {config.biometricCredentialId ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                <span className="badge badge-emerald">Biometrik Aktif</span>
-                <span className="dh-person-sub">Biometrik perangkat ini siap dipakai.</span>
+            {/* Cloud WebAuthn Passkeys Manager */}
+            <div className="dh-passkey-box">
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.45rem' }}>
+                <span style={{ fontSize: '0.86rem', fontWeight: 740 }}>Passkey Biometrik (WebAuthn)</span>
+                <span className={`badge ${passkeys.length > 0 ? 'badge-emerald' : 'badge-neutral'} tabular`}>
+                  {passkeys.length > 0 ? `${passkeys.length} perangkat` : 'Belum ada Passkey'}
+                </span>
               </div>
-            ) : null}
+
+              {passkeys.length === 0 ? (
+                <p className="dh-person-sub" style={{ margin: 0 }}>
+                  Daftarkan Face ID, Sidik Jari, atau Windows Hello perangkat ini agar layar kunci terbuka dalam sekali tempel.
+                </p>
+              ) : (
+                <div className="dh-passkey-list">
+                  {passkeys.map((pk) => {
+                    const isDeleting = pendingDeleteId === pk.id;
+                    return (
+                      <div key={pk.id} className="dh-passkey-row">
+                        <div style={{ minInlineSize: 0, flex: '1 1 180px' }}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.4rem' }}>
+                            <span style={{ fontSize: '0.84rem', fontWeight: 720 }}>{pk.label}</span>
+                            <span className="badge badge-cobalt">
+                              {pk.deviceType === 'multiDevice' ? 'Tersinkron Cloud' : 'Perangkat'}
+                            </span>
+                          </div>
+                          <div className="dh-person-sub tabular" style={{ marginTop: '0.12rem' }}>
+                            Terdaftar {formatPasskeyDate(pk.createdAt)}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            onTriggerTaptic('tap');
+                            setDeletePasskeyPin('');
+                            setPendingDeleteId(isDeleting ? null : pk.id);
+                          }}
+                          className="dh-btn"
+                          style={{ minBlockSize: '44px' }}
+                        >
+                          {isDeleting ? 'Batal' : 'Hapus'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {pendingDeleteId ? (
+                <form
+                  onSubmit={(e) => void handleConfirmDeletePasskey(e)}
+                  className="dh-state-box"
+                  style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.2rem' }}
+                >
+                  <div className="dh-field">
+                    <label htmlFor={deletePasskeyPinId} className="dh-label">
+                      Verifikasi PIN Saat Ini untuk Menghapus Passkey
+                    </label>
+                    <input
+                      id={deletePasskeyPinId}
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={deletePasskeyPin}
+                      onChange={(e) => setDeletePasskeyPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="Masukkan PIN saat ini"
+                      className="dh-input tabular"
+                    />
+                  </div>
+                  <div className="dh-utility-actions">
+                    <button type="submit" disabled={busy} className="dh-btn dh-btn-primary">
+                      {busy ? 'Menghapus...' : 'Konfirmasi Hapus Passkey'}
+                    </button>
+                  </div>
+                </form>
+              ) : null}
+
+              <form
+                onSubmit={(e) => void handleRegisterBiometric(e)}
+                style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', marginTop: '0.2rem' }}
+              >
+                <div className="dh-quicklinks-form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
+                  <div className="dh-field">
+                    <label htmlFor={passkeyLabelId} className="dh-label">
+                      Nama Perangkat
+                    </label>
+                    <input
+                      id={passkeyLabelId}
+                      type="text"
+                      maxLength={40}
+                      required
+                      value={passkeyLabel}
+                      onChange={(e) => setPasskeyLabel(e.target.value)}
+                      placeholder="Misal: HP Android / Laptop"
+                      className="dh-input"
+                    />
+                  </div>
+
+                  <div className="dh-field">
+                    <label htmlFor={passkeyPinId} className="dh-label">
+                      PIN Saat Ini (Verifikasi)
+                    </label>
+                    <input
+                      id={passkeyPinId}
+                      type="password"
+                      inputMode="numeric"
+                      pattern="[0-9]{4,6}"
+                      maxLength={6}
+                      required
+                      value={passkeyPin}
+                      onChange={(e) => setPasskeyPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="4 - 6 digit PIN"
+                      className="dh-input tabular"
+                    />
+                  </div>
+                </div>
+
+                <div className="dh-utility-actions">
+                  <button
+                    type="submit"
+                    disabled={busy || !hwReady}
+                    className="dh-btn dh-btn-primary"
+                  >
+                    {busy
+                      ? 'Memindai...'
+                      : !hwReady
+                      ? 'Sensor Biometrik Tidak Tersedia'
+                      : 'Daftarkan Face ID / Sidik Jari'}
+                  </button>
+                </div>
+              </form>
+            </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.38rem' }}>
               <span className="dh-label">Kunci Otomatis Saat Pindah Tab / Ditinggal</span>

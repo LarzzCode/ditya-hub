@@ -44,9 +44,9 @@ export const MAX_RAINVIEWER_ZOOM = 7;
 export const WHA_CORRIDOR_LAT = -6.7056;
 export const WHA_CORRIDOR_LON = 108.3489;
 
-// Midpoint between Pilangsari (-6.715, 108.235) and PT Kaldu Sari Nabati Majalengka (-6.7056, 108.3489)
-export const ROUTE_MIDPOINT_LAT = -6.7103;
-export const ROUTE_MIDPOINT_LON = 108.292;
+// Midpoint between CV. Gilar Buana Permai Pilangsari (-6.6150747, 108.2124651) and PT Kaldu Sari Nabati Majalengka (-6.7056, 108.3489)
+export const ROUTE_MIDPOINT_LAT = -6.6603;
+export const ROUTE_MIDPOINT_LON = 108.2807;
 
 export function clampRadarZoom(z: number): number {
   const rounded = Math.round(z);
