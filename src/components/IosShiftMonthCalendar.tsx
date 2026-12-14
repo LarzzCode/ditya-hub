@@ -19,6 +19,7 @@ import {
   type ShiftCalendarAgenda,
 } from '../lib/shiftCalendar';
 import type { TapticKind } from '../lib/tapticEngine';
+import { IosSwitch } from './IosSwitch';
 
 interface IosShiftMonthCalendarProps {
   dataset: ScheduleDataset;
@@ -420,7 +421,7 @@ export const IosShiftMonthCalendar: React.FC<IosShiftMonthCalendarProps> = ({
           </button>
         </div>
 
-        {isFormOpen ? (
+        <div className="ios-disclosure" hidden={!isFormOpen}>
           <form onSubmit={(e) => void handleSaveAgenda(e)} className="ios-cal-form">
             <div className="ios-cal-form-grid">
               <div className="dh-field">
@@ -474,16 +475,13 @@ export const IosShiftMonthCalendar: React.FC<IosShiftMonthCalendarProps> = ({
             </div>
 
             <div className="ios-cal-form-foot">
-              <label htmlFor={tgCheckId} className="ios-cal-check-label">
-                <input
-                  id={tgCheckId}
-                  type="checkbox"
-                  checked={agendaNotifyTg}
-                  onChange={(e) => setAgendaNotifyTg(e.target.checked)}
-                  className="dh-checkbox"
-                />
-                <span>Ingatkan H-1 &amp; Hari-H via @DityaHub_Bot</span>
-              </label>
+              <IosSwitch
+                id={tgCheckId}
+                label="Notifikasi @DityaHub_Bot"
+                description="Ingatkan H-1 &amp; Hari-H otomatis"
+                checked={agendaNotifyTg}
+                onChange={setAgendaNotifyTg}
+              />
 
               <button type="submit" disabled={submitting} className="dh-btn dh-btn-primary">
                 {submitting ? 'Menyimpan...' : 'Simpan Agenda'}
@@ -496,7 +494,7 @@ export const IosShiftMonthCalendar: React.FC<IosShiftMonthCalendarProps> = ({
               </div>
             ) : null}
           </form>
-        ) : null}
+        </div>
 
         {agendasLoading && agendas.length === 0 ? (
           <div className="dh-person-sub" role="status">

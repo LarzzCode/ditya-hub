@@ -61,7 +61,6 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/scheduleShareCard.ts',
     'src/lib/shiftOverlap.ts',
     'src/lib/imageDropUtils.ts',
-    'src/lib/rainRadar.ts',
     'src/lib/skyAtmosphere.ts',
     'src/lib/tapticEngine.ts',
     'src/lib/privacyLock.ts',
@@ -70,6 +69,8 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/lockScreenWidgets.ts',
     'src/lib/iosWebWidgets.ts',
     'src/lib/shiftCalendar.ts',
+    'src/components/IosSwitch.tsx',
+    'src/components/TapticFocusDialog.tsx',
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -78,7 +79,6 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/ScheduleShareDialog.tsx',
     'src/components/ShiftOverlapDialog.tsx',
     'src/components/QuickLinksPanel.tsx',
-    'src/components/LiveRainRadarMap.tsx',
     'src/components/HandoffPanel.tsx',
     'src/components/UptimeMonitorPanel.tsx',
     'src/components/WorkspaceUtilityDeck.tsx',
@@ -116,7 +116,6 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/scheduleShareCard.ts',
     'src/lib/shiftOverlap.ts',
     'src/lib/imageDropUtils.ts',
-    'src/lib/rainRadar.ts',
     'src/lib/skyAtmosphere.ts',
     'src/lib/tapticEngine.ts',
     'src/lib/privacyLock.ts',
@@ -125,6 +124,8 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/lockScreenWidgets.ts',
     'src/lib/iosWebWidgets.ts',
     'src/lib/shiftCalendar.ts',
+    'src/components/IosSwitch.tsx',
+    'src/components/TapticFocusDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
@@ -132,7 +133,6 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/ScheduleShareDialog.tsx',
     'src/components/ShiftOverlapDialog.tsx',
     'src/components/QuickLinksPanel.tsx',
-    'src/components/LiveRainRadarMap.tsx',
     'src/components/HandoffPanel.tsx',
     'src/components/UptimeMonitorPanel.tsx',
     'src/components/WorkspaceUtilityDeck.tsx',
@@ -1129,82 +1129,6 @@ test('Telegram 30-min scheduler rules fire exact notifications across OFF, S1, S
   }
 });
 
-test('rainRadar computes Pilangsari slippy tile coordinates, grid bounds, and RainViewer URLs', async () => {
-  const { pathToFileURL } = await import('node:url');
-  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-radar-'));
-  try {
-    await transpileTsToTempDir(['src/lib/rainRadar.ts'], tmpDir);
-    const radarMod = await import(pathToFileURL(path.join(tmpDir, 'rainRadar.mjs')).href);
-
-    const frac = radarMod.latLonToTileFraction(-6.715, 108.235, 9);
-    assert.equal(frac.tileX, 409);
-    assert.equal(frac.tileY, 265);
-    assert.ok(frac.fracX > 0 && frac.fracX < 1);
-    assert.ok(frac.fracY > 0 && frac.fracY < 1);
-
-    const grid = radarMod.buildRadarTileGrid(-6.715, 108.235, 9, 3, 2);
-    assert.equal(grid.tiles.length, 6);
-    assert.ok(grid.markerLeftPct >= 4 && grid.markerLeftPct <= 96);
-    assert.ok(grid.markerTopPct >= 6 && grid.markerTopPct <= 94);
-
-    const tileUrl = radarMod.buildRainViewerTileUrl(
-      'https://tilecache.rainviewer.com',
-      '/v2/radar/17c07ba5c783',
-      9,
-      409,
-      265
-    );
-    assert.equal(
-      tileUrl,
-      'https://tilecache.rainviewer.com/v2/radar/17c07ba5c783/256/9/409/265/2/1_1.png'
-    );
-
-    const wib = radarMod.formatRadarTimeWib(1796976000);
-    assert.ok(wib.endsWith('WIB'));
-
-    assert.equal(
-      radarMod.buildBaseMapTileUrl(9, 409, 265),
-      'https://tile.openstreetmap.org/9/409/265.png'
-    );
-    assert.deepEqual(radarMod.computeRainViewerOverzoomTile(9, 409, 265), {
-      radarZ: 7,
-      rx: 102,
-      ry: 66,
-      scale: 4,
-      leftPct: -100,
-      topPct: -100,
-    });
-    assert.deepEqual(radarMod.computeRainViewerOverzoomTile(7, 102, 66), {
-      radarZ: 7,
-      rx: 102,
-      ry: 66,
-      scale: 1,
-      leftPct: -0,
-      topPct: -0,
-    });
-
-    assert.equal(radarMod.clampRadarZoom(3), 6);
-    assert.equal(radarMod.clampRadarZoom(18), 14);
-    const wp = radarMod.latLonToWorldPixel(-6.715, 108.235, 13);
-    const roundTrip = radarMod.worldPixelToLatLon(wp.px, wp.py, 13);
-    assert.ok(Math.abs(roundTrip.lat - -6.715) < 0.001);
-    assert.ok(Math.abs(roundTrip.lon - 108.235) < 0.001);
-
-    const ivp = radarMod.buildInteractiveRadarViewport(-6.715, 108.235, 13, 460, 300);
-    assert.equal(ivp.zoom, 13);
-    assert.equal(ivp.tiles.length, 9);
-    const proj = ivp.projectPoint(-6.715, 108.235);
-    assert.ok(Math.abs(proj.x - 230) < 0.01);
-    assert.ok(Math.abs(proj.y - 150) < 0.01);
-
-    // PT Kaldu Sari Nabati Indonesia, Desa Banjaran, Sumberjaya, Majalengka
-    assert.equal(radarMod.WHA_CORRIDOR_LAT, -6.7056);
-    assert.equal(radarMod.WHA_CORRIDOR_LON, 108.3489);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
 test('Worker /api/handoff supports POST validation, GET, PATCH done/unread toggle, and DELETE cleanup', async () => {
   const { pathToFileURL } = await import('node:url');
   const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
@@ -1504,7 +1428,7 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   const setupJson = await resSetup.json();
   assert.equal(setupJson.active, true);
   assert.equal(setupJson.callbackEnabled, true);
-  assert.equal(setupJson.commandsCount, 13);
+  assert.equal(setupJson.commandsCount, 14);
   assert.equal(JSON.stringify(setupJson).includes(mockEnv.TELEGRAM_BOT_TOKEN), false);
 
   const setWhCall = tgRequests.find((r) => r.url.endsWith('/setWebhook'));
@@ -1513,14 +1437,23 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   assert.equal(setWhCall.body.secret_token, validSecret);
   assert.deepEqual(setWhCall.body.allowed_updates, ['message', 'callback_query']);
   assert.ok(setCmdCall);
-  assert.equal(setCmdCall.body.commands.length, 13);
+  assert.equal(setCmdCall.body.commands.length, 14);
+  assert.ok(setCmdCall.body.commands.some((c) => c.command === 'lock'));
 
   // 4. Execute every command directly via executeTelegramBotCommand (fixed timestamp 2026-12-11 10:00 WIB)
   const fixedNowMs = Date.UTC(2026, 11, 11, 3, 0, 0);
   const opts = { nowMs: fixedNowMs, fetchImpl: mockFetch };
 
   const helpOut = await workerMod.executeTelegramBotCommand('/help', mockEnv, opts);
-  assert.ok(helpOut.includes('/hariini') && helpOut.includes('/cari') && helpOut.includes('/ceklis'));
+  assert.ok(
+    helpOut.includes('/hariini') &&
+      helpOut.includes('/cari') &&
+      helpOut.includes('/ceklis') &&
+      helpOut.includes('/lock')
+  );
+
+  const lockOut = await workerMod.executeTelegramBotCommand('/lock', mockEnv, opts);
+  assert.ok(lockOut.includes('Kunci Paksa Jarak Jauh Aktif'));
 
   const todayOut = await workerMod.executeTelegramBotCommand('/hariini', mockEnv, opts);
   assert.ok(todayOut.includes('Jum, 11 Des') && todayOut.includes('OFF'));
@@ -1822,82 +1755,73 @@ test('mobileGestures resolves horizontal tab swipes and pull-to-refresh damping 
   }
 });
 
-test('buildLiveActivities prioritizes rain alert, active shift countdown, and quran progress cleanly', async () => {
+test('buildLiveActivities prioritizes focus timer, ecosystem sentinel, cloud inbox, and calendar agenda without duplicating weather', async () => {
   const { pathToFileURL } = await import('node:url');
   const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-live-act-'));
   try {
-    await transpileTsToTempDir(['src/lib/shiftEngine.ts', 'src/lib/liveActivity.ts'], tmpDir);
-    const engineMod = await import(pathToFileURL(path.join(tmpDir, 'shiftEngine.mjs')).href);
+    await transpileTsToTempDir(
+      ['src/lib/tapticEngine.ts', 'src/lib/shiftCalendar.ts', 'src/lib/liveActivity.ts'],
+      tmpDir
+    );
     const liveMod = await import(pathToFileURL(path.join(tmpDir, 'liveActivity.mjs')).href);
 
-    // Case 1: Active Shift 1 at 10:00 WIB (240 min remaining) + rainy commute -> rain_alert (100) then shift_countdown (92)
-    const nextUpWork = engineMod.getNextUpAgenda('1', '1', 10 * 60);
-    const rainyActs = liveMod.buildLiveActivities({
-      shiftCode: '1',
-      shiftTitle: 'Shift 1 Pagi',
-      shiftHours: '06:00 - 14:00 WIB',
-      nextUp: nextUpWork,
-      minuteOfDay: 10 * 60,
-      commuteWeather: {
-        locationLabel: 'Pilangsari',
-        current: {
-          tempC: 27.4,
-          feelsLikeC: 30,
-          humidity: 82,
-          windKmh: 12,
-          rainProb: 75,
-          weatherCode: 61,
-          condition: 'Hujan',
-          isDay: true,
-          scene: 'rain',
-        },
-        slots: [
-          {
-            label: 'Pulang S1',
-            timeLabel: '14:00',
-            tempC: 27,
-            rainProb: 80,
-            windKmh: 15,
-            weatherCode: 61,
-            condition: 'Hujan',
-            isDay: true,
-            scene: 'rain',
-            needsRaincoat: true,
-          },
-        ],
-        hourlyForecast: [],
-        needsRaincoat: true,
-        advice: 'Siapkan jas hujan sebelum berangkat',
-        ridingTips: [],
-        fetchedAt: '2026-12-12T10:00:00',
+    const activeActs = liveMod.buildLiveActivities({
+      focusTimer: {
+        active: true,
+        running: true,
+        label: 'Fokus Kuliah UT',
+        durationSec: 1500,
+        remainingSec: 900,
       },
-      quranDoneCount: 1,
-      quranTotalCount: 3,
+      uptimeMonitors: [
+        { id: 'dh', name: 'Ditya Hub', status: 'online', latencyMs: 110 },
+        { id: 'lar', name: 'Lar Finance', status: 'offline', latencyMs: null },
+      ],
+      unreadHandoffCount: 2,
+      activeDropCount: 1,
+      todayIso: '2026-12-14',
+      upcomingAgenda: {
+        id: 'ag_1',
+        title: 'UAS Sistem Informasi',
+        category: 'Kuliah UT',
+        dateIso: '2026-12-14',
+        note: 'Ujian jam 19:00 WIB',
+        notifyTelegram: true,
+        createdAt: '2026-12-14T00:00:00Z',
+      },
     });
 
-    assert.equal(rainyActs.length, 3);
-    assert.equal(rainyActs[0].id, 'rain_alert');
-    assert.equal(rainyActs[0].tone, 'amber');
-    assert.equal(rainyActs[0].pillBadge, '80%');
-    assert.equal(rainyActs[1].id, 'shift_countdown');
-    assert.equal(rainyActs[1].pillBadge, 'S1');
+    assert.equal(activeActs.length, 4);
+    assert.equal(activeActs[0].kind, 'focus_timer');
+    assert.equal(activeActs[0].tone, 'focus');
+    assert.equal(activeActs[0].progressPercent, 40);
+    assert.equal(activeActs[0].ctaTarget, 'open_focus_timer');
 
-    // Case 2: Clear weather + evening unfinished Quran + pre-commute Shift 2
-    const nextUpPreShift = engineMod.getNextUpAgenda('2', '2', 12 * 60 + 30);
-    const clearActs = liveMod.buildLiveActivities({
-      shiftCode: '2',
-      shiftTitle: 'Shift 2 Siang',
-      shiftHours: '14:00 - 22:00 WIB',
-      nextUp: nextUpPreShift,
-      minuteOfDay: 12 * 60 + 30,
-      commuteWeather: null,
-      quranDoneCount: 3,
-      quranTotalCount: 3,
+    const sentinelItem = activeActs.find((a) => a.kind === 'ecosystem_sentinel');
+    assert.equal(sentinelItem.tone, 'danger');
+    assert.equal(sentinelItem.ctaTarget, 'open_monitor');
+
+    const inboxItem = activeActs.find((a) => a.kind === 'cloud_inbox');
+    assert.equal(inboxItem.ctaTarget, 'open_handoff');
+    assert.equal(inboxItem.badge, '3 Baru');
+
+    const agendaItem = activeActs.find((a) => a.kind === 'upcoming_agenda');
+    assert.equal(agendaItem.ctaTarget, 'open_jadwal');
+
+    assert.equal(
+      activeActs.some((a) => /weather|rain|shift|quran/i.test(a.kind)),
+      false
+    );
+
+    const healthyActs = liveMod.buildLiveActivities({
+      uptimeMonitors: [
+        { id: 'dh', name: 'Ditya Hub', status: 'online', latencyMs: 120 },
+        { id: 'lar', name: 'Lar Finance', status: 'online', latencyMs: 140 },
+      ],
     });
-    assert.equal(clearActs[0].id, 'shift_countdown');
-    const quranItem = clearActs.find((a) => a.id === 'quran_progress');
-    assert.equal(quranItem.tone, 'emerald');
-    assert.equal(quranItem.progressPercent, 100);
+    assert.equal(healthyActs[0].kind, 'ecosystem_sentinel');
+    assert.equal(healthyActs[0].tone, 'emerald');
+    assert.ok(healthyActs[0].compactSubtitle.includes('130ms'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -2201,9 +2125,8 @@ test('Home coordinates match CV. Gilar Buana Permai Pilangsari across frontend a
   const { pathToFileURL } = await import('node:url');
   const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-home-geo-'));
   try {
-    await transpileTsToTempDir(['src/lib/commuteWeather.ts', 'src/lib/rainRadar.ts'], tmpDir);
+    await transpileTsToTempDir(['src/lib/commuteWeather.ts'], tmpDir);
     const wxMod = await import(pathToFileURL(path.join(tmpDir, 'commuteWeather.mjs')).href);
-    const radarMod = await import(pathToFileURL(path.join(tmpDir, 'rainRadar.mjs')).href);
     const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
 
     assert.equal(wxMod.PILANGSARI_LAT, -6.6150747);
@@ -2211,8 +2134,6 @@ test('Home coordinates match CV. Gilar Buana Permai Pilangsari across frontend a
     assert.equal(wxMod.PILANGSARI_HOME_NAME, 'CV. Gilar Buana Permai');
     assert.equal(workerMod.PILANGSARI_HOME_LAT, -6.6150747);
     assert.equal(workerMod.PILANGSARI_HOME_LON, 108.2124651);
-    assert.equal(radarMod.ROUTE_MIDPOINT_LAT, -6.6603);
-    assert.equal(radarMod.ROUTE_MIDPOINT_LON, 108.2807);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -2490,4 +2411,176 @@ test('Worker /api/privacy-lock/passkey enforces PIN authorization, issues WebAut
   );
   assert.equal(okDelRes.status, 200);
   assert.equal((await okDelRes.json()).passkeys.length, 0);
+});
+
+test('Worker Security Sentinel logs intrusions with 60s alert cooldown, enforces remote-lock PIN, and pre-issues passkeyAuth', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+  const { webcrypto } = await import('node:crypto');
+
+  const store = new Map();
+  const mockEnv = {
+    TELEGRAM_BOT_TOKEN: '123456:SENTINEL_TOKEN',
+    TELEGRAM_CHAT_ID: '7717115024',
+    DITYA_SYNC_KV: {
+      async get(key, type) {
+        const val = store.get(key) ?? null;
+        if (!val) return null;
+        return type === 'json' ? JSON.parse(val) : val;
+      },
+      async put(key, val) {
+        store.set(key, String(val));
+      },
+      async delete(key) {
+        store.delete(key);
+      },
+    },
+  };
+
+  // Seed enabled PIN (123456) and stored passkey credential
+  const pinSalt = 'abcdef0123456789';
+  const digest = await webcrypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`${pinSalt}:123456`)
+  );
+  const pinHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+
+  store.set(
+    'ditya_privacy_lock_v1',
+    JSON.stringify({
+      enabled: true,
+      pinHash,
+      pinSalt,
+      pinLength: 6,
+      autoLockMinutes: -1,
+      lockOnStartup: true,
+      autoPromptBiometric: true,
+    })
+  );
+  store.set(
+    'ditya_privacy_passkeys_v1',
+    JSON.stringify([
+      {
+        id: 'cred_iphone11_1',
+        publicKey: 'pQECAyYgASFYIJl1Z2h-kG0V6A_fakePublicKeyDataForPreIssueTest000111222',
+        counter: 1,
+        transports: ['internal'],
+        deviceType: 'singleDevice',
+        backedUp: true,
+        label: 'iPhone 11 (Face ID)',
+        createdAt: '2026-12-14T10:00:00Z',
+      },
+    ])
+  );
+
+  // 1. GET /api/privacy-lock pre-issues passkeyAuth challenge + autoPromptBiometric
+  const lockGetRes = await workerMod.handlePrivacyLockRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock', {
+      method: 'GET',
+    }),
+    mockEnv,
+    Date.UTC(2026, 11, 14, 5, 0, 0)
+  );
+  assert.equal(lockGetRes.status, 200);
+  const lockGetJson = await lockGetRes.json();
+  assert.equal(lockGetJson.config.autoPromptBiometric, true);
+  assert.ok(lockGetJson.config.passkeyAuth?.challengeToken?.startsWith('pka_'));
+  assert.ok(lockGetJson.config.passkeyAuth?.options?.challenge);
+
+  // 2. Intrusion reporting sends Telegram alert once and suppresses duplicate within 60s
+  const sentMessages = [];
+  const mockFetch = async (url, init) => {
+    const body = init?.body ? JSON.parse(init.body) : {};
+    sentMessages.push({ url: String(url), body });
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 101 } }), { status: 200 });
+  };
+
+  const intrudeReq = () =>
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock/sentinel', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '103.10.20.30',
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1',
+      },
+      body: JSON.stringify({ action: 'intrusion', attempts: 3 }),
+    });
+
+  const firstIntrusion = await workerMod.handlePrivacySentinelRequest(
+    intrudeReq(),
+    mockEnv,
+    Date.UTC(2026, 11, 14, 5, 1, 0),
+    mockFetch
+  );
+  assert.equal(firstIntrusion.status, 200);
+  const firstJson = await firstIntrusion.json();
+  assert.equal(firstJson.telegramAlertSent, true);
+  assert.equal(firstJson.sentinel.intrusionTotal, 1);
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].body.reply_markup.inline_keyboard[0][0].callback_data, 'sec:lock');
+
+  const secondIntrusion = await workerMod.handlePrivacySentinelRequest(
+    intrudeReq(),
+    mockEnv,
+    Date.UTC(2026, 11, 14, 5, 1, 20),
+    mockFetch
+  );
+  const secondJson = await secondIntrusion.json();
+  assert.equal(secondJson.telegramAlertSent, false);
+  assert.equal(sentMessages.length, 1);
+
+  // 3. Remote lock validates PIN (401 on wrong PIN, 200 + updates forceLockAt on right PIN)
+  const badRemoteLock = await workerMod.handlePrivacySentinelRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock/sentinel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'remote-lock', pin: '000000' }),
+    }),
+    mockEnv,
+    Date.UTC(2026, 11, 14, 5, 2, 0),
+    mockFetch
+  );
+  assert.equal(badRemoteLock.status, 401);
+
+  const okRemoteLock = await workerMod.handlePrivacySentinelRequest(
+    new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/privacy-lock/sentinel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'remote-lock', pin: '123456' }),
+    }),
+    mockEnv,
+    Date.UTC(2026, 11, 14, 5, 3, 0),
+    mockFetch
+  );
+  assert.equal(okRemoteLock.status, 200);
+  const remoteLockJson = await okRemoteLock.json();
+  assert.equal(remoteLockJson.forceLockAt, '2026-12-14T05:03:00.000Z');
+
+  // 4. Telegram inline callbacks sec:lock & sec:log work cleanly
+  const secLogCb = await workerMod.handleTelegramCallbackQuery(
+    {
+      id: 'cb_sec_log',
+      data: 'sec:log',
+      from: { id: 7717115024 },
+      message: { message_id: 101, chat: { id: 7717115024 } },
+    },
+    mockEnv,
+    { nowMs: Date.UTC(2026, 11, 14, 5, 4, 0), fetchImpl: mockFetch }
+  );
+  assert.equal(secLogCb.handled, true);
+  assert.equal(secLogCb.action, 'sec_log');
+
+  const secLockCb = await workerMod.handleTelegramCallbackQuery(
+    {
+      id: 'cb_sec_lock',
+      data: 'sec:lock',
+      from: { id: 7717115024 },
+      message: { message_id: 101, chat: { id: 7717115024 } },
+    },
+    mockEnv,
+    { nowMs: Date.UTC(2026, 11, 14, 5, 5, 0), fetchImpl: mockFetch }
+  );
+  assert.equal(secLockCb.handled, true);
+  assert.equal(secLockCb.action, 'sec_lock');
+  assert.equal(secLockCb.forceLockAt, '2026-12-14T05:05:00.000Z');
 });

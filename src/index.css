@@ -2246,206 +2246,6 @@ li {
   border: 1px solid var(--border-subtle);
 }
 
-/* Feature #1 (Gila): Live Moving RainViewer Radar Map */
-.dh-radar-box {
-  padding: 0.88rem 0.95rem;
-  border-radius: 18px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-raised);
-  display: flex;
-  flex-direction: column;
-  gap: 0.68rem;
-}
-
-.dh-radar-stage {
-  position: relative;
-  inline-size: 100%;
-  block-size: clamp(240px, 42vh, 330px);
-  border-radius: 14px;
-  overflow: hidden;
-  border: 1px solid var(--border-control);
-  background: #DCE6F7;
-  touch-action: none;
-  user-select: none;
-  cursor: grab;
-}
-
-.dh-radar-stage:active {
-  cursor: grabbing;
-}
-
-.dh-radar-canvas {
-  position: absolute;
-  inset: 0;
-  will-change: transform;
-}
-
-.dh-radar-grid-3x3 {
-  position: absolute;
-  display: grid;
-  grid-template-columns: repeat(3, 256px);
-  grid-template-rows: repeat(3, 256px);
-  pointer-events: none;
-}
-
-.dh-radar-route-svg {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 2;
-}
-
-.dh-radar-overlay {
-  opacity: 0.78;
-  pointer-events: none;
-}
-
-.dh-radar-zoom-stack {
-  position: absolute;
-  inset-inline-end: 0.5rem;
-  inset-block-start: 0.5rem;
-  z-index: 4;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.25rem;
-}
-
-.dh-radar-map-btn {
-  min-inline-size: 44px;
-  min-block-size: 44px;
-  padding: 0 0.5rem;
-  border-radius: 11px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: rgba(13, 21, 40, 0.88);
-  color: #FFFFFF;
-  font-family: inherit;
-  font-size: 1rem;
-  font-weight: 760;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.dh-radar-map-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.dh-radar-center-btn {
-  font-size: 0.72rem;
-}
-
-.dh-radar-zoom-badge {
-  padding: 0.16rem 0.48rem;
-  border-radius: 8px;
-  background: rgba(13, 21, 40, 0.82);
-  color: #FFFFFF;
-  font-size: 0.72rem;
-  font-weight: 740;
-}
-
-.dh-radar-tile {
-  display: block;
-  inline-size: 100%;
-  block-size: 100%;
-  object-fit: cover;
-}
-
-.dh-radar-tile-clip {
-  position: relative;
-  overflow: hidden;
-  inline-size: 100%;
-  block-size: 100%;
-}
-
-.dh-radar-tile-overzoom {
-  position: absolute;
-  max-inline-size: none;
-  max-block-size: none;
-  display: block;
-  image-rendering: auto;
-}
-
-.dh-radar-pin {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  z-index: 3;
-  pointer-events: none;
-}
-
-.dh-radar-pin-dot {
-  inline-size: 12px;
-  block-size: 12px;
-  border-radius: 999px;
-  background: #2563EB;
-  border: 2.5px solid #FFFFFF;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-}
-
-.dh-radar-pin-label {
-  padding: 0.14rem 0.48rem;
-  border-radius: 999px;
-  background: rgba(13, 21, 40, 0.88);
-  color: #FFFFFF;
-  font-size: 0.72rem;
-  font-weight: 740;
-  white-space: nowrap;
-}
-
-.dh-radar-time-badge {
-  position: absolute;
-  inset-inline-end: 0.55rem;
-  inset-block-end: 0.55rem;
-  z-index: 3;
-  padding: 0.22rem 0.6rem;
-  border-radius: 999px;
-  background: rgba(13, 21, 40, 0.86);
-  color: #FFFFFF;
-  font-size: 0.75rem;
-  font-weight: 720;
-}
-
-.dh-radar-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.55rem;
-}
-
-.dh-radar-slider {
-  flex: 1 1 140px;
-  min-inline-size: 0;
-  accent-color: var(--cobalt-solid);
-  min-block-size: 44px;
-}
-
-.dh-radar-legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.65rem;
-  font-size: 0.76rem;
-  color: var(--text-secondary);
-}
-
-.dh-radar-swatch {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.28rem;
-}
-
-.dh-radar-swatch i {
-  display: inline-block;
-  inline-size: 10px;
-  block-size: 10px;
-  border-radius: 3px;
-}
-
 /* Feature #6 (Gila): HP <-> Laptop Handoff & Read-It-Later Queue */
 .dh-handoff-card {
   margin-block-start: 1rem;
@@ -4107,12 +3907,31 @@ li {
 .dh-island-tabs {
   margin-block-start: 0.55rem;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(74px, 1fr));
   gap: 0.35rem;
   padding: 0.24rem;
   border-radius: 14px;
   background: var(--bg-raised);
   border: 1px solid var(--border-subtle);
+}
+
+.dh-island-shell[data-tone="danger"] {
+  border-color: var(--danger-tint-border);
+}
+
+.dh-island-dot[data-tone="danger"] {
+  background: var(--danger-tint-border);
+}
+
+.dh-island-badge[data-tone="danger"] {
+  background: var(--danger-tint-bg);
+  color: var(--danger-tint-text);
+  border-color: var(--danger-tint-border);
+}
+
+.dh-island-tab-btn[aria-selected="true"][data-tone="danger"] {
+  background: #B91C1C;
+  color: #FFFFFF;
 }
 
 .dh-island-tab-btn {
@@ -5270,5 +5089,416 @@ li {
 @media (prefers-reduced-motion: reduce) {
   .dh-lock-passkey-btn {
     transition-duration: 1ms !important;
+  }
+}
+
+/* =====================================================================
+   iOS 27 Native Switch, Disclosure Animations, Face ID Stage & Sentinel
+   ===================================================================== */
+
+/* Spring tactile feedback for buttons and interactive capsules */
+.dh-btn,
+.ios-round-btn,
+.dh-chip,
+.dh-sky-pill,
+.dh-tab-btn,
+.dh-nav-tab {
+  transition:
+    transform 240ms var(--spring-snappy),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    box-shadow 220ms ease;
+}
+
+.dh-btn:not(:disabled):active,
+.ios-round-btn:not(:disabled):active,
+.dh-chip:not(:disabled):active,
+.dh-sky-pill:not(:disabled):active,
+.dh-tab-btn:not(:disabled):active,
+.dh-nav-tab:not(:disabled):active {
+  transform: scale(0.962);
+}
+
+/* Native <input type="checkbox" switch> visual iOS 27 capsule */
+.ios-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  min-block-size: 46px;
+  cursor: pointer;
+  user-select: none;
+  padding: 0.35rem 0.1rem;
+}
+
+.ios-switch-row.is-disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.ios-switch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+.ios-switch-label {
+  font-size: 0.9rem;
+  font-weight: 640;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.ios-switch-desc {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  line-height: 1.38;
+}
+
+.ios-switch-shell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  inline-size: 52px;
+  block-size: 32px;
+}
+
+.ios-switch-native {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  accent-color: var(--cobalt-solid);
+  z-index: 2;
+}
+
+.ios-switch-native:disabled {
+  cursor: not-allowed;
+}
+
+.ios-switch-track {
+  position: relative;
+  inline-size: 52px;
+  block-size: 32px;
+  border-radius: 999px;
+  background: var(--border-control);
+  border: 1.5px solid var(--border-control);
+  transition:
+    background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms ease;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  pointer-events: none;
+}
+
+.ios-switch-thumb {
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  box-shadow:
+    0 2px 6px rgba(15, 23, 42, 0.22),
+    0 1px 2px rgba(15, 23, 42, 0.12);
+  transform: translateX(0);
+  transition: transform 320ms var(--spring-snappy);
+}
+
+.ios-switch-native:checked + .ios-switch-track {
+  background: var(--cobalt-solid);
+  border-color: var(--cobalt-solid);
+}
+
+.ios-switch-native:checked + .ios-switch-track .ios-switch-thumb {
+  transform: translateX(20px);
+}
+
+.ios-switch-native:active:not(:disabled) + .ios-switch-track .ios-switch-thumb {
+  inline-size: 30px;
+}
+
+.ios-switch-native:checked:active:not(:disabled) + .ios-switch-track .ios-switch-thumb {
+  transform: translateX(16px);
+}
+
+.ios-switch-native:focus-visible + .ios-switch-track {
+  outline: 3px solid var(--cobalt-solid);
+  outline-offset: 2px;
+}
+
+/* Smooth iOS entry & exit disclosure using @starting-style + allow-discrete */
+.ios-disclosure {
+  display: block;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transform-origin: top center;
+  transition:
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 280ms var(--spring-snappy),
+    display 240ms;
+  transition-behavior: allow-discrete;
+}
+
+@starting-style {
+  .ios-disclosure:not([hidden]) {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.985);
+  }
+}
+
+.ios-disclosure[hidden] {
+  display: none;
+  opacity: 0;
+  transform: translateY(-8px) scale(0.985);
+}
+
+/* Face ID Auto-Scan Stage */
+.dh-faceid-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.72rem;
+  padding: 0.9rem 0.65rem 0.45rem;
+}
+
+.dh-faceid-ring {
+  position: relative;
+  inline-size: 68px;
+  block-size: 68px;
+  border-radius: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--cobalt-tint-bg);
+  border: 1.5px solid var(--cobalt-tint-border);
+  color: var(--cobalt-tint-text);
+  transition: transform 280ms var(--spring-snappy), border-color 220ms ease, background-color 220ms ease;
+}
+
+.dh-faceid-ring[data-scanning="true"] {
+  animation: dh-faceid-pulse 1.5s ease-in-out infinite;
+}
+
+.dh-faceid-ring[data-state="failed"] {
+  background: var(--danger-tint-bg);
+  border-color: var(--danger-tint-border);
+  color: var(--danger-tint-text);
+}
+
+@keyframes dh-faceid-pulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.24);
+  }
+  50% {
+    transform: scale(1.04);
+    box-shadow: 0 0 0 10px rgba(37, 99, 235, 0);
+  }
+}
+
+.dh-faceid-status {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 720;
+  color: var(--text-primary);
+  text-align: center;
+}
+
+.dh-faceid-sub {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  text-align: center;
+  line-height: 1.45;
+  max-inline-size: 290px;
+}
+
+.dh-faceid-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-block-start: 0.2rem;
+}
+
+/* Security Sentinel Audit & Remote Lock */
+.dh-sentinel-box {
+  padding: 0.85rem 0.95rem;
+  border-radius: 16px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.dh-sentinel-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.dh-sentinel-stat {
+  padding: 0.55rem 0.6rem;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.dh-sentinel-stat strong {
+  font-size: 1rem;
+  font-weight: 780;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.dh-sentinel-stat span {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.dh-sentinel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  max-block-size: 196px;
+  overflow-y: auto;
+}
+
+.dh-sentinel-item {
+  padding: 0.55rem 0.7rem;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+}
+
+.dh-sentinel-item[data-severity="alert"] {
+  background: var(--danger-tint-bg);
+  border-color: var(--danger-tint-border);
+}
+
+.dh-sentinel-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.dh-sentinel-item-meta {
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+}
+
+/* Taptic Engine & Focus Timer Dialog */
+.dh-taptic-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+@media (max-width: 520px) {
+  .dh-taptic-mode-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.dh-taptic-mode-card {
+  padding: 0.68rem 0.72rem;
+  border-radius: 14px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+  font-family: inherit;
+  transition: transform 220ms var(--spring-snappy), border-color 180ms ease, background-color 180ms ease;
+}
+
+.dh-taptic-mode-card:active {
+  transform: scale(0.97);
+}
+
+.dh-taptic-mode-card[aria-pressed="true"] {
+  background: var(--cobalt-tint-bg);
+  border-color: var(--cobalt-tint-border);
+}
+
+.dh-taptic-mode-title {
+  font-size: 0.84rem;
+  font-weight: 740;
+  color: var(--text-primary);
+}
+
+.dh-taptic-mode-sub {
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.dh-timer-card {
+  padding: 0.9rem 0.95rem;
+  border-radius: 18px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
+}
+
+.dh-timer-readout {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.dh-timer-clock {
+  font-size: clamp(1.65rem, 4vw, 2.15rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.dh-timer-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.42rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dh-btn,
+  .ios-round-btn,
+  .dh-chip,
+  .dh-sky-pill,
+  .dh-tab-btn,
+  .dh-nav-tab,
+  .ios-switch-track,
+  .ios-switch-thumb,
+  .ios-disclosure,
+  .dh-faceid-ring,
+  .dh-taptic-mode-card {
+    transition-duration: 1ms !important;
+    animation-duration: 1ms !important;
   }
 }

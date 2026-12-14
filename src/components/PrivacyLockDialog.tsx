@@ -3,16 +3,20 @@ import {
   deleteCloudPasskey,
   detectDefaultDeviceLabel,
   detectPasskeyCapabilities,
+  fetchSecuritySentinelLog,
   generateRandomHex,
   hashPinWithSalt,
   isValidPinFormat,
   registerCloudPasskey,
+  triggerRemoteLockAllDevices,
   verifyPinAgainstConfig,
   type AutoLockMinutes,
   type PasskeyCapabilities,
   type PrivacyLockConfig,
+  type SecuritySentinelState,
 } from '../lib/privacyLock';
 import type { TapticKind } from '../lib/tapticEngine';
+import { IosSwitch } from './IosSwitch';
 import { NativeDialog } from './NativeDialog';
 
 interface PrivacyLockDialogProps {
@@ -60,8 +64,11 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
   const passkeyPinId = useId();
   const deletePasskeyPinId = useId();
   const disablePinId = useId();
+  const remoteLockPinId = useId();
 
   const [capabilities, setCapabilities] = useState<PasskeyCapabilities | null>(null);
+  const [sentinel, setSentinel] = useState<SecuritySentinelState | null>(null);
+  const [sentinelLoading, setSentinelLoading] = useState(false);
   const [pin, setPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [passkeyLabel, setPasskeyLabel] = useState(() => detectDefaultDeviceLabel());
@@ -69,7 +76,9 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [deletePasskeyPin, setDeletePasskeyPin] = useState('');
   const [disablePin, setDisablePin] = useState('');
+  const [remoteLockPin, setRemoteLockPin] = useState('');
   const [showDisableForm, setShowDisableForm] = useState(false);
+  const [showRemoteLockForm, setShowRemoteLockForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
@@ -85,15 +94,28 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
     setPendingDeleteId(null);
     setDeletePasskeyPin('');
     setDisablePin('');
+    setRemoteLockPin('');
     setShowDisableForm(false);
+    setShowRemoteLockForm(false);
     let cancelled = false;
     void detectPasskeyCapabilities().then((caps) => {
       if (!cancelled) setCapabilities(caps);
     });
+    if (config?.enabled) {
+      setSentinelLoading(true);
+      void fetchSecuritySentinelLog().then((state) => {
+        if (!cancelled) {
+          setSentinel(state);
+          setSentinelLoading(false);
+        }
+      });
+    } else {
+      setSentinel(null);
+    }
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [config?.enabled, open]);
 
   const handleEnableLock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -125,6 +147,7 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
         passkeys: [],
         autoLockMinutes: -1,
         lockOnStartup: true,
+        autoPromptBiometric: true,
       };
       await onSaveConfig(nextCfg);
       onTriggerTaptic('success');
@@ -234,6 +257,45 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui pengaturan startup.');
+    }
+  };
+
+  const handleToggleAutoBiometric = async () => {
+    if (!config) return;
+    onTriggerTaptic('toggle');
+    setErrorMsg(null);
+    try {
+      await onSaveConfig({
+        ...config,
+        autoPromptBiometric: config.autoPromptBiometric === false,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui pemindaian otomatis.');
+    }
+  };
+
+  const handleTriggerRemoteLock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!config) return;
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    setBusy(true);
+    try {
+      const res = await triggerRemoteLockAllDevices(remoteLockPin);
+      if (res.sentinel) {
+        setSentinel(res.sentinel);
+      }
+      setRemoteLockPin('');
+      setShowRemoteLockForm(false);
+      onTriggerTaptic('lock');
+      setNoticeMsg('Semua sesi perangkat lain diperintahkan mengunci ulang.');
+      onClose();
+      onLockNow();
+    } catch (err) {
+      onTriggerTaptic('error');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengunci paksa sesi.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -517,32 +579,153 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <span className="dh-person-sub">Kunci otomatis saat baru membuka Ditya Hub</span>
-              <button
-                type="button"
-                aria-pressed={config.lockOnStartup}
-                onClick={() => void handleToggleStartupLock()}
-                className={`dh-btn ${config.lockOnStartup ? 'dh-btn-primary' : ''}`}
-              >
-                {config.lockOnStartup ? 'Aktif' : 'Nonaktif'}
-              </button>
-            </div>
+            <IosSwitch
+              label="Kunci Otomatis Saat Membuka Web"
+              description="Kunci layar seketika saat tab atau PWA Ditya Hub dibuka"
+              checked={config.lockOnStartup}
+              onChange={() => void handleToggleStartupLock()}
+            />
 
-            {!showDisableForm ? (
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <IosSwitch
+              label="Langsung Pindai Face ID / Passkey"
+              description="Munculkan pemindai biometrik otomatis sebelum papan tombol PIN"
+              checked={config.autoPromptBiometric !== false}
+              onChange={() => void handleToggleAutoBiometric()}
+            />
+
+            <div className="dh-sentinel-box" aria-label="Security Sentinel dan Audit Keamanan">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <div>
+                  <div className="dh-label" style={{ marginBottom: 0 }}>
+                    Security Sentinel
+                  </div>
+                  <div className="dh-person-sub">
+                    Audit buka kunci, batas 3x PIN salah (30 dtk) &amp; kunci paksa lintas perangkat.
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
                     onTriggerTaptic('tap');
-                    setShowDisableForm(true);
+                    setShowRemoteLockForm((prev) => !prev);
+                    setShowDisableForm(false);
                   }}
+                  aria-expanded={showRemoteLockForm}
                   className="dh-btn"
                 >
-                  Nonaktifkan Kunci...
+                  {showRemoteLockForm ? 'Tutup Kunci Paksa' : 'Kunci Paksa Semua...'}
                 </button>
               </div>
-            ) : (
+
+              {sentinel ? (
+                <div className="dh-sentinel-stats">
+                  <div className="dh-sentinel-stat">
+                    <strong>{sentinel.unlockTotal}</strong>
+                    <span>Total Buka</span>
+                  </div>
+                  <div className="dh-sentinel-stat">
+                    <strong>{sentinel.failedTotal}</strong>
+                    <span>Gagal PIN</span>
+                  </div>
+                  <div className="dh-sentinel-stat">
+                    <strong>{sentinel.intrusionTotal}</strong>
+                    <span>Intrusi 3x</span>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="ios-disclosure" hidden={!showRemoteLockForm}>
+                <form
+                  onSubmit={(e) => void handleTriggerRemoteLock(e)}
+                  className="dh-state-box"
+                  style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}
+                >
+                  <div className="dh-field">
+                    <label htmlFor={remoteLockPinId} className="dh-label">
+                      Konfirmasi PIN untuk Mengunci Paksa Semua Tab &amp; Perangkat Aktif
+                    </label>
+                    <input
+                      id={remoteLockPinId}
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required={showRemoteLockForm}
+                      value={remoteLockPin}
+                      onChange={(e) => setRemoteLockPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="PIN saat ini"
+                      className="dh-input tabular"
+                    />
+                  </div>
+                  <div className="dh-utility-actions">
+                    <button type="submit" disabled={busy} className="dh-btn dh-btn-primary">
+                      {busy ? 'Mengunci...' : 'Kunci Paksa Sekarang'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowRemoteLockForm(false)}
+                      className="dh-btn"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              {sentinelLoading ? (
+                <div className="dh-person-sub" role="status">
+                  Memuat log keamanan cloud...
+                </div>
+              ) : sentinel && sentinel.events.length > 0 ? (
+                <div className="dh-sentinel-list" role="log" aria-label="Riwayat keamanan terbaru">
+                  {sentinel.events.slice(0, 5).map((ev) => {
+                    const title =
+                      ev.type === 'pin_intrusion'
+                        ? `Peringatan ${ev.attempts || 3}x PIN salah`
+                        : ev.type === 'remote_lock'
+                          ? 'Kunci paksa jarak jauh'
+                          : ev.method === 'passkey'
+                            ? `Terbuka via Face ID${ev.label ? ` (${ev.label})` : ''}`
+                            : 'Terbuka via PIN Privasi';
+                    return (
+                      <div
+                        key={ev.id}
+                        className="dh-sentinel-item"
+                        data-severity={ev.type === 'pin_intrusion' ? 'alert' : 'info'}
+                      >
+                        <div className="dh-sentinel-item-head">
+                          <span>{title}</span>
+                          <span className="tabular">{ev.atWib || ev.at.slice(0, 16)}</span>
+                        </div>
+                        <div className="dh-sentinel-item-meta">
+                          {[ev.deviceLabel, ev.ipHint, ev.location].filter(Boolean).join(' • ')}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="dh-person-sub">
+                  Belum ada catatan aktivitas keamanan terbaru.
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  onTriggerTaptic('tap');
+                  setShowDisableForm((prev) => !prev);
+                  setShowRemoteLockForm(false);
+                }}
+                aria-expanded={showDisableForm}
+                className="dh-btn"
+              >
+                {showDisableForm ? 'Tutup Form Nonaktifkan' : 'Nonaktifkan Kunci...'}
+              </button>
+            </div>
+
+            <div className="ios-disclosure" hidden={!showDisableForm}>
               <form
                 onSubmit={(e) => void handleDisableLock(e)}
                 className="dh-state-box"
@@ -557,7 +740,7 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
                     type="password"
                     inputMode="numeric"
                     maxLength={6}
-                    required
+                    required={showDisableForm}
                     value={disablePin}
                     onChange={(e) => setDisablePin(e.target.value.replace(/\D/g, '').slice(0, 6))}
                     placeholder="PIN saat ini"
@@ -577,7 +760,7 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
                   </button>
                 </div>
               </form>
-            )}
+            </div>
           </div>
         )}
       </div>

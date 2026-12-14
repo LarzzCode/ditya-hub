@@ -29,8 +29,11 @@ const UPTIME_HISTORY_KV_KEY = 'ditya_uptime_history_v2';
 const UPTIME_ALERTS_KV_KEY = 'ditya_uptime_alerts_v2';
 const PRIVACY_LOCK_KV_KEY = 'ditya_privacy_lock_v1';
 const PRIVACY_LOCK_PASSKEYS_KV_KEY = 'ditya_privacy_passkeys_v1';
+const PRIVACY_SENTINEL_KV_KEY = 'ditya_privacy_sentinel_v1';
+const SENTINEL_ALERT_CD_KV_PREFIX = 'ditya_sec_cd_';
 const PASSKEY_CHALLENGE_KV_PREFIX = 'ditya_pk_chal_';
 const MAX_STORED_PASSKEYS = 8;
+const MAX_SENTINEL_EVENTS = 25;
 const AGENDAS_KV_KEY = 'ditya_calendar_agendas_v1';
 const TG_WEBHOOK_SCHEMA_KV_KEY = 'ditya_tg_wh_schema_v2';
 const MAX_CALENDAR_AGENDAS = 60;
@@ -1872,6 +1875,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: 'handoff', description: 'Lempar link ke antrean baca laptop (/handoff https://...)' },
   { command: 'quran', description: 'Progres wirid Al-Waqiah, Al-Mulk, dan Al-Baqarah' },
   { command: 'ceklis', description: 'Centang wirid harian (/ceklis waqiah)' },
+  { command: 'lock', description: 'Kunci paksa semua sesi Ditya Hub dari jarak jauh' },
   { command: 'help', description: 'Tampilkan daftar perintah asisten Ditya Hub' },
 ];
 
@@ -1925,8 +1929,8 @@ function formatTelegramHelpText() {
     '<b>Produktivitas &amp; Sync</b>',
     '<blockquote>• <code>/drop catatan</code> : Simpan teks ke Ditya Drop (24 jam)\n• <b>Kirim Foto</b> : Foto / screenshot langsung ke chat masuk ke Ditya Drop\n• <code>/handoff url judul</code> : Lempar link ke laptop\n• <code>/quran</code> : Lihat progres wirid &amp; tombol ceklis cepat\n• <code>/ceklis waqiah</code> : Centang wirid (waqiah / mulk / baqarah / semua)</blockquote>',
     '',
-    '<b>Monitor Ekosistem</b>',
-    '<blockquote>• <code>/status</code> : Cek online &amp; kecepatan 4 web\n• <code>/agenda</code> : Lihat agenda kalender shift terdekat</blockquote>',
+    '<b>Monitor Ekosistem &amp; Keamanan</b>',
+    '<blockquote>• <code>/status</code> : Cek online &amp; kecepatan 4 web\n• <code>/agenda</code> : Lihat agenda kalender shift terdekat\n• <code>/lock</code> : Kunci paksa semua sesi Ditya Hub jarak jauh</blockquote>',
     '',
     '<i>Tips: Ketuk tombol interaktif di bawah notifikasi atau kirim URL langsung untuk Handoff.</i>',
     formatTelegramLink('https://ditya-hub.wahidityagilar6.workers.dev', 'Buka Ditya Hub'),
@@ -2731,6 +2735,31 @@ export async function executeTelegramBotCommandWithMarkup(
     };
   }
 
+  if (cmd === 'lock') {
+    if (!env?.DITYA_SYNC_KV) {
+      return {
+        text: 'Penyimpanan sinkronisasi keamanan (KV) belum terhubung.',
+        replyMarkup: null,
+      };
+    }
+    const { forceLockAt } = await triggerWorkerRemoteLock(env, nowMs, {
+      source: 'telegram_command',
+      deviceLabel: 'Telegram Bot (@DityaHub_Bot)',
+    });
+    const wibClock = getJakartaBriefingClock(nowMs);
+    return {
+      text: [
+        '<b>Kunci Paksa Jarak Jauh Aktif</b>',
+        '',
+        `<blockquote>Semua sesi Ditya Hub di HP maupun laptop diperintahkan mengunci ulang otomatis.\n<b>Waktu Perintah:</b> <code>${escapeTgHtml(wibClock.todayLabel)} • ${escapeTgHtml(wibClock.hhmm)} WIB</code>\n<b>Stamp:</b> <code>${escapeTgHtml(forceLockAt)}</code></blockquote>`,
+        '<i>Buka kembali memakai Face ID / Passkey atau PIN Privasi 6 digit Anda.</i>',
+      ].join('\n'),
+      replyMarkup: {
+        inline_keyboard: [[{ text: 'Log Keamanan', callback_data: 'sec:log' }]],
+      },
+    };
+  }
+
   return {
     text: `Perintah <code>/${escapeTgHtml(cmd)}</code> tidak dikenali. Ketik <code>/help</code> atau <code>/panel</code> untuk melihat daftar perintah.`,
     replyMarkup: null,
@@ -2869,6 +2898,69 @@ export async function handleTelegramCallbackQuery(
       await editTelegramMessage(token, chatId, messageId, payload.text, payload.replyMarkup, fetchImpl);
     }
     return { handled: true, action: data };
+  }
+
+  if (data === 'sec:lock') {
+    const { forceLockAt } = await triggerWorkerRemoteLock(env, nowMs, {
+      source: 'telegram_alert_btn',
+      deviceLabel: 'Telegram Alert Button',
+    });
+    const wibClock = getJakartaBriefingClock(nowMs);
+    await answerTelegramCallback(token, cbQuery.id, 'Semua sesi Ditya Hub dikunci paksa.', false, fetchImpl);
+    if (messageId) {
+      await editTelegramMessage(
+        token,
+        chatId,
+        messageId,
+        [
+          '<b>Kunci Paksa Ditya Hub Diterapkan</b>',
+          '',
+          `<blockquote>Semua tab &amp; PWA aktif akan terkunci ulang saat menyinkronkan status.\n<b>Waktu:</b> <code>${escapeTgHtml(wibClock.todayLabel)} • ${escapeTgHtml(wibClock.hhmm)} WIB</code>\n<b>Stamp:</b> <code>${escapeTgHtml(forceLockAt)}</code></blockquote>`,
+        ].join('\n'),
+        { inline_keyboard: [[{ text: 'Log Keamanan', callback_data: 'sec:log' }]] },
+        fetchImpl
+      );
+    }
+    return { handled: true, action: 'sec_lock', forceLockAt };
+  }
+
+  if (data === 'sec:log') {
+    const sentinel = await readSentinelState(env);
+    const lines = [
+      '<b>Security Sentinel Log Ditya Hub</b>',
+      '',
+      `<blockquote><b>Total Buka:</b> <code>${sentinel.unlockTotal}</code> · <b>Gagal PIN:</b> <code>${sentinel.failedTotal}</code> · <b>Intrusi (3x):</b> <code>${sentinel.intrusionTotal}</code></blockquote>`,
+    ];
+    const recent = sentinel.events.slice(0, 6);
+    if (recent.length === 0) {
+      lines.push('<i>Belum ada aktivitas keamanan tercatat.</i>');
+    } else {
+      lines.push('');
+      for (const ev of recent) {
+        const typeLabel =
+          ev.type === 'pin_intrusion'
+            ? `Peringatan ${ev.attempts || 3}x PIN salah`
+            : ev.type === 'remote_lock'
+              ? 'Kunci paksa jarak jauh'
+              : ev.method === 'passkey'
+                ? 'Terbuka (Face ID / Passkey)'
+                : 'Terbuka (PIN Privasi)';
+        const detail = [ev.deviceLabel, ev.ipHint].filter(Boolean).join(' • ');
+        lines.push(`• <b>${escapeTgHtml(typeLabel)}</b> (${escapeTgHtml(ev.atWib || ev.at)}) · <code>${escapeTgHtml(detail)}</code>`);
+      }
+    }
+    await answerTelegramCallback(token, cbQuery.id, '', false, fetchImpl);
+    if (messageId) {
+      await editTelegramMessage(
+        token,
+        chatId,
+        messageId,
+        lines.join('\n'),
+        buildTelegramInlineKeyboard('subview_back'),
+        fetchImpl
+      );
+    }
+    return { handled: true, action: 'sec_log', count: recent.length };
   }
 
   await answerTelegramCallback(token, cbQuery.id, 'Aksi tidak dikenali.', false, fetchImpl);
@@ -3175,7 +3267,314 @@ async function verifyServerPinAuthorization(rawPin, storedLock) {
   return candidateHex === String(storedLock.pinHash).toLowerCase();
 }
 
-export async function handlePrivacyLockRequest(request, env) {
+function maskClientIp(rawIp) {
+  const clean = typeof rawIp === 'string' ? rawIp.split(',')[0].trim() : '';
+  if (!clean) return 'local';
+  if (clean.includes('.')) {
+    const parts = clean.split('.');
+    if (parts.length === 4) {
+      return `${parts[0]}.${parts[1]}.x.x`;
+    }
+  }
+  if (clean.includes(':')) {
+    const hextets = clean.split(':').filter(Boolean);
+    if (hextets.length >= 2) {
+      return `${hextets[0]}:${hextets[1]}::x`;
+    }
+  }
+  return 'masked';
+}
+
+function summarizeUserAgentDevice(rawUa) {
+  const ua = typeof rawUa === 'string' ? rawUa : '';
+  let os = 'Perangkat';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows NT/i.test(ua)) os = 'Windows';
+  else if (/Macintosh|Mac OS X/i.test(ua)) os = 'Mac';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let browser = '';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/CriOS|Chrome\//i.test(ua)) browser = 'Chrome';
+  else if (/FxiOS|Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua)) browser = 'Safari';
+
+  return browser ? `${os} (${browser})` : os;
+}
+
+export function extractRequestSecurityContext(request) {
+  const rawIp =
+    request?.headers?.get('CF-Connecting-IP') ||
+    request?.headers?.get('X-Forwarded-For') ||
+    '';
+  const ua = request?.headers?.get('User-Agent') || '';
+  const city = typeof request?.cf?.city === 'string' ? request.cf.city.trim() : '';
+  const country = typeof request?.cf?.country === 'string' ? request.cf.country.trim() : '';
+  const location = [city, country].filter(Boolean).join(', ');
+  return {
+    ipHint: maskClientIp(rawIp),
+    deviceLabel: summarizeUserAgentDevice(ua),
+    ...(location ? { location } : {}),
+  };
+}
+
+function normalizeSentinelState(raw) {
+  const events = Array.isArray(raw?.events)
+    ? raw.events
+        .filter((item) => item && typeof item === 'object' && typeof item.id === 'string')
+        .slice(0, MAX_SENTINEL_EVENTS)
+    : [];
+  return {
+    failedTotal: Number.isFinite(Number(raw?.failedTotal)) ? Number(raw.failedTotal) : 0,
+    intrusionTotal: Number.isFinite(Number(raw?.intrusionTotal)) ? Number(raw.intrusionTotal) : 0,
+    unlockTotal: Number.isFinite(Number(raw?.unlockTotal)) ? Number(raw.unlockTotal) : 0,
+    forceLockAt: typeof raw?.forceLockAt === 'string' ? raw.forceLockAt : '',
+    events,
+  };
+}
+
+export async function readSentinelState(env) {
+  if (!env?.DITYA_SYNC_KV) {
+    return normalizeSentinelState(null);
+  }
+  const raw = await env.DITYA_SYNC_KV.get(PRIVACY_SENTINEL_KV_KEY, 'json');
+  return normalizeSentinelState(raw);
+}
+
+export async function appendSentinelEvent(env, eventInput, nowMs = Date.now()) {
+  if (!env?.DITYA_SYNC_KV) return normalizeSentinelState(null);
+  const current = await readSentinelState(env);
+  const wibClock = getJakartaBriefingClock(nowMs);
+  const atIso = new Date(nowMs).toISOString();
+  const attemptsCount = Math.max(1, Number(eventInput?.attempts || 1));
+
+  const entry = {
+    id: `sec_${nowMs}_${Math.random().toString(36).slice(2, 8)}`,
+    type: String(eventInput?.type || 'unlock_success'),
+    method: String(eventInput?.method || 'pin'),
+    label: typeof eventInput?.label === 'string' ? eventInput.label.slice(0, 60) : '',
+    deviceLabel: typeof eventInput?.deviceLabel === 'string' ? eventInput.deviceLabel.slice(0, 48) : 'Perangkat',
+    ipHint: typeof eventInput?.ipHint === 'string' ? eventInput.ipHint.slice(0, 32) : 'local',
+    ...(typeof eventInput?.location === 'string' && eventInput.location
+      ? { location: eventInput.location.slice(0, 48) }
+      : {}),
+    ...(eventInput?.type === 'pin_intrusion' ? { attempts: attemptsCount } : {}),
+    at: atIso,
+    atWib: `${wibClock.todayLabel} • ${wibClock.hhmm} WIB`,
+  };
+
+  const nextState = {
+    failedTotal:
+      current.failedTotal + (entry.type === 'pin_intrusion' ? attemptsCount : 0),
+    intrusionTotal:
+      current.intrusionTotal + (entry.type === 'pin_intrusion' ? 1 : 0),
+    unlockTotal:
+      current.unlockTotal + (entry.type === 'unlock_success' ? 1 : 0),
+    forceLockAt:
+      typeof eventInput?.forceLockAt === 'string' && eventInput.forceLockAt
+        ? eventInput.forceLockAt
+        : current.forceLockAt,
+    events: [entry, ...current.events].slice(0, MAX_SENTINEL_EVENTS),
+  };
+
+  await env.DITYA_SYNC_KV.put(PRIVACY_SENTINEL_KV_KEY, JSON.stringify(nextState));
+  return nextState;
+}
+
+export async function triggerWorkerRemoteLock(env, nowMs = Date.now(), meta = {}) {
+  const forceLockAt = new Date(nowMs).toISOString();
+  const rawStored = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json');
+  if (rawStored && typeof rawStored === 'object' && rawStored.enabled === true) {
+    await env.DITYA_SYNC_KV.put(
+      PRIVACY_LOCK_KV_KEY,
+      JSON.stringify({
+        ...rawStored,
+        forceLockAt,
+        updatedAt: forceLockAt,
+      })
+    );
+  }
+  const sentinel = await appendSentinelEvent(
+    env,
+    {
+      type: 'remote_lock',
+      method: meta.source || 'remote',
+      deviceLabel: meta.deviceLabel || 'Remote Lock',
+      ipHint: meta.ipHint || 'control',
+      location: meta.location || '',
+      forceLockAt,
+    },
+    nowMs
+  );
+  return { forceLockAt, sentinel };
+}
+
+async function buildPreIssuedPasskeyAuth(request, env, storedPasskeys, nowMs = Date.now()) {
+  if (!Array.isArray(storedPasskeys) || storedPasskeys.length === 0) {
+    return null;
+  }
+  try {
+    const { rpID, expectedOrigin } = resolveWebAuthnRpConfig(request);
+    const options = await generateAuthenticationOptions({
+      rpID,
+      userVerification: 'required',
+      allowCredentials: storedPasskeys.map((cred) => ({
+        id: cred.id,
+        transports: cred.transports,
+      })),
+    });
+    const challengeToken = `pka_${nowMs}_${Math.random().toString(36).slice(2, 10)}`;
+    await env.DITYA_SYNC_KV.put(
+      `${PASSKEY_CHALLENGE_KV_PREFIX}${challengeToken}`,
+      JSON.stringify({
+        kind: 'auth',
+        challenge: options.challenge,
+        rpID,
+        expectedOrigin,
+      }),
+      { expirationTtl: 300 }
+    );
+    return {
+      options,
+      challengeToken,
+      issuedAt: new Date(nowMs).toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function handlePrivacySentinelRequest(
+  request,
+  env,
+  nowMs = Date.now(),
+  fetchImpl = fetch
+) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  if (request.method === 'GET') {
+    const sentinel = await readSentinelState(env);
+    return jsonResponse({ sentinel }, 200, request);
+  }
+
+  if (request.method === 'POST') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    const action = typeof body?.action === 'string' ? body.action.trim() : '';
+    const ctx = extractRequestSecurityContext(request);
+    const storedLock = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json');
+
+    if (action === 'intrusion') {
+      const attempts = Math.max(1, Math.min(20, Number(body?.attempts || 3)));
+      const sentinel = await appendSentinelEvent(
+        env,
+        {
+          type: 'pin_intrusion',
+          method: 'pin',
+          attempts,
+          ...ctx,
+        },
+        nowMs
+      );
+
+      let telegramAlertSent = false;
+      const cdKey = `${SENTINEL_ALERT_CD_KV_PREFIX}${ctx.ipHint}`;
+      const existingCooldown = await env.DITYA_SYNC_KV.get(cdKey);
+      if (!existingCooldown && env?.TELEGRAM_BOT_TOKEN && env?.TELEGRAM_CHAT_ID) {
+        const wibClock = getJakartaBriefingClock(nowMs);
+        const locationText = ctx.location ? `\n<b>Lokasi Perkiraan:</b> <code>${escapeTgHtml(ctx.location)}</code>` : '';
+        const alertHtml = [
+          '<b>PERINGATAN KEAMANAN DITYA HUB</b>',
+          '',
+          `<blockquote>Terdeteksi <b>${attempts}x percobaan PIN gagal</b> pada layar kunci Ditya Hub.\n<b>Perangkat:</b> <code>${escapeTgHtml(ctx.deviceLabel)}</code>\n<b>Jaringan:</b> <code>${escapeTgHtml(ctx.ipHint)}</code>${locationText}\n<b>Waktu:</b> <code>${escapeTgHtml(wibClock.todayLabel)} • ${escapeTgHtml(wibClock.hhmm)} WIB</code></blockquote>`,
+          '<i>Jika ini bukan Anda, tekan tombol Kunci Semua Sesi di bawah sekarang.</i>',
+        ].join('\n');
+
+        const sendRes = await postTelegramText(
+          env.TELEGRAM_BOT_TOKEN,
+          env.TELEGRAM_CHAT_ID,
+          alertHtml,
+          fetchImpl,
+          {
+            inline_keyboard: [
+              [
+                { text: 'Kunci Semua Sesi', callback_data: 'sec:lock' },
+                { text: 'Log Keamanan', callback_data: 'sec:log' },
+              ],
+            ],
+          }
+        );
+        telegramAlertSent = Boolean(sendRes?.ok);
+        if (telegramAlertSent) {
+          await env.DITYA_SYNC_KV.put(cdKey, String(nowMs), { expirationTtl: 60 });
+        }
+      }
+
+      return jsonResponse({ ok: true, sentinel, telegramAlertSent }, 200, request);
+    }
+
+    if (action === 'log-unlock') {
+      const method = body?.method === 'passkey' ? 'passkey' : 'pin';
+      const label = typeof body?.label === 'string' ? body.label.trim() : '';
+      const sentinel = await appendSentinelEvent(
+        env,
+        {
+          type: 'unlock_success',
+          method,
+          label,
+          ...ctx,
+        },
+        nowMs
+      );
+      return jsonResponse({ ok: true, sentinel }, 200, request);
+    }
+
+    if (action === 'remote-lock') {
+      const pinValid = await verifyServerPinAuthorization(body?.pin, storedLock);
+      if (!pinValid) {
+        return jsonResponse(
+          { error: 'PIN saat ini diperlukan untuk mengunci paksa seluruh perangkat.' },
+          401,
+          request
+        );
+      }
+      const { forceLockAt, sentinel } = await triggerWorkerRemoteLock(env, nowMs, {
+        source: 'web_control',
+        deviceLabel: ctx.deviceLabel,
+        ipHint: ctx.ipHint,
+        location: ctx.location,
+      });
+      return jsonResponse({ ok: true, forceLockAt, sentinel }, 200, request);
+    }
+
+    return jsonResponse({ error: 'Aksi Security Sentinel tidak dikenali.' }, 400, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
+export async function handlePrivacyLockRequest(request, env, nowMs = Date.now()) {
   const origin = request.headers.get('Origin') || '';
   if (origin && !isOriginAllowed(origin)) {
     return jsonResponse({ error: 'Origin not allowed' }, 403, request);
@@ -3197,17 +3596,30 @@ export async function handlePrivacyLockRequest(request, env) {
       env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json'),
       env.DITYA_SYNC_KV.get(PRIVACY_LOCK_PASSKEYS_KV_KEY, 'json'),
     ]);
-    const config =
+    const normalizedPasskeys = normalizeStoredPasskeys(rawPasskeys);
+    let config = null;
+    if (
       rawStored &&
       typeof rawStored === 'object' &&
       rawStored.enabled === true &&
       typeof rawStored.pinHash === 'string' &&
       typeof rawStored.pinSalt === 'string'
-        ? {
-            ...rawStored,
-            passkeys: sanitizeStoredPasskeys(rawPasskeys),
-          }
-        : null;
+    ) {
+      const sanitizedPasskeys = sanitizeStoredPasskeys(normalizedPasskeys);
+      const preIssuedPasskeyAuth =
+        sanitizedPasskeys.length > 0
+          ? await buildPreIssuedPasskeyAuth(request, env, normalizedPasskeys, nowMs)
+          : null;
+      config = {
+        ...rawStored,
+        autoPromptBiometric: rawStored.autoPromptBiometric !== false,
+        ...(typeof rawStored.forceLockAt === 'string' && rawStored.forceLockAt
+          ? { forceLockAt: rawStored.forceLockAt }
+          : {}),
+        passkeys: sanitizedPasskeys,
+        ...(preIssuedPasskeyAuth ? { passkeyAuth: preIssuedPasskeyAuth } : {}),
+      };
+    }
     return jsonResponse({ config }, 200, request);
   }
 
@@ -3225,6 +3637,7 @@ export async function handlePrivacyLockRequest(request, env) {
     const autoLockRaw = Number(body?.autoLockMinutes);
     const autoLockMinutes = VALID_AUTO_LOCK_MINUTES.has(autoLockRaw) ? autoLockRaw : -1;
     const lockOnStartup = body?.lockOnStartup !== false;
+    const autoPromptBiometric = body?.autoPromptBiometric !== false;
 
     if (!/^[0-9a-f]{64}$/.test(pinHash) || !/^[0-9a-f]{16,64}$/.test(pinSalt)) {
       return jsonResponse({ error: 'Format hash atau salt PIN tidak valid' }, 400, request);
@@ -3233,6 +3646,7 @@ export async function handlePrivacyLockRequest(request, env) {
       return jsonResponse({ error: 'Panjang PIN harus antara 4 sampai 6 angka' }, 400, request);
     }
 
+    const existingStored = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json');
     const savedConfig = {
       enabled: true,
       pinHash,
@@ -3240,7 +3654,11 @@ export async function handlePrivacyLockRequest(request, env) {
       pinLength,
       autoLockMinutes,
       lockOnStartup,
-      updatedAt: new Date().toISOString(),
+      autoPromptBiometric,
+      ...(typeof existingStored?.forceLockAt === 'string' && existingStored.forceLockAt
+        ? { forceLockAt: existingStored.forceLockAt }
+        : {}),
+      updatedAt: new Date(nowMs).toISOString(),
     };
     await env.DITYA_SYNC_KV.put(PRIVACY_LOCK_KV_KEY, JSON.stringify(savedConfig));
     const rawPasskeys = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_PASSKEYS_KV_KEY, 'json');
@@ -3536,6 +3954,17 @@ export async function handlePrivacyLockPasskeyRequest(request, env, nowMs = Date
         : item
     );
     await env.DITYA_SYNC_KV.put(PRIVACY_LOCK_PASSKEYS_KV_KEY, JSON.stringify(nextList));
+    const secCtx = extractRequestSecurityContext(request);
+    await appendSentinelEvent(
+      env,
+      {
+        type: 'unlock_success',
+        method: 'passkey',
+        label: matched.label,
+        ...secCtx,
+      },
+      nowMs
+    );
     return jsonResponse(
       {
         ok: true,
@@ -3577,6 +4006,9 @@ export default {
     }
     if (url.pathname === '/api/privacy-lock/passkey') {
       return handlePrivacyLockPasskeyRequest(request, env);
+    }
+    if (url.pathname === '/api/privacy-lock/sentinel') {
+      return handlePrivacySentinelRequest(request, env);
     }
     if (url.pathname === '/api/agendas') {
       return handleAgendasRequest(request, env);

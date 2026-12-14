@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   authenticateWithCloudPasskey,
   detectPasskeyCapabilities,
+  recordPinUnlockAudit,
+  reportPinIntrusionAttempt,
   verifyBiometricPasskey,
   verifyPinAgainstConfig,
   type PasskeyCredentialSummary,
+  type PreIssuedPasskeyAuth,
   type PrivacyLockConfig,
 } from '../lib/privacyLock';
 import type { LockScreenWidgetsModel } from '../lib/lockScreenWidgets';
@@ -20,6 +23,8 @@ interface PrivacyLockScreenProps {
 }
 
 const KEYPAD_DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
+const PIN_INTRUSION_THRESHOLD = 3;
+const PIN_COOLDOWN_SECONDS = 30;
 
 export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
   config,
@@ -28,63 +33,216 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
   onPasskeysUpdated,
   onTriggerTaptic,
 }) => {
+  const hasCloudPasskeys = Array.isArray(config.passkeys) && config.passkeys.length > 0;
+  const hasAnyBiometricCredential = hasCloudPasskeys || Boolean(config.biometricCredentialId);
+  const expectsAutoBiometric =
+    hasAnyBiometricCredential && config.autoPromptBiometric !== false;
+
   const [enteredPin, setEnteredPin] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [bioBusy, setBioBusy] = useState(false);
   const [canUsePasskey, setCanUsePasskey] = useState(false);
+  const [showPinKeypad, setShowPinKeypad] = useState(!expectsAutoBiometric);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [cooldownUntilMs, setCooldownUntilMs] = useState(0);
+  const [cooldownRemainingSec, setCooldownRemainingSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [shakeTick, setShakeTick] = useState(0);
+
   const authAbortRef = useRef<AbortController | null>(null);
+  const preIssuedAuthRef = useRef<PreIssuedPasskeyAuth | null>(config.passkeyAuth ?? null);
+  const autoTriggeredRef = useRef(false);
+
+  useEffect(() => {
+    if (config.passkeyAuth?.options && config.passkeyAuth?.challengeToken) {
+      preIssuedAuthRef.current = config.passkeyAuth;
+    }
+  }, [config.passkeyAuth]);
+
+  const hasBiometricOption = Boolean(hasAnyBiometricCredential && canUsePasskey);
+  const isCooldownActive = cooldownRemainingSec > 0;
+
+  useEffect(() => {
+    if (cooldownUntilMs <= Date.now()) {
+      setCooldownRemainingSec(0);
+      return;
+    }
+    const updateTick = () => {
+      const rem = Math.max(0, Math.ceil((cooldownUntilMs - Date.now()) / 1000));
+      setCooldownRemainingSec(rem);
+      if (rem === 0) {
+        setErrorMsg(null);
+      }
+    };
+    updateTick();
+    const timer = window.setInterval(updateTick, 500);
+    return () => window.clearInterval(timer);
+  }, [cooldownUntilMs]);
+
+  const handleBiometricUnlock = useCallback(async () => {
+    if (!hasAnyBiometricCredential || bioBusy) return;
+    setBioBusy(true);
+    setErrorMsg(null);
+    setStatusNote('Memindai Face ID / Passkey...');
+    authAbortRef.current?.abort();
+    const controller = new AbortController();
+    authAbortRef.current = controller;
+
+    const oneShotPreAuth = preIssuedAuthRef.current;
+    preIssuedAuthRef.current = null;
+
+    try {
+      if (hasCloudPasskeys) {
+        const result = await authenticateWithCloudPasskey(controller.signal, oneShotPreAuth);
+        if (result.verified) {
+          onTriggerTaptic('success');
+          onUnlocked();
+          if (result.passkeys && onPasskeysUpdated) {
+            onPasskeysUpdated(result.passkeys);
+          }
+          return;
+        }
+        setShowPinKeypad(true);
+        if (result.cancelled) {
+          onTriggerTaptic('tap');
+          setStatusNote(
+            result.errorMessage ||
+              'Pemindaian Face ID dibatalkan. Masukkan PIN atau pindai ulang.'
+          );
+          return;
+        }
+        onTriggerTaptic('error');
+        setErrorMsg(result.errorMessage || 'Verifikasi Face ID / Passkey gagal. Masukkan PIN.');
+        setStatusNote(null);
+        return;
+      }
+
+      if (config.biometricCredentialId) {
+        const ok = await verifyBiometricPasskey(config.biometricCredentialId);
+        if (ok) {
+          onTriggerTaptic('success');
+          void recordPinUnlockAudit('passkey', config.biometricLabel);
+          onUnlocked();
+        } else {
+          setShowPinKeypad(true);
+          onTriggerTaptic('error');
+          setErrorMsg('Verifikasi biometrik gagal. Masukkan PIN cadangan.');
+          setStatusNote(null);
+        }
+      }
+    } catch {
+      setShowPinKeypad(true);
+      onTriggerTaptic('tap');
+      setStatusNote('Pemindaian biometrik dilewati. Masukkan PIN untuk membuka.');
+    } finally {
+      setBioBusy(false);
+    }
+  }, [
+    bioBusy,
+    config.biometricCredentialId,
+    config.biometricLabel,
+    hasAnyBiometricCredential,
+    hasCloudPasskeys,
+    onPasskeysUpdated,
+    onTriggerTaptic,
+    onUnlocked,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
+    let visibilityAttached = false;
+
+    const triggerAutoIfVisible = () => {
+      if (cancelled || autoTriggeredRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      autoTriggeredRef.current = true;
+      void handleBiometricUnlock();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerAutoIfVisible();
+        if (visibilityAttached) {
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+          visibilityAttached = false;
+        }
+      }
+    };
+
     void detectPasskeyCapabilities().then((caps) => {
-      if (!cancelled) {
-        setCanUsePasskey(caps.supported && caps.platformAuthenticator);
+      if (cancelled) return;
+      const ready = caps.supported && caps.platformAuthenticator;
+      setCanUsePasskey(ready);
+
+      if (!ready || !expectsAutoBiometric) {
+        setShowPinKeypad(true);
+        return;
+      }
+
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        triggerAutoIfVisible();
+      } else if (typeof document !== 'undefined') {
+        visibilityAttached = true;
+        document.addEventListener('visibilitychange', onVisibilityChange);
       }
     });
+
     return () => {
       cancelled = true;
+      if (visibilityAttached && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       authAbortRef.current?.abort();
     };
-  }, []);
-
-  const hasCloudPasskeys = Array.isArray(config.passkeys) && config.passkeys.length > 0;
-  const hasBiometricOption = Boolean(
-    (hasCloudPasskeys || config.biometricCredentialId) && canUsePasskey
-  );
+  }, [expectsAutoBiometric, handleBiometricUnlock]);
 
   const attemptVerifyPin = useCallback(
     async (candidate: string) => {
-      if (verifying || candidate.length === 0) return;
+      if (verifying || isCooldownActive || candidate.length === 0) return;
       setVerifying(true);
       try {
         const ok = await verifyPinAgainstConfig(candidate, config);
         if (ok) {
           onTriggerTaptic('success');
           setEnteredPin('');
+          setFailedAttempts(0);
+          setCooldownUntilMs(0);
           setErrorMsg(null);
           setStatusNote(null);
+          void recordPinUnlockAudit('pin');
           onUnlocked();
         } else {
+          const nextFailed = failedAttempts + 1;
+          setFailedAttempts(nextFailed);
           onTriggerTaptic('error');
           setEnteredPin('');
-          setErrorMsg('PIN salah. Silakan coba lagi.');
           setStatusNote(null);
           setShakeTick((prev) => prev + 1);
+
+          if (nextFailed >= PIN_INTRUSION_THRESHOLD && nextFailed % PIN_INTRUSION_THRESHOLD === 0) {
+            setCooldownUntilMs(Date.now() + PIN_COOLDOWN_SECONDS * 1000);
+            setErrorMsg(
+              `PIN salah ${PIN_INTRUSION_THRESHOLD}x. Tunggu ${PIN_COOLDOWN_SECONDS} detik · notifikasi keamanan dikirim.`
+            );
+            void reportPinIntrusionAttempt(nextFailed);
+          } else {
+            const remTries = PIN_INTRUSION_THRESHOLD - (nextFailed % PIN_INTRUSION_THRESHOLD);
+            setErrorMsg(`PIN salah (${remTries} percobaan lagi sebelum kunci sementara 30 dtk).`);
+          }
         }
       } finally {
         setVerifying(false);
       }
     },
-    [config, onTriggerTaptic, onUnlocked, verifying]
+    [config, failedAttempts, isCooldownActive, onTriggerTaptic, onUnlocked, verifying]
   );
 
   const handleDigitPress = useCallback(
     (digit: string) => {
-      if (verifying) return;
+      if (verifying || isCooldownActive) return;
       onTriggerTaptic('tap');
+      setShowPinKeypad(true);
       setErrorMsg(null);
       setStatusNote(null);
       setEnteredPin((prev) => {
@@ -96,81 +254,24 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
         return next;
       });
     },
-    [attemptVerifyPin, config.pinLength, onTriggerTaptic, verifying]
+    [attemptVerifyPin, config.pinLength, isCooldownActive, onTriggerTaptic, verifying]
   );
 
   const handleBackspace = useCallback(() => {
-    if (verifying) return;
+    if (verifying || isCooldownActive) return;
     onTriggerTaptic('tap');
     setErrorMsg(null);
     setStatusNote(null);
     setEnteredPin((prev) => prev.slice(0, -1));
-  }, [onTriggerTaptic, verifying]);
+  }, [isCooldownActive, onTriggerTaptic, verifying]);
 
   const handleClear = useCallback(() => {
-    if (verifying) return;
+    if (verifying || isCooldownActive) return;
     onTriggerTaptic('tap');
     setErrorMsg(null);
     setStatusNote(null);
     setEnteredPin('');
-  }, [onTriggerTaptic, verifying]);
-
-  const handleBiometricUnlock = useCallback(async () => {
-    if ((!hasCloudPasskeys && !config.biometricCredentialId) || bioBusy) return;
-    setBioBusy(true);
-    setErrorMsg(null);
-    setStatusNote(null);
-    authAbortRef.current?.abort();
-    const controller = new AbortController();
-    authAbortRef.current = controller;
-
-    try {
-      if (hasCloudPasskeys) {
-        const result = await authenticateWithCloudPasskey(controller.signal);
-        if (result.verified) {
-          if (result.passkeys && onPasskeysUpdated) {
-            onPasskeysUpdated(result.passkeys);
-          }
-          onTriggerTaptic('success');
-          onUnlocked();
-          return;
-        }
-        if (result.cancelled) {
-          onTriggerTaptic('tap');
-          setStatusNote(
-            result.errorMessage || 'Pemindaian dibatalkan. Ketuk tombol biometrik atau masukkan PIN.'
-          );
-          return;
-        }
-        onTriggerTaptic('error');
-        setErrorMsg(result.errorMessage || 'Verifikasi Passkey gagal. Gunakan PIN cadangan.');
-        return;
-      }
-
-      if (config.biometricCredentialId) {
-        const ok = await verifyBiometricPasskey(config.biometricCredentialId);
-        if (ok) {
-          onTriggerTaptic('success');
-          onUnlocked();
-        } else {
-          onTriggerTaptic('error');
-          setErrorMsg('Verifikasi biometrik gagal. Gunakan PIN cadangan.');
-        }
-      }
-    } catch {
-      onTriggerTaptic('tap');
-      setStatusNote('Pemindaian biometrik dibatalkan. Masukkan PIN untuk membuka.');
-    } finally {
-      setBioBusy(false);
-    }
-  }, [
-    bioBusy,
-    config.biometricCredentialId,
-    hasCloudPasskeys,
-    onPasskeysUpdated,
-    onTriggerTaptic,
-    onUnlocked,
-  ]);
+  }, [isCooldownActive, onTriggerTaptic, verifying]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -321,114 +422,184 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
               <h1 className="dh-lock-title">Ditya Hub Terkunci</h1>
               <p className="dh-lock-guard-note">
                 {hasCloudPasskeys
-                  ? 'Terlindungi Passkey Biometrik & PIN Cloud'
+                  ? 'Terlindungi Face ID / Passkey & Security Sentinel'
                   : 'Saldo, Drop & data pribadi terlindungi PIN'}
               </p>
             </div>
           </div>
 
-          <div
-            key={shakeTick}
-            className={`dh-lock-dots ${shakeTick > 0 ? 'dh-lock-shake' : ''}`}
-            aria-label={`${enteredPin.length} dari ${config.pinLength} digit PIN terisi`}
-          >
-            {Array.from({ length: config.pinLength }).map((_, idx) => (
-              <span
-                key={idx}
-                className="dh-lock-dot"
-                data-filled={idx < enteredPin.length ? 'true' : 'false'}
-              />
-            ))}
+          <div className="ios-disclosure" hidden={showPinKeypad}>
+            <div className="dh-faceid-stage">
+              <div
+                className="dh-faceid-ring"
+                data-scanning={bioBusy ? 'true' : 'false'}
+                data-state={errorMsg ? 'failed' : 'ready'}
+                aria-hidden="true"
+              >
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none">
+                  <path
+                    d="M4 8V6C4 4.9 4.9 4 6 4H8M16 4H18C19.1 4 20 4.9 20 6V8M20 16V18C20 19.1 19.1 20 18 20H16M8 20H6C4.9 20 4 19.1 4 18V16"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M9 10V11M15 10V11M9.5 15C10.2 15.8 11 16.1 12 16.1C13 16.1 13.8 15.8 14.5 15"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </div>
+              <p className="dh-faceid-status">
+                {bioBusy ? 'Memindai Face ID...' : 'Autentikasi Biometrik Siap'}
+              </p>
+              <p className="dh-faceid-sub">
+                {statusNote || 'Arahkan wajah atau tempelkan jari untuk membuka langsung tanpa mengetik PIN.'}
+              </p>
+              <div className="dh-faceid-actions">
+                <button
+                  type="button"
+                  disabled={bioBusy}
+                  onClick={() => void handleBiometricUnlock()}
+                  className="dh-btn dh-btn-primary"
+                >
+                  {bioBusy ? 'Memindai...' : 'Pindai Face ID'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onTriggerTaptic('tap');
+                    authAbortRef.current?.abort();
+                    setShowPinKeypad(true);
+                    setStatusNote(null);
+                  }}
+                  className="dh-btn"
+                >
+                  Gunakan PIN
+                </button>
+              </div>
+            </div>
           </div>
 
-          {errorMsg ? (
+          <div className="ios-disclosure" hidden={!showPinKeypad}>
             <div
-              className="dh-person-sub"
-              role="alert"
-              style={{ color: 'var(--danger-tint-text)', textAlign: 'center', fontWeight: 700 }}
+              key={shakeTick}
+              className={`dh-lock-dots ${shakeTick > 0 ? 'dh-lock-shake' : ''}`}
+              aria-label={`${enteredPin.length} dari ${config.pinLength} digit PIN terisi`}
             >
-              {errorMsg}
+              {Array.from({ length: config.pinLength }).map((_, idx) => (
+                <span
+                  key={idx}
+                  className="dh-lock-dot"
+                  data-filled={idx < enteredPin.length ? 'true' : 'false'}
+                />
+              ))}
             </div>
-          ) : statusNote ? (
-            <div
-              className="dh-person-sub"
-              role="status"
-              style={{ color: 'var(--text-secondary)', textAlign: 'center' }}
-            >
-              {statusNote}
-            </div>
-          ) : (
-            <div className="dh-person-sub" style={{ textAlign: 'center' }}>
-              Masukkan {config.pinLength} digit PIN untuk membuka ruang kendali
-            </div>
-          )}
 
-          {hasBiometricOption ? (
-            <button
-              type="button"
-              disabled={bioBusy}
-              onClick={() => void handleBiometricUnlock()}
-              className="dh-lock-passkey-btn"
-            >
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
-                className="dh-lock-passkey-icon"
+            {isCooldownActive ? (
+              <div
+                className="dh-person-sub tabular"
+                role="alert"
+                style={{ color: 'var(--danger-tint-text)', textAlign: 'center', fontWeight: 700, marginBlock: '0.45rem' }}
               >
-                <path
-                  d="M4 8V6C4 4.9 4.9 4 6 4H8M16 4H18C19.1 4 20 4.9 20 6V8M20 16V18C20 19.1 19.1 20 18 20H16M8 20H6C4.9 20 4 19.1 4 18V16"
-                  stroke="currentColor"
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                />
-                <path
-                  d="M9 10V11M15 10V11M9.5 15C10.2 15.8 11 16.1 12 16.1C13 16.1 13.8 15.8 14.5 15"
-                  stroke="currentColor"
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                />
-              </svg>
-              <span>
-                {bioBusy ? 'Memindai Face ID / Sidik Jari...' : 'Buka dengan Face ID / Sidik Jari'}
-              </span>
-            </button>
-          ) : null}
+                Keypad terkunci sementara ({cooldownRemainingSec} dtk) demi keamanan.
+              </div>
+            ) : errorMsg ? (
+              <div
+                className="dh-person-sub"
+                role="alert"
+                style={{ color: 'var(--danger-tint-text)', textAlign: 'center', fontWeight: 700, marginBlock: '0.45rem' }}
+              >
+                {errorMsg}
+              </div>
+            ) : statusNote ? (
+              <div
+                className="dh-person-sub"
+                role="status"
+                style={{ color: 'var(--text-secondary)', textAlign: 'center', marginBlock: '0.45rem' }}
+              >
+                {statusNote}
+              </div>
+            ) : (
+              <div className="dh-person-sub" style={{ textAlign: 'center', marginBlock: '0.45rem' }}>
+                Masukkan {config.pinLength} digit PIN untuk membuka ruang kendali
+              </div>
+            )}
 
-          <div className="dh-keypad-grid" role="group" aria-label="Papan tombol PIN">
-            {KEYPAD_DIGITS.map((digit) => (
+            {hasBiometricOption ? (
               <button
-                key={digit}
                 type="button"
-                onClick={() => handleDigitPress(digit)}
+                disabled={bioBusy}
+                onClick={() => void handleBiometricUnlock()}
+                className="dh-lock-passkey-btn"
+                style={{ marginBlockEnd: '0.55rem' }}
+              >
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                  className="dh-lock-passkey-icon"
+                >
+                  <path
+                    d="M4 8V6C4 4.9 4.9 4 6 4H8M16 4H18C19.1 4 20 4.9 20 6V8M20 16V18C20 19.1 19.1 20 18 20H16M8 20H6C4.9 20 4 19.1 4 18V16"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M9 10V11M15 10V11M9.5 15C10.2 15.8 11 16.1 12 16.1C13 16.1 13.8 15.8 14.5 15"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <span>
+                  {bioBusy ? 'Memindai Face ID / Sidik Jari...' : 'Pindai Ulang Face ID / Passkey'}
+                </span>
+              </button>
+            ) : null}
+
+            <div className="dh-keypad-grid" role="group" aria-label="Papan tombol PIN">
+              {KEYPAD_DIGITS.map((digit) => (
+                <button
+                  key={digit}
+                  type="button"
+                  disabled={isCooldownActive}
+                  onClick={() => handleDigitPress(digit)}
+                  className="dh-keypad-btn tabular"
+                >
+                  {digit}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={isCooldownActive}
+                onClick={handleClear}
+                className="dh-keypad-btn dh-keypad-btn-action"
+              >
+                Kosongkan
+              </button>
+              <button
+                type="button"
+                disabled={isCooldownActive}
+                onClick={() => handleDigitPress('0')}
                 className="dh-keypad-btn tabular"
               >
-                {digit}
+                0
               </button>
-            ))}
-            <button
-              type="button"
-              onClick={handleClear}
-              className="dh-keypad-btn dh-keypad-btn-action"
-            >
-              Kosongkan
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDigitPress('0')}
-              className="dh-keypad-btn tabular"
-            >
-              0
-            </button>
-            <button
-              type="button"
-              onClick={handleBackspace}
-              className="dh-keypad-btn dh-keypad-btn-action"
-            >
-              Hapus
-            </button>
+              <button
+                type="button"
+                disabled={isCooldownActive}
+                onClick={handleBackspace}
+                aria-label="Hapus satu digit PIN"
+                className="dh-keypad-btn dh-keypad-btn-action"
+              >
+                Hapus
+              </button>
+            </div>
           </div>
         </div>
       </div>

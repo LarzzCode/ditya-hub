@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type {
   LiveActivityCtaTarget,
   LiveActivityItem,
@@ -7,23 +7,18 @@ import type {
 import type { TapticKind } from '../lib/tapticEngine';
 
 interface DynamicIslandLiveActivityProps {
-  activities: LiveActivityItem[];
+  activities: ReadonlyArray<LiveActivityItem>;
   onAction: (target: LiveActivityCtaTarget) => void;
-  onTriggerTaptic?: (kind: TapticKind) => void;
+  onTriggerTaptic: (kind: TapticKind) => void;
 }
 
-function renderActivityIcon(kind: LiveActivityKind): React.ReactNode {
-  if (kind === 'rain_alert') {
+function renderKindIcon(kind: LiveActivityKind) {
+  if (kind === 'focus_timer') {
     return (
-      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <circle cx="10" cy="11" r="6.5" stroke="currentColor" strokeWidth="1.6" />
         <path
-          d="M5.5 13.5H14.5C16.1 13.5 17.3 12.3 17.3 10.8C17.3 9.4 16.2 8.2 14.8 8C14.2 5.6 12.1 4 9.6 4C6.8 4 4.5 6.3 4.5 9.1C3.5 9.5 2.8 10.4 2.8 11.4C2.8 12.6 3.9 13.5 5.5 13.5Z"
-          stroke="currentColor"
-          strokeWidth="1.65"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M7.5 16L6.6 18M11 16L10.1 18M14.5 16L13.6 18"
+          d="M10 7.5V11L12.5 12.5M7.5 2.5H12.5"
           stroke="currentColor"
           strokeWidth="1.6"
           strokeLinecap="round"
@@ -31,24 +26,50 @@ function renderActivityIcon(kind: LiveActivityKind): React.ReactNode {
       </svg>
     );
   }
-
-  if (kind === 'quran_progress') {
+  if (kind === 'cloud_inbox') {
     return (
-      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
         <path
-          d="M3.5 5.8C3.5 4.8 4.3 4 5.3 4H9.2C9.8 4 10 4.4 10 5V16C10 15.4 9.6 15 9 15H5.3C4.3 15 3.5 14.2 3.5 13.2V5.8ZM16.5 5.8C16.5 4.8 15.7 4 14.7 4H10.8C10.2 4 10 4.4 10 5V16C10 15.4 10.4 15 11 15H14.7C15.7 15 16.5 14.2 16.5 13.2V5.8Z"
+          d="M3.5 12.2H6.8L8.2 14.5H11.8L13.2 12.2H16.5V16.2C16.5 16.9 15.9 17.5 15.2 17.5H4.8C4.1 17.5 3.5 16.9 3.5 16.2V12.2Z"
           stroke="currentColor"
           strokeWidth="1.6"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M10 2.5V9.5M7.2 6.8L10 9.8L12.8 6.8"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
         />
       </svg>
     );
   }
-
+  if (kind === 'upcoming_agenda') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <rect
+          x="3"
+          y="4.2"
+          width="14"
+          height="12.8"
+          rx="2.6"
+          stroke="currentColor"
+          strokeWidth="1.6"
+        />
+        <path
+          d="M6.5 2.5V5.5M13.5 2.5V5.5M3 8.2H17"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
   return (
-    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      <circle cx="10" cy="10" r="6.8" stroke="currentColor" strokeWidth="1.65" />
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
       <path
-        d="M10 6.2V10L12.7 11.6"
+        d="M2.5 10.5H5.5L7.6 5.2L10.4 15L12.7 8.5L14.5 10.5H17.5"
         stroke="currentColor"
         strokeWidth="1.65"
         strokeLinecap="round"
@@ -58,92 +79,68 @@ function renderActivityIcon(kind: LiveActivityKind): React.ReactNode {
   );
 }
 
+function mapCssTone(tone: LiveActivityItem['tone']): string {
+  if (tone === 'focus') return 'violet';
+  if (tone === 'danger') return 'danger';
+  return tone;
+}
+
 export const DynamicIslandLiveActivity: React.FC<DynamicIslandLiveActivityProps> = ({
-  activities,
+  activities: items,
   onAction,
   onTriggerTaptic,
 }) => {
-  const panelId = useId();
-  const wrapRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [selectedKind, setSelectedKind] = useState<LiveActivityKind | null>(null);
 
-  const primaryActivity = activities[0];
-
-  const activeActivity = useMemo(() => {
-    if (activities.length === 0) return null;
-    if (expanded && selectedKind) {
-      return activities.find((item) => item.id === selectedKind) || primaryActivity;
-    }
-    return primaryActivity;
-  }, [activities, expanded, primaryActivity, selectedKind]);
-
   useEffect(() => {
-    if (!expanded) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setExpanded(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setExpanded(false);
-      }
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [expanded]);
+    if (selectedKind && !items.some((item) => item.kind === selectedKind)) {
+      setSelectedKind(null);
+    }
+  }, [items, selectedKind]);
 
-  if (!activeActivity) return null;
-
-  const scaleFactor = Math.max(0.03, Math.min(1, activeActivity.progressPercent / 100));
+  if (items.length === 0) return null;
+  const active =
+    (selectedKind ? items.find((item) => item.kind === selectedKind) : null) || items[0];
+  const cssTone = mapCssTone(active.tone);
 
   return (
-    <div ref={wrapRef} className="dh-island-wrap">
+    <section className="dh-island-wrap" aria-label="Dynamic Island Kontrol Ekosistem">
       <div
         className="dh-island-shell"
         data-expanded={expanded ? 'true' : 'false'}
-        data-tone={activeActivity.tone}
+        data-tone={cssTone}
       >
         <button
           type="button"
           className="dh-island-pill"
           aria-expanded={expanded}
-          aria-controls={panelId}
-          aria-label={`Live Activity: ${activeActivity.pillLabel}. Ketuk untuk ${expanded ? 'menutup' : 'melihat detail'}.`}
+          aria-label={`Dynamic Island: ${active.compactTitle} · ${active.compactSubtitle}`}
           onClick={() => {
-            onTriggerTaptic?.('tap');
-            setExpanded((prev) => {
-              const next = !prev;
-              if (next && !selectedKind) {
-                setSelectedKind(activeActivity.id);
-              }
-              return next;
-            });
+            onTriggerTaptic('tap');
+            setExpanded((prev) => !prev);
           }}
         >
           <span className="dh-island-left">
-            <span className="dh-island-dot" data-tone={activeActivity.tone} aria-hidden="true" />
+            <span className="dh-island-dot" data-tone={cssTone} aria-hidden="true" />
             <span className="dh-island-icon" aria-hidden="true">
-              {renderActivityIcon(activeActivity.id)}
+              {renderKindIcon(active.kind)}
             </span>
-            <span className="dh-island-label tabular">{activeActivity.pillLabel}</span>
+            <span className="dh-island-label">
+              {active.compactTitle} · {active.compactSubtitle}
+            </span>
           </span>
 
           <span className="dh-island-right">
-            <span className="dh-island-badge tabular" data-tone={activeActivity.tone}>
-              {activeActivity.pillBadge}
+            <span className="dh-island-badge" data-tone={cssTone}>
+              {active.badge}
             </span>
             <span className="dh-island-chevron" aria-hidden="true">
-              <svg width="13" height="13" viewBox="0 0 20 20" fill="none">
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
                 <path
-                  d="M5.5 7.5L10 12L14.5 7.5"
+                  d="M6 8L10 12L14 8"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.9"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
@@ -152,68 +149,87 @@ export const DynamicIslandLiveActivity: React.FC<DynamicIslandLiveActivityProps>
           </span>
         </button>
 
-        <div id={panelId} className="dh-island-expanded" aria-hidden={!expanded}>
+        <div className="dh-island-expanded" aria-hidden={!expanded}>
           <div className="dh-island-expanded-inner">
             <div className="dh-island-body">
-              <div className="dh-island-tabs" role="tablist" aria-label="Pilih stream Live Activity">
-                {activities.map((item) => {
-                  const active = item.id === activeActivity.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      tabIndex={expanded ? 0 : -1}
-                      onClick={() => {
-                        onTriggerTaptic?.('tap');
-                        setSelectedKind(item.id);
-                      }}
-                      className="dh-island-tab-btn"
-                      data-tone={item.tone}
-                    >
-                      {item.shortTabLabel}
-                    </button>
-                  );
-                })}
-              </div>
+              {items.length > 1 ? (
+                <div className="dh-island-tabs" role="tablist" aria-label="Pilih aktivitas ekosistem">
+                  {items.map((item) => {
+                    const isSelected = item.kind === active.kind;
+                    const itemTone = mapCssTone(item.tone);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        tabIndex={expanded ? 0 : -1}
+                        aria-selected={isSelected}
+                        data-tone={itemTone}
+                        className="dh-island-tab-btn"
+                        onClick={() => {
+                          onTriggerTaptic('tap');
+                          setSelectedKind(item.kind);
+                        }}
+                      >
+                        {item.badge}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
 
               <div className="dh-island-detail-card">
                 <div className="dh-island-detail-head">
-                  <span className="dh-island-detail-title">{activeActivity.headline}</span>
-                  <span className="dh-island-detail-pct tabular">{activeActivity.progressPercent}%</span>
+                  <span className="dh-island-detail-title">{active.expandedHeadline}</span>
+                  {typeof active.progressPercent === 'number' ? (
+                    <span className="dh-island-detail-pct tabular">
+                      {active.progressPercent}%
+                    </span>
+                  ) : null}
                 </div>
-                <p className="dh-island-detail-copy">{activeActivity.detail}</p>
-                <div className="dh-island-progress-track" aria-hidden="true">
-                  <span
-                    className="dh-island-progress-fill"
-                    data-tone={activeActivity.tone}
-                    style={{ transform: `scaleX(${scaleFactor})` }}
-                  />
-                </div>
+                <p className="dh-island-detail-copy">{active.expandedDetail}</p>
+
+                {typeof active.progressPercent === 'number' ? (
+                  <div
+                    className="dh-island-progress-track"
+                    role="progressbar"
+                    aria-valuenow={active.progressPercent}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label="Progres sesi aktif"
+                  >
+                    <div
+                      className="dh-island-progress-fill"
+                      data-tone={cssTone}
+                      style={{
+                        transform: `scaleX(${Math.max(0.03, active.progressPercent / 100)})`,
+                      }}
+                    />
+                  </div>
+                ) : null}
               </div>
 
               <div className="dh-island-actions">
                 <button
                   type="button"
                   tabIndex={expanded ? 0 : -1}
-                  onClick={() => {
-                    onTriggerTaptic?.('tap');
-                    setExpanded(false);
-                    onAction(activeActivity.ctaTarget);
-                  }}
                   className="dh-btn dh-btn-primary dh-island-cta"
+                  onClick={() => {
+                    onTriggerTaptic('tap');
+                    setExpanded(false);
+                    onAction(active.ctaTarget);
+                  }}
                 >
-                  {activeActivity.ctaLabel}
+                  {active.ctaLabel}
                 </button>
                 <button
                   type="button"
                   tabIndex={expanded ? 0 : -1}
+                  className="dh-btn dh-island-close"
                   onClick={() => {
-                    onTriggerTaptic?.('tap');
+                    onTriggerTaptic('tap');
                     setExpanded(false);
                   }}
-                  className="dh-btn dh-island-close"
                 >
                   Tutup
                 </button>
@@ -222,6 +238,6 @@ export const DynamicIslandLiveActivity: React.FC<DynamicIslandLiveActivityProps>
           </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 };

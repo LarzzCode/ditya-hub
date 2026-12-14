@@ -1,6 +1,7 @@
 export const PRIVACY_LOCK_STORAGE_KEY = 'ditya-hub-privacy-lock-v1';
 export const DITYA_PRIVACY_LOCK_API_URL = '/api/privacy-lock';
 export const DITYA_PASSKEY_API_URL = '/api/privacy-lock/passkey';
+export const DITYA_PRIVACY_SENTINEL_API_URL = '/api/privacy-lock/sentinel';
 
 export type AutoLockMinutes = -1 | 0 | 1 | 5 | 15;
 
@@ -14,6 +15,33 @@ export interface PasskeyCredentialSummary {
   lastUsedAt?: string;
 }
 
+export interface PreIssuedPasskeyAuth {
+  options: Record<string, unknown>;
+  challengeToken: string;
+  issuedAt?: string;
+}
+
+export interface SecuritySentinelEvent {
+  id: string;
+  type: 'pin_intrusion' | 'unlock_success' | 'remote_lock' | string;
+  method: string;
+  label?: string;
+  deviceLabel: string;
+  ipHint: string;
+  location?: string;
+  attempts?: number;
+  at: string;
+  atWib?: string;
+}
+
+export interface SecuritySentinelState {
+  failedTotal: number;
+  intrusionTotal: number;
+  unlockTotal: number;
+  forceLockAt: string;
+  events: SecuritySentinelEvent[];
+}
+
 export interface PrivacyLockConfig {
   enabled: boolean;
   pinHash: string;
@@ -24,6 +52,9 @@ export interface PrivacyLockConfig {
   passkeys: PasskeyCredentialSummary[];
   autoLockMinutes: AutoLockMinutes;
   lockOnStartup: boolean;
+  autoPromptBiometric?: boolean;
+  forceLockAt?: string;
+  passkeyAuth?: PreIssuedPasskeyAuth | null;
 }
 
 export interface CloudPrivacyLockPayload {
@@ -32,8 +63,11 @@ export interface CloudPrivacyLockPayload {
   pinSalt: string;
   pinLength: number;
   passkeys?: PasskeyCredentialSummary[];
+  passkeyAuth?: PreIssuedPasskeyAuth | null;
   autoLockMinutes: AutoLockMinutes;
   lockOnStartup: boolean;
+  autoPromptBiometric?: boolean;
+  forceLockAt?: string;
   updatedAt?: string;
 }
 
@@ -127,6 +161,10 @@ export function loadPrivacyLockConfig(): PrivacyLockConfig | null {
       passkeys: normalizePasskeyList(parsed.passkeys),
       autoLockMinutes: normalizeAutoLockMinutes(parsed.autoLockMinutes),
       lockOnStartup: parsed.lockOnStartup !== false,
+      autoPromptBiometric: parsed.autoPromptBiometric !== false,
+      ...(typeof parsed.forceLockAt === 'string' && parsed.forceLockAt
+        ? { forceLockAt: parsed.forceLockAt }
+        : {}),
     };
   } catch {
     return null;
@@ -139,7 +177,8 @@ export function savePrivacyLockConfig(cfg: PrivacyLockConfig | null): void {
       localStorage.removeItem(PRIVACY_LOCK_STORAGE_KEY);
       return;
     }
-    localStorage.setItem(PRIVACY_LOCK_STORAGE_KEY, JSON.stringify(cfg));
+    const { passkeyAuth: _transientAuth, ...persistable } = cfg;
+    localStorage.setItem(PRIVACY_LOCK_STORAGE_KEY, JSON.stringify(persistable));
   } catch {
     // Ignore storage error
   }
@@ -165,6 +204,16 @@ export function mergeCloudWithLocalPrivacyLock(
     passkeys: cloudPasskeys,
     autoLockMinutes: normalizeAutoLockMinutes(cloud.autoLockMinutes),
     lockOnStartup: cloud.lockOnStartup !== false,
+    autoPromptBiometric: cloud.autoPromptBiometric !== false,
+    ...(typeof cloud.forceLockAt === 'string' && cloud.forceLockAt
+      ? { forceLockAt: cloud.forceLockAt }
+      : {}),
+    ...(cloud.passkeyAuth &&
+    typeof cloud.passkeyAuth === 'object' &&
+    cloud.passkeyAuth.options &&
+    typeof cloud.passkeyAuth.challengeToken === 'string'
+      ? { passkeyAuth: cloud.passkeyAuth }
+      : {}),
   };
 }
 
@@ -201,6 +250,7 @@ export async function pushCloudPrivacyLockConfig(cfg: PrivacyLockConfig): Promis
       pinLength: cfg.pinLength,
       autoLockMinutes: cfg.autoLockMinutes,
       lockOnStartup: cfg.lockOnStartup,
+      autoPromptBiometric: cfg.autoPromptBiometric !== false,
     }),
   });
   if (!res.ok) {
@@ -497,32 +547,40 @@ export interface PasskeyAuthOutcome {
 }
 
 export async function authenticateWithCloudPasskey(
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  preIssuedAuth?: PreIssuedPasskeyAuth | null
 ): Promise<PasskeyAuthOutcome> {
   if (typeof window === 'undefined' || !navigator.credentials?.get) {
     return { verified: false, errorMessage: 'Browser ini belum mendukung WebAuthn Passkey.' };
   }
 
-  const optRes = await fetch(DITYA_PASSKEY_API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    cache: 'no-store',
-    body: JSON.stringify({ action: 'auth-options' }),
-  });
-  const optJson = (await optRes.json().catch(() => ({}))) as {
-    options?: Record<string, unknown>;
-    challengeToken?: string;
-    error?: string;
-  };
-  if (!optRes.ok || !optJson.options || !optJson.challengeToken) {
-    return {
-      verified: false,
-      errorMessage: optJson?.error || 'Belum ada Passkey cloud yang siap digunakan.',
+  let challengeToken = preIssuedAuth?.challengeToken || '';
+  let rawOptions: Record<string, unknown> | undefined = preIssuedAuth?.options;
+
+  if (!rawOptions || !challengeToken) {
+    const optRes = await fetch(DITYA_PASSKEY_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ action: 'auth-options' }),
+    });
+    const optJson = (await optRes.json().catch(() => ({}))) as {
+      options?: Record<string, unknown>;
+      challengeToken?: string;
+      error?: string;
     };
+    if (!optRes.ok || !optJson.options || !optJson.challengeToken) {
+      return {
+        verified: false,
+        errorMessage: optJson?.error || 'Belum ada Passkey cloud yang siap digunakan.',
+      };
+    }
+    rawOptions = optJson.options;
+    challengeToken = optJson.challengeToken;
   }
 
-  const serverRpId = optJson.options.rpId;
-  const publicKey = parseRequestOptionsFallback(optJson.options);
+  const serverRpId = rawOptions.rpId;
+  const publicKey = parseRequestOptionsFallback(rawOptions);
 
   let assertion: PublicKeyCredential | null = null;
   try {
@@ -557,7 +615,7 @@ export async function authenticateWithCloudPasskey(
     cache: 'no-store',
     body: JSON.stringify({
       action: 'auth-verify',
-      challengeToken: optJson.challengeToken,
+      challengeToken,
       credential: encoded,
     }),
   });
@@ -643,4 +701,84 @@ export async function verifyBiometricPasskey(credentialId: string): Promise<bool
   })) as PublicKeyCredential | null;
 
   return Boolean(assertion && assertion.rawId);
+}
+
+export async function fetchSecuritySentinelLog(): Promise<SecuritySentinelState | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const res = await fetch(DITYA_PRIVACY_SENTINEL_API_URL, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => ({}))) as { sentinel?: SecuritySentinelState | null };
+    return data?.sentinel ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function reportPinIntrusionAttempt(attempts: number): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await fetch(DITYA_PRIVACY_SENTINEL_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        action: 'intrusion',
+        attempts,
+      }),
+    });
+  } catch {
+    // Non-blocking audit call
+  }
+}
+
+export async function recordPinUnlockAudit(
+  method: 'pin' | 'passkey' = 'pin',
+  label?: string
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await fetch(DITYA_PRIVACY_SENTINEL_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        action: 'log-unlock',
+        method,
+        ...(label ? { label } : {}),
+      }),
+    });
+  } catch {
+    // Non-blocking audit call
+  }
+}
+
+export async function triggerRemoteLockAllDevices(
+  pin: string
+): Promise<{ forceLockAt: string; sentinel: SecuritySentinelState | null }> {
+  const res = await fetch(DITYA_PRIVACY_SENTINEL_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({
+      action: 'remote-lock',
+      pin,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    forceLockAt?: string;
+    sentinel?: SecuritySentinelState | null;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.forceLockAt) {
+    throw new Error(data?.error || `Gagal mengunci paksa sesi (${res.status}).`);
+  }
+  return {
+    forceLockAt: data.forceLockAt,
+    sentinel: data.sentinel ?? null,
+  };
 }

@@ -131,7 +131,7 @@ export const QuickLinksPanel: React.FC<QuickLinksPanelProps> = ({
         ))}
       </div>
 
-      {isAdding ? (
+      <div className="ios-disclosure" hidden={!isAdding}>
         <form onSubmit={(e) => void handleSubmit(e)} className="dh-state-box" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
           <div className="dh-quicklinks-form-grid">
             <div className="dh-field">
@@ -193,7 +193,7 @@ export const QuickLinksPanel: React.FC<QuickLinksPanelProps> = ({
             </button>
           </div>
         </form>
-      ) : null}
+      </div>
 
       {errorMsg ? (
         <div className="dh-state-box dh-state-error" role="alert">

@@ -388,8 +388,8 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
   if (/(taptic|haptic|getar|suara klik|sound)/.test(q)) {
     addUnique(results, seen, {
       id: 'sys-taptic',
-      title: 'Mesin iOS Taptic Engine (Haptic & Klik)',
-      subtitle: 'Hidupkan atau matikan getar halus dan suara klik organik',
+      title: 'Taptic Engine & Focus Timer',
+      subtitle: 'Atur mode getar iOS, mode hening, dan timer fokus',
       badge: 'Taptic',
       action: { type: 'toggle_taptic' },
     });

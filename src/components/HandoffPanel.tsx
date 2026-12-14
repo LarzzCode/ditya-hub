@@ -204,7 +204,7 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
         </div>
       ) : null}
 
-      {isFormOpen ? (
+      <div className="ios-disclosure" hidden={!isFormOpen}>
         <form onSubmit={(e) => void handleSubmit(e)} className="dh-state-box" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem' }}>
             <span className="dh-person-sub">
@@ -284,7 +284,7 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
             </button>
           </div>
         </form>
-      ) : null}
+      </div>
 
       <div className="dh-chip-rail">
         <button

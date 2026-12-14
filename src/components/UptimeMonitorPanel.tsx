@@ -177,7 +177,7 @@ export const UptimeMonitorPanel: React.FC<UptimeMonitorPanelProps> = ({
         </div>
       </div>
 
-      {isAdding ? (
+      <div className="ios-disclosure" hidden={!isAdding}>
         <form
           onSubmit={(e) => void handleSubmit(e)}
           className="dh-state-box"
@@ -228,7 +228,7 @@ export const UptimeMonitorPanel: React.FC<UptimeMonitorPanelProps> = ({
             </div>
           ) : null}
         </form>
-      ) : null}
+      </div>
 
       {errorMsg ? (
         <div className="dh-state-box dh-state-error" role="alert">

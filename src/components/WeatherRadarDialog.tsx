@@ -1,7 +1,6 @@
 import React from 'react';
 import { NativeDialog } from './NativeDialog';
 import { WeatherIcon } from './WeatherIcon';
-import { LiveRainRadarMap } from './LiveRainRadarMap';
 import type { CommuteWeatherSummary } from '../lib/commuteWeather';
 
 interface WeatherRadarDialogProps {
@@ -38,7 +37,7 @@ export const WeatherRadarDialog: React.FC<WeatherRadarDialogProps> = ({
     <NativeDialog
       open={open}
       onClose={onClose}
-      title="Radar Cuaca Pilangsari - WH-A"
+      title="Prakiraan Cuaca Pilangsari - WH-A"
       subtitle={`Prakiraan rute berangkat dan pulang (${shiftTitle}) dari Open-Meteo.`}
     >
       <div className="dh-dialog-body">
@@ -46,7 +45,7 @@ export const WeatherRadarDialog: React.FC<WeatherRadarDialogProps> = ({
           <div className="dh-state-box" role="status">
             <p style={{ fontSize: '0.9rem', marginBottom: '0.75rem' }}>
               {loading
-                ? 'Memuat data radar cuaca Pilangsari dari Open-Meteo...'
+                ? 'Memuat data prakiraan cuaca Pilangsari dari Open-Meteo...'
                 : 'Data cuaca belum tersedia saat ini (periksa koneksi internet Anda).'}
             </p>
             <button
@@ -110,8 +109,6 @@ export const WeatherRadarDialog: React.FC<WeatherRadarDialogProps> = ({
               </div>
             </div>
 
-            {/* Live Moving Rain Radar Map Pilangsari <-> WH-A */}
-            <LiveRainRadarMap active={open} />
 
             {/* Commute Departure vs Return Grid */}
             <div>

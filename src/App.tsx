@@ -48,6 +48,7 @@ import {
   createQuickLink,
   deleteQuickLink,
   triggerTelegramBriefing,
+  fetchDropItems,
   fetchHandoffItems,
   createHandoffItem,
   toggleHandoffItemStatus,
@@ -86,6 +87,7 @@ import { LiveSkyAtmosphere } from './components/LiveSkyAtmosphere';
 import { PrivacyLockDialog } from './components/PrivacyLockDialog';
 import { PrivacyLockScreen } from './components/PrivacyLockScreen';
 import { SpotlightDialog } from './components/SpotlightDialog';
+import { TapticFocusDialog } from './components/TapticFocusDialog';
 import {
   SKY_ATMOSPHERE_STORAGE_KEY,
   SKY_MODE_OPTIONS,
@@ -94,10 +96,13 @@ import {
   type SkyAtmosphereMode,
 } from './lib/skyAtmosphere';
 import {
-  loadTapticEnabled,
-  saveTapticEnabled,
+  FOCUS_LABEL_OPTIONS,
+  loadTapticMode,
+  saveTapticMode,
   triggerTaptic,
+  type FocusTimerState,
   type TapticKind,
+  type TapticMode,
 } from './lib/tapticEngine';
 import {
   deleteCloudPrivacyLockConfig,
@@ -216,24 +221,114 @@ export const App: React.FC = () => {
   const [toolFilter, setToolFilter] = useState<ToolCategoryFilter>('ALL');
   const [mobileTopbarOpen, setMobileTopbarOpen] = useState(false);
 
-  // Feature #3 (iOS Taptic Engine): Haptic Vibration + Organic Web Audio Clicks
-  const [tapticEnabled, setTapticEnabled] = useState<boolean>(() => loadTapticEnabled());
-  const tapticEnabledRef = useRef(tapticEnabled);
-  tapticEnabledRef.current = tapticEnabled;
+  // Feature #3 (iOS Taptic Engine & Focus Timer): Physical iOS Switch Haptics + Web Audio + Focus Timer
+  const [tapticMode, setTapticMode] = useState<TapticMode>(() => loadTapticMode());
+  const tapticModeRef = useRef(tapticMode);
+  tapticModeRef.current = tapticMode;
+  const tapticEnabled = tapticMode !== 'off';
+  const [tapticFocusDialogOpen, setTapticFocusDialogOpen] = useState(false);
+  const [activeDropCount, setActiveDropCount] = useState(0);
+  const [focusTimer, setFocusTimer] = useState<FocusTimerState>({
+    active: false,
+    running: false,
+    label: FOCUS_LABEL_OPTIONS[0],
+    durationSec: 25 * 60,
+    remainingSec: 25 * 60,
+  });
+
   const fireTaptic = useCallback((kind: TapticKind) => {
-    triggerTaptic(kind, tapticEnabledRef.current);
+    triggerTaptic(kind, tapticModeRef.current);
+  }, []);
+
+  const handleChangeTapticMode = useCallback((mode: TapticMode) => {
+    setTapticMode(mode);
+    saveTapticMode(mode);
+    if (mode !== 'off') {
+      triggerTaptic('toggle', mode);
+    }
   }, []);
 
   const handleToggleTaptic = useCallback(() => {
-    setTapticEnabled((prev) => {
-      const next = !prev;
-      saveTapticEnabled(next);
-      if (next) {
-        triggerTaptic('toggle', true);
+    setMobileTopbarOpen(false);
+    setTapticFocusDialogOpen(true);
+    triggerTaptic('tap', tapticModeRef.current);
+  }, []);
+
+  const handleSelectFocusPreset = useCallback((minutes: number) => {
+    const sec = Math.max(60, Math.round(minutes * 60));
+    setFocusTimer((prev) => ({
+      ...prev,
+      active: false,
+      running: false,
+      durationSec: sec,
+      remainingSec: sec,
+    }));
+  }, []);
+
+  const handleSelectFocusLabel = useCallback((label: string) => {
+    setFocusTimer((prev) => ({ ...prev, label }));
+  }, []);
+
+  const handleToggleFocusRunning = useCallback(() => {
+    triggerTaptic('toggle', tapticModeRef.current);
+    setFocusTimer((prev) => {
+      if (prev.running) {
+        return { ...prev, running: false, active: true };
       }
-      return next;
+      const nextRemaining = prev.remainingSec <= 0 ? prev.durationSec : prev.remainingSec;
+      return {
+        ...prev,
+        active: true,
+        running: true,
+        remainingSec: nextRemaining,
+      };
     });
   }, []);
+
+  const handleResetFocusTimer = useCallback(() => {
+    setFocusTimer((prev) => ({
+      ...prev,
+      active: false,
+      running: false,
+      remainingSec: prev.durationSec,
+    }));
+  }, []);
+
+  useEffect(() => {
+    if (!focusTimer.running) return;
+    const timer = window.setInterval(() => {
+      setFocusTimer((prev) => {
+        if (!prev.running) return prev;
+        if (prev.remainingSec <= 1) {
+          triggerTaptic('timer_done', tapticModeRef.current);
+          return {
+            ...prev,
+            active: true,
+            running: false,
+            remainingSec: 0,
+          };
+        }
+        return {
+          ...prev,
+          remainingSec: prev.remainingSec - 1,
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [focusTimer.running]);
+
+  const loadDropCount = useCallback(async () => {
+    try {
+      const items = await fetchDropItems();
+      setActiveDropCount(items.length);
+    } catch {
+      // Non-blocking badge count fetch
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDropCount();
+  }, [loadDropCount]);
 
   // Feature #2 (Biometric Privacy Lock): WebAuthn Face ID / Fingerprint + Cross-Device Cloud PIN
   const [privacyLockConfig, setPrivacyLockConfig] = useState<PrivacyLockConfig | null>(() =>
@@ -246,6 +341,7 @@ export const App: React.FC = () => {
   });
   const lastHiddenAtRef = useRef<number>(0);
   const sessionUnlockedRef = useRef<boolean>(false);
+  const unlockedAtMsRef = useRef<number>(Date.now());
 
   const syncPrivacyLockFromCloud = useCallback(async () => {
     const res = await fetchCloudPrivacyLockConfig();
@@ -256,7 +352,13 @@ export const App: React.FC = () => {
     savePrivacyLockConfig(merged);
     if (!merged?.enabled) {
       setIsAppLocked(false);
-    } else if (merged.lockOnStartup && !sessionUnlockedRef.current) {
+      return;
+    }
+    const forceLockMs = merged.forceLockAt ? Date.parse(merged.forceLockAt) : NaN;
+    const remotelyForced =
+      Number.isFinite(forceLockMs) && forceLockMs > unlockedAtMsRef.current;
+    if (remotelyForced || (merged.lockOnStartup && !sessionUnlockedRef.current)) {
+      sessionUnlockedRef.current = false;
       setIsAppLocked(true);
     }
   }, []);
@@ -265,15 +367,27 @@ export const App: React.FC = () => {
     void syncPrivacyLockFromCloud();
   }, [syncPrivacyLockFromCloud]);
 
+  useEffect(() => {
+    if (!privacyLockConfig?.enabled || isAppLocked) return;
+    const intervalId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void syncPrivacyLockFromCloud();
+      }
+    }, 45_000);
+    return () => window.clearInterval(intervalId);
+  }, [isAppLocked, privacyLockConfig?.enabled, syncPrivacyLockFromCloud]);
+
   const handleSavePrivacyConfig = useCallback(async (nextCfg: PrivacyLockConfig | null) => {
     setPrivacyLockConfig(nextCfg);
     savePrivacyLockConfig(nextCfg);
     if (!nextCfg?.enabled) {
       sessionUnlockedRef.current = true;
+      unlockedAtMsRef.current = Date.now();
       setIsAppLocked(false);
       await deleteCloudPrivacyLockConfig();
     } else {
       sessionUnlockedRef.current = true;
+      unlockedAtMsRef.current = Date.now();
       await pushCloudPrivacyLockConfig(nextCfg);
     }
   }, []);
@@ -305,11 +419,12 @@ export const App: React.FC = () => {
           setIsAppLocked(true);
         }
         lastHiddenAtRef.current = 0;
+        void syncPrivacyLockFromCloud();
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [privacyLockConfig, privacyLockDialogOpen]);
+  }, [privacyLockConfig, privacyLockDialogOpen, syncPrivacyLockFromCloud]);
 
   const navigateToView = useCallback(
     (target: HubView, forcedDir?: 'forward' | 'backward' | 'tab') => {
@@ -1672,26 +1787,43 @@ export const App: React.FC = () => {
   const todayQuranRecord = quranChecks[jakartaNow.isoDate] || {};
   const completedQuranTodayCount = QURAN_ROUTINES.filter((r) => Boolean(todayQuranRecord[r.id])).length;
 
+  const nextUpcomingAgenda = useMemo(
+    () => findNextUpcomingAgenda(calendarAgendas, jakartaNow.isoDate),
+    [calendarAgendas, jakartaNow.isoDate]
+  );
+
   const liveActivities = useMemo(
     () =>
       buildLiveActivities({
-        shiftCode: todayShiftInfo.code,
-        shiftTitle: todayMeta.title,
-        shiftHours: todayMeta.hours,
-        nextUp,
-        minuteOfDay: jakartaNow.minuteOfDay,
-        commuteWeather,
-        quranDoneCount: completedQuranTodayCount,
-        quranTotalCount: QURAN_ROUTINES.length,
+        focusTimer,
+        uptimeMonitors: uptimeItems.map((u) => {
+          const latencyMs = u.latest?.ms ?? u.avgMs ?? null;
+          const status: 'online' | 'slow' | 'offline' = !u.latest
+            ? 'online'
+            : !u.latest.ok
+              ? 'offline'
+              : u.latest.ms >= 1400
+                ? 'slow'
+                : 'online';
+          return {
+            id: u.id,
+            name: u.name,
+            status,
+            latencyMs,
+          };
+        }),
+        unreadHandoffCount: handoffItems.filter((h) => h.status === 'unread').length,
+        activeDropCount,
+        upcomingAgenda: nextUpcomingAgenda,
+        todayIso: jakartaNow.isoDate,
       }),
     [
-      commuteWeather,
-      completedQuranTodayCount,
-      jakartaNow.minuteOfDay,
-      nextUp,
-      todayMeta.hours,
-      todayMeta.title,
-      todayShiftInfo.code,
+      activeDropCount,
+      focusTimer,
+      handoffItems,
+      jakartaNow.isoDate,
+      nextUpcomingAgenda,
+      uptimeItems,
     ]
   );
 
@@ -1705,11 +1837,6 @@ export const App: React.FC = () => {
   const todayColleagueSummary = useMemo(
     () => pickTodayShiftColleagues(dataset, jakartaNow.isoDate, activeDutyShiftToday),
     [activeDutyShiftToday, dataset, jakartaNow.isoDate]
-  );
-
-  const nextUpcomingAgenda = useMemo(
-    () => findNextUpcomingAgenda(calendarAgendas, jakartaNow.isoDate),
-    [calendarAgendas, jakartaNow.isoDate]
   );
 
   const lockScreenWidgets = useMemo(
@@ -1745,12 +1872,24 @@ export const App: React.FC = () => {
 
   const handleLiveActivityAction = useCallback(
     (target: LiveActivityCtaTarget) => {
-      if (target === 'shift') {
+      if (target === 'open_focus_timer') {
+        setTapticFocusDialogOpen(true);
+      } else if (target === 'open_monitor') {
+        setUtilityTab('uptime');
+        navigateToView('home');
+        window.setTimeout(() => {
+          document.getElementById('utility-deck-section')?.scrollIntoView({ behavior: 'smooth' });
+        }, 90);
+      } else if (target === 'open_handoff') {
+        setUtilityTab('handoff');
+        navigateToView('home');
+        window.setTimeout(() => {
+          document.getElementById('utility-deck-section')?.scrollIntoView({ behavior: 'smooth' });
+        }, 90);
+      } else if (target === 'open_drop') {
+        setDropDialogOpen(true);
+      } else if (target === 'open_jadwal') {
         navigateToView('shift');
-      } else if (target === 'quran') {
-        navigateToView('quran');
-      } else if (target === 'weather') {
-        setWeatherDialogOpen(true);
       }
     },
     [navigateToView]
@@ -1785,6 +1924,7 @@ export const App: React.FC = () => {
         loadHandoffItems(),
         loadQuickLinks(),
         loadCalendarAgendas(),
+        loadDropCount(),
         syncPrivacyLockFromCloud(),
       ]);
       if (financeConfig) {
@@ -1803,6 +1943,7 @@ export const App: React.FC = () => {
     fireTaptic,
     isRefreshing,
     loadCalendarAgendas,
+    loadDropCount,
     loadHandoffItems,
     loadQuickLinks,
     loadUptimeStatus,
@@ -2118,8 +2259,8 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={handleToggleTaptic}
                 aria-pressed={tapticEnabled}
-                aria-label={tapticEnabled ? 'Taptic Engine aktif, ketuk untuk matikan' : 'Taptic Engine mati, ketuk untuk aktifkan'}
-                title={tapticEnabled ? 'Taptic Engine: Aktif (Getar & Klik)' : 'Taptic Engine: Mati'}
+                aria-label={`Taptic Engine (${tapticMode === 'all' ? 'Getar & Audio' : tapticMode === 'haptic_only' ? 'Hening / Getar Saja' : 'Mati'}) & Focus Timer`}
+                title="Pengaturan Taptic Engine & Focus Timer"
                 className="ios-round-btn"
               >
                 <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -2454,7 +2595,7 @@ export const App: React.FC = () => {
                       </span>
                     </button>
 
-                    {skyPickerOpen ? (
+                    <div className="ios-disclosure" hidden={!skyPickerOpen}>
                       <div
                         id="sky-atmosphere-picker"
                         role="group"
@@ -2473,7 +2614,7 @@ export const App: React.FC = () => {
                           </button>
                         ))}
                       </div>
-                    ) : null}
+                    </div>
                   </div>
                 </div>
 
@@ -2539,7 +2680,7 @@ export const App: React.FC = () => {
                       onClick={() => setWeatherDialogOpen(true)}
                       data-scene={commuteWeather.current.scene}
                       className="dh-weather-live-card"
-                      aria-label={`Radar Cuaca Pilangsari: ${commuteWeather.current.tempC}°C ${commuteWeather.current.condition}. Ketuk untuk melihat prakiraan 12 jam.`}
+                      aria-label={`Prakiraan Cuaca Pilangsari: ${commuteWeather.current.tempC}°C ${commuteWeather.current.condition}. Ketuk untuk melihat prakiraan 12 jam.`}
                     >
                       <div className="dh-weather-live-top">
                         <div className="dh-weather-now-left">
@@ -2549,7 +2690,7 @@ export const App: React.FC = () => {
                               Pilangsari Sekarang: {commuteWeather.current.tempC}°C • {commuteWeather.current.condition}
                             </div>
                             <div className="dh-weather-now-sub tabular">
-                              Angin {commuteWeather.current.windKmh} km/j • Kelembapan {commuteWeather.current.humidity}% • Ketuk untuk Radar 12 Jam
+                              Angin {commuteWeather.current.windKmh} km/j • Kelembapan {commuteWeather.current.humidity}% • Ketuk untuk Prakiraan 12 Jam
                             </div>
                           </div>
                         </div>
@@ -2579,7 +2720,7 @@ export const App: React.FC = () => {
                   ) : weatherLoading ? (
                     <div className="dh-weather-live-card" role="status" aria-live="polite">
                       <span className="dh-weather-now-sub">
-                        Memuat radar cuaca rute Pilangsari menuju WH-A...
+                        Memuat prakiraan cuaca rute Pilangsari menuju WH-A...
                       </span>
                     </div>
                   ) : null}
@@ -3811,7 +3952,23 @@ export const App: React.FC = () => {
 
       <DityaDropDialog
         open={dropDialogOpen}
-        onClose={() => setDropDialogOpen(false)}
+        onClose={() => {
+          setDropDialogOpen(false);
+          void loadDropCount();
+        }}
+      />
+
+      <TapticFocusDialog
+        open={tapticFocusDialogOpen}
+        onClose={() => setTapticFocusDialogOpen(false)}
+        tapticMode={tapticMode}
+        onChangeTapticMode={handleChangeTapticMode}
+        focusTimer={focusTimer}
+        onSelectFocusPreset={handleSelectFocusPreset}
+        onSelectFocusLabel={handleSelectFocusLabel}
+        onToggleFocusRunning={handleToggleFocusRunning}
+        onResetFocusTimer={handleResetFocusTimer}
+        onTriggerTaptic={fireTaptic}
       />
 
       <TelegramBotDialog
@@ -3850,6 +4007,7 @@ export const App: React.FC = () => {
           widgets={lockScreenWidgets}
           onUnlocked={() => {
             sessionUnlockedRef.current = true;
+            unlockedAtMsRef.current = Date.now();
             setIsAppLocked(false);
           }}
           onPasskeysUpdated={(nextPasskeys) => {
