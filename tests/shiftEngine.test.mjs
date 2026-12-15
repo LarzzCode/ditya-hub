@@ -52,8 +52,10 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'worker/index.js',
     'worker/rosterData.js',
     'src/App.tsx',
+    'src/main.tsx',
     'src/index.css',
     'src/lib/shiftEngine.ts',
+    'src/lib/publicWarehouseEngine.ts',
     'src/lib/scheduleParser.ts',
     'src/lib/ecosystemData.ts',
     'src/lib/commuteWeather.ts',
@@ -95,6 +97,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/EcosystemWebWidgets.tsx',
     'src/components/ShiftHeroWidget.tsx',
     'src/components/IosShiftMonthCalendar.tsx',
+    'src/components/PublicWarehousePortal.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -109,7 +112,9 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
 test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
   const srcFiles = [
     'src/App.tsx',
+    'src/main.tsx',
     'src/lib/shiftEngine.ts',
+    'src/lib/publicWarehouseEngine.ts',
     'src/lib/ecosystemData.ts',
     'src/lib/commuteWeather.ts',
     'src/lib/spotlightEngine.ts',
@@ -149,6 +154,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/EcosystemWebWidgets.tsx',
     'src/components/ShiftHeroWidget.tsx',
     'src/components/IosShiftMonthCalendar.tsx',
+    'src/components/PublicWarehousePortal.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -2810,6 +2816,240 @@ test('Worker Ditya AirDrop Pro supports multi-format binary files, 3d/pinned TTL
     const laterJson = await laterRes.json();
     assert.equal(laterJson.items.length, 2);
     assert.ok(laterJson.items.every((i) => i.pinned === true));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Public Warehouse Portal engine and route isolation protect private modules', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-jwh-'));
+  try {
+    await transpileTsToTempDir(
+      [
+        'src/lib/shiftEngine.ts',
+        'src/data/defaultScheduleCsv.ts',
+        'src/lib/scheduleParser.ts',
+        'src/lib/publicWarehouseEngine.ts',
+      ],
+      tmpDir
+    );
+    const engine = await import(pathToFileURL(path.join(tmpDir, 'publicWarehouseEngine.mjs')).href);
+    const parser = await import(pathToFileURL(path.join(tmpDir, 'scheduleParser.mjs')).href);
+    const csvMod = await import(pathToFileURL(path.join(tmpDir, 'defaultScheduleCsv.mjs')).href);
+
+    assert.equal(engine.isPublicWarehouseRoute('/jadwal-wh'), true);
+    assert.equal(engine.isPublicWarehouseRoute('/jadwal-wh/'), true);
+    assert.equal(engine.isPublicWarehouseRoute('/JADWAL-WH'), true);
+    assert.equal(engine.isPublicWarehouseRoute('/'), false);
+    assert.equal(engine.isPublicWarehouseRoute('/jadwal'), false);
+
+    // Duty shift active calculation across Shift 1, 2, 3, and past-midnight Shift 3
+    const s1 = engine.getActiveDutyShiftInfo(8 * 60 + 30);
+    assert.equal(s1.activeShift, '1');
+    assert.equal(s1.nextShift, '2');
+    assert.equal(s1.usesPreviousCalendarDateForNightShift, false);
+
+    const s2 = engine.getActiveDutyShiftInfo(16 * 60);
+    assert.equal(s2.activeShift, '2');
+    assert.equal(s2.nextShift, '3');
+
+    const s3Late = engine.getActiveDutyShiftInfo(23 * 60 + 15);
+    assert.equal(s3Late.activeShift, '3');
+    assert.equal(s3Late.usesPreviousCalendarDateForNightShift, false);
+
+    const s3AfterMidnight = engine.getActiveDutyShiftInfo(2 * 60 + 30);
+    assert.equal(s3AfterMidnight.activeShift, '3');
+    assert.equal(s3AfterMidnight.usesPreviousCalendarDateForNightShift, true);
+
+    // Parse full 121-person schedule and verify headcounts, filter, matrix, and spotlight
+    const ds = parser.parseDelimitedSchedule(csvMod.DEFAULT_SCHEDULE_CSV, csvMod.DEFAULT_SCHEDULE_LABEL);
+    assert.equal(ds.people.length, 121);
+
+    const counts = engine.computeDailyShiftHeadcounts(ds, '2026-12-04', 'SEMUA');
+    assert.equal(counts.total, 121);
+    assert.equal(counts.s1 + counts.s2 + counts.s3 + counts.off + counts.mid, 121);
+
+    const erlan = ds.people.find((p) => p.name === 'Erlan');
+    assert.ok(erlan);
+    const filtered = engine.filterPublicPersonnel(ds, {
+      dateIso: '2026-12-04',
+      warehouseTab: 'WH-A',
+      groupFilter: 'Group A',
+      pinnedPersonId: erlan.id,
+    });
+    assert.ok(filtered.length >= 6);
+    assert.equal(filtered[0].person.id, erlan.id);
+    assert.equal(filtered[0].isPinned, true);
+
+    const matrix = engine.buildWarehouseGroupMatrix(ds, '2026-12-04', 10);
+    assert.equal(matrix.dates.length, 10);
+    assert.equal(matrix.whA.length, 4);
+    assert.equal(matrix.whCe.length, 4);
+    assert.equal(matrix.whA[0].group, 'Group A');
+    assert.equal(matrix.whCe[0].group, 'Group E');
+
+    const spotlight = engine.buildPersonSpotlightModel(ds, erlan, '2026-12-04');
+    assert.equal(spotlight.sevenDayStrip.length, 7);
+    assert.equal(spotlight.todayCode, '1');
+    assert.equal(spotlight.nextOffIso, '2026-12-06');
+    assert.equal(spotlight.daysUntilOff, 2);
+
+    // Static isolation checks: /jadwal-wh never touches private endpoints or private branding, and R-10 <= 2
+    const mainSrc = fs.readFileSync(path.join(root, 'src/main.tsx'), 'utf8');
+    const portalSrc = fs.readFileSync(path.join(root, 'src/components/PublicWarehousePortal.tsx'), 'utf8');
+    const cssSrc = fs.readFileSync(path.join(root, 'src/index.css'), 'utf8');
+
+    assert.ok(mainSrc.includes('isPublicWarehouseRoute'));
+    assert.ok(mainSrc.includes('PublicWarehousePortal'));
+    assert.ok(portalSrc.includes('Dirancang &amp; Dibangun oleh Ditya'));
+    for (const privateToken of [
+      '/api/privacy-lock',
+      '/api/quran-sync',
+      '/api/drop',
+      '/api/handoff',
+      '/api/uptime',
+      'lar-finance',
+    ]) {
+      assert.equal(portalSrc.includes(privateToken), false, `Portal leaked private token: ${privateToken}`);
+    }
+    const backdropMatches = cssSrc.match(/backdrop-filter\s*:/g) || [];
+    // Total includes standard + -webkit- properties; ensure max 4 lines (2 rules) matching baseline
+    assert.ok(backdropMatches.length <= 4, `Expected max 2 backdrop-filter rules (4 lines), got ${backdropMatches.length}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Worker /api/public-roster enforces PIN write guard and sanitizes public dataset', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-pub-worker-'));
+  try {
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    const kvMap = new Map();
+    const pinSalt = 'abcdef0123456789';
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(`${pinSalt}:2468`)
+    );
+    const pinHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    kvMap.set(
+      'ditya_privacy_lock_v1',
+      JSON.stringify({ enabled: true, pinHash, pinSalt, pinLength: 4 })
+    );
+
+    const mockEnv = {
+      DITYA_SYNC_KV: {
+        async get(key, type) {
+          const val = kvMap.get(key);
+          if (val === undefined) return null;
+          return type === 'json' ? JSON.parse(val) : val;
+        },
+        async put(key, val) {
+          kvMap.set(key, val);
+        },
+        async delete(key) {
+          kvMap.delete(key);
+        },
+      },
+    };
+
+    const getEmpty = await workerMod.handlePublicRosterRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/public-roster'),
+      mockEnv
+    );
+    assert.equal(getEmpty.status, 200);
+    assert.equal((await getEmpty.json()).dataset, null);
+
+    const sampleDataset = {
+      label: 'Jadwal Januari 2027',
+      dates: ['2027-01-01', '2027-01-02'],
+      secretAdminKey: 'should-strip',
+      people: [
+        {
+          id: 'p-1',
+          no: '1',
+          position: 'Admin WH',
+          roleGroup: 'Admin WH',
+          name: 'Erlan',
+          source: 'External',
+          company: 'Linc Contract',
+          warehouse: 'WH-A',
+          group: 'Group A',
+          salary: 9999999,
+          shifts: { '2027-01-01': '1', '2027-01-02': 'OFF' },
+        },
+      ],
+    };
+
+    // Wrong PIN -> 401
+    const unauthPost = await workerMod.handlePublicRosterRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/public-roster', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: '0000', dataset: sampleDataset }),
+      }),
+      mockEnv
+    );
+    assert.equal(unauthPost.status, 401);
+
+    // Valid PIN -> 200 and private properties stripped
+    const okPost = await workerMod.handlePublicRosterRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/public-roster', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: '2468', dataset: sampleDataset }),
+      }),
+      mockEnv,
+      1797400000000
+    );
+    assert.equal(okPost.status, 200);
+    const okJson = await okPost.json();
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.dataset.secretAdminKey, undefined);
+    assert.equal(okJson.dataset.people[0].salary, undefined);
+    assert.equal(okJson.dataset.people[0].shifts['2027-01-01'], '1');
+
+    // Public GET returns sanitized dataset without needing PIN
+    const getPopulated = await workerMod.handlePublicRosterRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/public-roster'),
+      mockEnv
+    );
+    assert.equal(getPopulated.status, 200);
+    const popJson = await getPopulated.json();
+    assert.equal(popJson.dataset.label, 'Jadwal Januari 2027');
+    assert.equal(popJson.dataset.people[0].name, 'Erlan');
+
+    // DELETE requires valid PIN
+    const badDel = await workerMod.handlePublicRosterRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/public-roster', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: '9999' }),
+      }),
+      mockEnv
+    );
+    assert.equal(badDel.status, 401);
+
+    const okDel = await workerMod.handlePublicRosterRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/public-roster', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: '2468' }),
+      }),
+      mockEnv
+    );
+    assert.equal(okDel.status, 200);
+    assert.equal((await okDel.json()).dataset, null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

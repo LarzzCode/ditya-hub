@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SCHEDULE_CSV, DEFAULT_SCHEDULE_LABEL } from './data/defaultScheduleCsv';
 import { parseDelimitedSchedule } from './lib/scheduleParser';
+import { PUBLIC_PORTAL_PATH } from './lib/publicWarehouseEngine';
 import {
   OWNER_GROUP,
   ROLE_ORDER,
@@ -1457,6 +1458,7 @@ export const App: React.FC = () => {
   const [utilityTab, setUtilityTab] = useState<UtilityDeckTab>('uptime');
   const [telegramDialogOpen, setTelegramDialogOpen] = useState(false);
   const [overlapDialogOpen, setOverlapDialogOpen] = useState(false);
+  const [portalLinkCopied, setPortalLinkCopied] = useState(false);
   const [standbyOpen, setStandbyOpen] = useState(false);
   const [quickLinks, setQuickLinks] = useState<QuickLinkItem[]>([]);
   const [quickLinksLoading, setQuickLinksLoading] = useState(false);
@@ -2839,6 +2841,28 @@ export const App: React.FC = () => {
                     >
                       Cek Libur Bareng
                     </button>
+                    <a
+                      href={PUBLIC_PORTAL_PATH}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="dh-btn"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      Portal /jadwal-wh
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fireTaptic('success');
+                        const target = `${window.location.origin}${PUBLIC_PORTAL_PATH}`;
+                        void navigator.clipboard?.writeText(target).catch(() => {});
+                        setPortalLinkCopied(true);
+                        window.setTimeout(() => setPortalLinkCopied(false), 2000);
+                      }}
+                      className="dh-btn"
+                    >
+                      {portalLinkCopied ? 'Link WH Disalin' : 'Salin Link WH'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => setShareDialogOpen(true)}
@@ -3846,6 +3870,7 @@ export const App: React.FC = () => {
         open={importDialogOpen}
         onClose={() => setImportDialogOpen(false)}
         currentLabel={dataset.label}
+        activeDataset={dataset}
         isCustomSchedule={Boolean(customDataset)}
         onImportSuccess={(nextDataset) => {
           setCustomDataset(nextDataset);

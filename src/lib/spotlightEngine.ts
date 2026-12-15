@@ -425,6 +425,16 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
     });
   }
 
+  if (/(portal|publik|jadwal-wh|rekan|share link|kirim jadwal wh)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'nav-public-wh-portal',
+      title: 'Buka Portal Publik Jadwal WH (/jadwal-wh)',
+      subtitle: 'Tampilan baca-saja untuk seluruh rekan WH-A & WH-CE tanpa Kunci Privasi',
+      badge: 'Portal WH',
+      action: { type: 'external_url', url: '/jadwal-wh' },
+    });
+  }
+
   if (q.includes('tool')) {
     addUnique(results, seen, {
       id: 'nav-tools',

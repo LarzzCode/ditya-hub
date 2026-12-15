@@ -35,6 +35,10 @@ const PASSKEY_CHALLENGE_KV_PREFIX = 'ditya_pk_chal_';
 const MAX_STORED_PASSKEYS = 8;
 const MAX_SENTINEL_EVENTS = 25;
 const AGENDAS_KV_KEY = 'ditya_calendar_agendas_v1';
+const PUBLIC_ROSTER_KV_KEY = 'ditya_public_roster_v1';
+const VALID_PUBLIC_SHIFT_CODES = new Set(['1', '2', '3', 'OFF', 'MID', 'BACKUP', '']);
+const VALID_PUBLIC_WAREHOUSES = new Set(['WH-A', 'WH-CE', 'All']);
+const VALID_PUBLIC_ROLE_GROUPS = new Set(['Manajemen', 'Admin WH', 'Checker', 'Picker', 'Operator']);
 const TG_WEBHOOK_SCHEMA_KV_KEY = 'ditya_tg_wh_schema_v2';
 const MAX_CALENDAR_AGENDAS = 60;
 const VALID_AGENDA_CATEGORIES = new Set(['Kuliah UT', 'Kerja WH', 'Keuangan', 'Pribadi']);
@@ -2459,6 +2463,188 @@ export async function handleAgendasRequest(request, env, nowMs = Date.now()) {
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+export function sanitizePublicRosterPayload(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+  const rawDates = Array.isArray(raw.dates) ? raw.dates : [];
+  const cleanDatesSet = new Set();
+  for (const entry of rawDates) {
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.trim();
+    if (isIsoDate(trimmed)) cleanDatesSet.add(trimmed);
+  }
+  const dates = Array.from(cleanDatesSet).sort();
+  if (dates.length === 0 || dates.length > 95) return null;
+
+  const rawPeople = Array.isArray(raw.people) ? raw.people : [];
+  if (rawPeople.length === 0 || rawPeople.length > 250) return null;
+
+  const labelRaw = typeof raw.label === 'string' ? raw.label.trim().slice(0, 80) : '';
+  const label = labelRaw || 'Jadwal WH Linc Group';
+
+  const people = [];
+  const seenIds = new Set();
+  for (let i = 0; i < rawPeople.length; i += 1) {
+    const item = rawPeople[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const name = typeof item.name === 'string' ? item.name.trim().slice(0, 80) : '';
+    if (!name) continue;
+
+    let id =
+      typeof item.id === 'string' && item.id.trim()
+        ? item.id.trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80)
+        : `p-${i + 1}`;
+    if (!id) id = `p-${i + 1}`;
+    if (seenIds.has(id)) {
+      id = `${id.slice(0, 70)}-${i + 1}`;
+    }
+    seenIds.add(id);
+
+    const noNum = Number.parseInt(String(item.no ?? i + 1), 10);
+    const no =
+      Number.isFinite(noNum) && noNum >= 1 && noNum <= 999 ? String(noNum) : String(i + 1);
+    const position =
+      typeof item.position === 'string' && item.position.trim()
+        ? item.position.trim().slice(0, 48)
+        : 'Staff WH';
+    const roleGroup = VALID_PUBLIC_ROLE_GROUPS.has(item.roleGroup) ? item.roleGroup : 'Operator';
+    const source = typeof item.source === 'string' ? item.source.trim().slice(0, 60) : '';
+    const company = typeof item.company === 'string' ? item.company.trim().slice(0, 60) : '';
+    const warehouse = VALID_PUBLIC_WAREHOUSES.has(item.warehouse) ? item.warehouse : 'WH-A';
+    const group =
+      typeof item.group === 'string' && item.group.trim()
+        ? item.group.trim().slice(0, 24)
+        : 'Non';
+
+    const rawShifts = item.shifts && typeof item.shifts === 'object' ? item.shifts : {};
+    const shifts = {};
+    for (const iso of dates) {
+      const candidate = typeof rawShifts[iso] === 'string' ? rawShifts[iso].trim().toUpperCase() : '';
+      const normalized =
+        candidate === 'S1' || candidate === 'SHIFT 1'
+          ? '1'
+          : candidate === 'S2' || candidate === 'SHIFT 2'
+            ? '2'
+            : candidate === 'S3' || candidate === 'SHIFT 3'
+              ? '3'
+              : candidate === 'LIBUR' || candidate === 'L'
+                ? 'OFF'
+                : candidate;
+      if (VALID_PUBLIC_SHIFT_CODES.has(normalized) && normalized) {
+        shifts[iso] = normalized;
+      }
+    }
+
+    people.push({
+      id,
+      no,
+      position,
+      roleGroup,
+      name,
+      source,
+      company,
+      warehouse,
+      group,
+      shifts,
+    });
+  }
+
+  if (people.length === 0) return null;
+
+  const updatedAt =
+    typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
+      ? raw.updatedAt.trim().slice(0, 40)
+      : '';
+
+  return {
+    label,
+    dates,
+    people,
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+export async function handlePublicRosterRequest(request, env, nowMs = Date.now()) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  if (request.method === 'GET') {
+    const rawStored = await env.DITYA_SYNC_KV.get(PUBLIC_ROSTER_KV_KEY, 'json');
+    const dataset = sanitizePublicRosterPayload(rawStored);
+    return jsonResponse({ dataset }, 200, request);
+  }
+
+  if (request.method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    const storedLock = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json');
+    if (storedLock && storedLock.enabled === true) {
+      const authorized = await verifyServerPinAuthorization(body?.pin, storedLock);
+      if (!authorized) {
+        return jsonResponse(
+          { error: 'PIN Privasi tidak valid untuk memperbarui Portal Publik.' },
+          401,
+          request
+        );
+      }
+    }
+
+    const sanitized = sanitizePublicRosterPayload(body?.dataset);
+    if (!sanitized) {
+      return jsonResponse({ error: 'Format dataset jadwal tidak valid.' }, 400, request);
+    }
+
+    const saved = {
+      ...sanitized,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    await env.DITYA_SYNC_KV.put(PUBLIC_ROSTER_KV_KEY, JSON.stringify(saved));
+    return jsonResponse({ ok: true, dataset: saved }, 200, request);
+  }
+
+  if (request.method === 'DELETE') {
+    const body = await request.json().catch(() => ({}));
+    const storedLock = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json');
+    if (storedLock && storedLock.enabled === true) {
+      const authorized = await verifyServerPinAuthorization(body?.pin, storedLock);
+      if (!authorized) {
+        return jsonResponse(
+          { error: 'PIN Privasi tidak valid untuk mereset Portal Publik.' },
+          401,
+          request
+        );
+      }
+    }
+
+    if (typeof env.DITYA_SYNC_KV.delete === 'function') {
+      await env.DITYA_SYNC_KV.delete(PUBLIC_ROSTER_KV_KEY);
+    } else {
+      await env.DITYA_SYNC_KV.put(PUBLIC_ROSTER_KV_KEY, JSON.stringify(null));
+    }
+    return jsonResponse({ ok: true, dataset: null }, 200, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
 function appendTeamSummaryLines(lines, shiftCode, teammates) {
   if (shiftCode !== '1' && shiftCode !== '2' && shiftCode !== '3') return;
   if (!teammates) return;
@@ -4465,6 +4651,9 @@ export default {
     }
     if (url.pathname === '/api/agendas') {
       return handleAgendasRequest(request, env);
+    }
+    if (url.pathname === '/api/public-roster') {
+      return handlePublicRosterRequest(request, env);
     }
     if (url.pathname === '/api/telegram-briefing') {
       return handleTelegramBriefingRequest(request, env);

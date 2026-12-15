@@ -2,11 +2,15 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import 'webauthn-polyfills';
 import App from './App';
+import { PublicWarehousePortal } from './components/PublicWarehousePortal';
+import { isPublicWarehouseRoute } from './lib/publicWarehouseEngine';
 import './index.css';
+
+const isPublicPortal = isPublicWarehouseRoute(window.location.pathname);
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    {isPublicPortal ? <PublicWarehousePortal /> : <App />}
   </React.StrictMode>
 );
 
