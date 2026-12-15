@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ditya-hub-v30';
+const CACHE_NAME = 'ditya-hub-v31';
 const APP_SHELL = [
   '/',
   '/index.html',

@@ -2154,6 +2154,123 @@ li {
   block-size: 184px;
 }
 
+/* Ditya AirDrop Pro: Multi-file Queue, Monogram Badges, Native Progress & PDF Frame */
+.dh-drop-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.dh-drop-queue-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.52rem 0.65rem;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.dh-drop-monogram {
+  inline-size: 40px;
+  block-size: 40px;
+  border-radius: 11px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #FFFFFF;
+  background: #1D4ED8;
+}
+
+.dh-drop-monogram[data-cat="pdf"] {
+  background: #B91C1C;
+}
+
+.dh-drop-monogram[data-cat="spreadsheet"] {
+  background: #166534;
+}
+
+.dh-drop-monogram[data-cat="document"] {
+  background: #1D4ED8;
+}
+
+.dh-drop-monogram[data-cat="archive"] {
+  background: #6D28D9;
+}
+
+.dh-drop-monogram[data-cat="image"] {
+  background: #0F766E;
+}
+
+.dh-drop-file-card {
+  display: flex;
+  align-items: center;
+  gap: 0.72rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 13px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.dh-drop-progress-wrap {
+  padding: 0.68rem 0.8rem;
+  border-radius: 13px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-control);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.dh-drop-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.79rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+progress.dh-drop-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  inline-size: 100%;
+  block-size: 8px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  accent-color: var(--cobalt-solid);
+}
+
+progress.dh-drop-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.dh-drop-progress::-webkit-progress-value {
+  background: var(--cobalt-solid);
+  border-radius: 999px;
+  transition: inline-size 200ms ease;
+}
+
+progress.dh-drop-progress::-moz-progress-bar {
+  background: var(--cobalt-solid);
+  border-radius: 999px;
+}
+
+.dh-drop-pdf-frame {
+  inline-size: 100%;
+  block-size: clamp(240px, 44vh, 380px);
+  border-radius: 12px;
+  border: 1px solid var(--border-control);
+  background: #FFFFFF;
+}
+
 /* Feature #6: Cross-Device Quick Links Board */
 .dh-quicklinks-card {
   margin-block-start: 1rem;

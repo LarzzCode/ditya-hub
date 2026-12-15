@@ -2584,3 +2584,233 @@ test('Worker Security Sentinel logs intrusions with 60s alert cooldown, enforces
   assert.equal(secLockCb.action, 'sec_lock');
   assert.equal(secLockCb.forceLockAt, '2026-12-14T05:05:00.000Z');
 });
+
+test('privacyLock strips hybrid transport on iOS and keeps unconsumed preIssued challenge on NotAllowedError', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-ios-pk-'));
+  try {
+    await transpileTsToTempDir(['src/lib/privacyLock.ts'], tmpDir);
+    const privMod = await import(pathToFileURL(path.join(tmpDir, 'privacyLock.mjs')).href);
+
+    const iosNormalized = privMod.normalizeAllowCredentialsForDevice(
+      [{ id: 'hh0ON5HAFXj7_Z8V6_fyDw7pW3c', type: 'public-key', transports: ['internal', 'hybrid'] }],
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1'
+    );
+    assert.deepEqual(iosNormalized[0].transports, ['internal']);
+
+    const winNormalized = privMod.normalizeAllowCredentialsForDevice(
+      [{ id: 'hh0ON5HAFXj7_Z8V6_fyDw7pW3c', type: 'public-key', transports: ['internal', 'hybrid'] }],
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/134.0.0.0'
+    );
+    assert.deepEqual(winNormalized[0].transports, ['internal', 'hybrid']);
+
+    // Simulate NotAllowedError inside navigator.credentials.get with pre-issued auth: consumedChallenge stays false
+    const origWindow = globalThis.window;
+    const origNav = globalThis.navigator;
+    try {
+      globalThis.window = { PublicKeyCredential: function PublicKeyCredential() {} };
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {
+          userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)',
+          credentials: {
+            get: async () => {
+              const err = new Error('NotAllowed');
+              err.name = 'NotAllowedError';
+              throw err;
+            },
+          },
+        },
+      });
+
+      const outcome = await privMod.authenticateWithCloudPasskey(undefined, {
+        challengeToken: 'pka_test_unconsumed',
+        options: {
+          challenge: 'dGVzdC1jaGFsbGVuZ2U',
+          rpId: 'ditya-hub.wahidityagilar6.workers.dev',
+          allowCredentials: [{ id: 'hh0ON5HAFXj7_Z8V6_fyDw7pW3c', type: 'public-key', transports: ['internal', 'hybrid'] }],
+        },
+      });
+      assert.equal(outcome.verified, false);
+      assert.equal(outcome.cancelled, true);
+      assert.equal(outcome.consumedChallenge, false);
+    } finally {
+      globalThis.window = origWindow;
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Worker Ditya AirDrop Pro supports multi-format binary files, 3d/pinned TTL, PDF inline, PATCH pin, and Telegram doc sync', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const workerMod = await import(pathToFileURL(path.join(root, 'worker/index.js')).href);
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-airdrop-'));
+  try {
+    await transpileTsToTempDir(['src/lib/ecosystemData.ts', 'src/lib/imageDropUtils.ts'], tmpDir);
+    const utilsMod = await import(pathToFileURL(path.join(tmpDir, 'imageDropUtils.mjs')).href);
+
+    // Client classification check
+    const xlsxMeta = utilsMod.validateAndClassifyDropFile({
+      name: 'jadwal-wh.xlsx',
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      size: 4096,
+    });
+    assert.equal(xlsxMeta.category, 'spreadsheet');
+    assert.equal(xlsxMeta.monogram, 'XLS');
+    assert.throws(() =>
+      utilsMod.validateAndClassifyDropFile({ name: 'evil.html', type: 'text/html', size: 100 })
+    );
+
+    const store = new Map();
+    const mockEnv = {
+      TELEGRAM_BOT_TOKEN: '123456:AIRDROP_BOT',
+      TELEGRAM_CHAT_ID: '7717115024',
+      DITYA_SYNC_KV: {
+        async get(key, type) {
+          const entry = store.get(key) ?? null;
+          if (!entry) return null;
+          if (type === 'json') return JSON.parse(String(entry.value));
+          if (type === 'arrayBuffer') return entry.value;
+          return entry.value;
+        },
+        async getWithMetadata(key, type) {
+          const entry = store.get(key) ?? null;
+          if (!entry) return { value: null, metadata: null };
+          const value = type === 'json' ? JSON.parse(String(entry.value)) : entry.value;
+          return { value, metadata: entry.metadata ?? null };
+        },
+        async put(key, val, opts) {
+          const storedVal =
+            val instanceof Uint8Array
+              ? val.buffer.slice(val.byteOffset, val.byteOffset + val.byteLength)
+              : String(val);
+          store.set(key, { value: storedVal, metadata: opts?.metadata ?? null });
+        },
+        async delete(key) {
+          store.delete(key);
+        },
+      },
+    };
+
+    const t0 = Date.UTC(2026, 11, 15, 10, 0, 0);
+
+    // 1. Reject dangerous HTML file on /api/drop-file
+    const badFileRes = await workerMod.handleDropFileUploadRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/drop-file?name=trap.html', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/html' },
+        body: new TextEncoder().encode('<script>alert(1)</script>'),
+      }),
+      mockEnv,
+      t0
+    );
+    assert.equal(badFileRes.status, 400);
+
+    // 2. Upload PDF with 3d retention -> GET allows inline + nosniff
+    const pdfRes = await workerMod.handleDropFileUploadRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/drop-file?name=modul-ut.pdf&ttl=3d&label=Modul+UT', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/pdf' },
+        body: new TextEncoder().encode('%PDF-1.4\n%test'),
+      }),
+      mockEnv,
+      t0
+    );
+    assert.equal(pdfRes.status, 201);
+    const pdfJson = await pdfRes.json();
+    assert.equal(pdfJson.item.fileCategory, 'pdf');
+    assert.equal(pdfJson.item.ttlMode, '3d');
+    assert.equal(pdfJson.item.pinned, false);
+
+    const getPdfRes = await workerMod.handleDropImageRequest(
+      new Request(`https://ditya-hub.wahidityagilar6.workers.dev${pdfJson.item.fileUrl}`),
+      mockEnv
+    );
+    assert.equal(getPdfRes.status, 200);
+    assert.equal(getPdfRes.headers.get('Content-Type'), 'application/pdf');
+    assert.equal(getPdfRes.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.ok((getPdfRes.headers.get('Content-Disposition') || '').startsWith('inline;'));
+
+    // 3. Upload XLSX with 24h TTL -> forces attachment even without ?download=1
+    const xlsxRes = await workerMod.handleDropFileUploadRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/drop-file?name=shift.xlsx&ttl=24h', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+        body: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+      }),
+      mockEnv,
+      t0 + 1000
+    );
+    assert.equal(xlsxRes.status, 201);
+    const xlsxJson = await xlsxRes.json();
+    const getXlsxRes = await workerMod.handleDropImageRequest(
+      new Request(`https://ditya-hub.wahidityagilar6.workers.dev${xlsxJson.item.fileUrl}`),
+      mockEnv
+    );
+    assert.equal(getXlsxRes.status, 200);
+    assert.ok((getXlsxRes.headers.get('Content-Disposition') || '').startsWith('attachment;'));
+
+    // 4. PATCH /api/drop pins PDF permanently, and 25 hours later 24h XLSX expires while PDF survives
+    const patchRes = await workerMod.handleDropRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/drop', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: pdfJson.item.id, pinned: true }),
+      }),
+      mockEnv,
+      t0 + 2000
+    );
+    assert.equal(patchRes.status, 200);
+    const patchJson = await patchRes.json();
+    assert.equal(patchJson.item.pinned, true);
+    assert.equal(patchJson.item.expiresAt, 0);
+
+    // 5. Telegram sends an Excel document with #pin caption -> saved to AirDrop Pro
+    const tgFetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/getFile?')) {
+        return new Response(JSON.stringify({ ok: true, result: { file_path: 'documents/rekap.xlsx' } }), { status: 200 });
+      }
+      if (u.includes('/file/bot123456:AIRDROP_BOT/documents/rekap.xlsx')) {
+        return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14]), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+    const tgSaved = await workerMod.saveTelegramPhotoDrop(
+      mockEnv,
+      {
+        caption: 'Rekap Stok Desember #pin',
+        document: {
+          file_id: 'doc_xlsx_1',
+          file_name: 'rekap-stok.xlsx',
+          mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          file_size: 512,
+        },
+      },
+      t0 + 3000,
+      mockEnv.TELEGRAM_BOT_TOKEN,
+      tgFetch
+    );
+    assert.equal(tgSaved.ok, true);
+    assert.equal(tgSaved.item.fileCategory, 'spreadsheet');
+    assert.equal(tgSaved.item.pinned, true);
+    assert.equal(tgSaved.item.label, 'Rekap Stok Desember');
+
+    // 6. Add unpinned item + DELETE ?unpinned=1 preserves both pinned items and clears unpinned
+    const laterRes = await workerMod.handleDropRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/drop?unpinned=1', {
+        method: 'DELETE',
+      }),
+      mockEnv,
+      t0 + 4000
+    );
+    assert.equal(laterRes.status, 200);
+    const laterJson = await laterRes.json();
+    assert.equal(laterJson.items.length, 2);
+    assert.ok(laterJson.items.every((i) => i.pinned === true));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1,19 +1,27 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { IosSwitch } from './IosSwitch';
 import { NativeDialog } from './NativeDialog';
 import {
   clearAllDropItems,
+  clearTemporaryDropItems,
   createDropItem,
   deleteDropItem,
   extractFirstHttpUrl,
   fetchDropItems,
+  togglePinDropItem,
+  uploadDropBinaryFile,
   type DityaDropItem,
+  type DropTtlMode,
 } from '../lib/ecosystemData';
 import {
+  AIRDROP_ACCEPT_STRING,
   buildDropQrPayload,
   compressImageForDrop,
   formatFileSize,
   generateQrDataUrl,
-  type PreparedDropImage,
+  getDropFileMonogram,
+  validateAndClassifyDropFile,
+  type DropFileClassification,
 } from '../lib/imageDropUtils';
 
 interface DityaDropDialogProps {
@@ -21,11 +29,36 @@ interface DityaDropDialogProps {
   onClose: () => void;
 }
 
-function formatRemainingHours(expiresAt: number): string {
-  const diffMs = Math.max(0, expiresAt - Date.now());
-  const hrs = Math.ceil(diffMs / 3_600_000);
-  if (hrs <= 1) return 'Kurang dari 1 jam lagi';
-  return `Berlaku ${hrs} jam lagi`;
+interface QueuedDropFile {
+  id: string;
+  file: File;
+  info: DropFileClassification;
+  previewUrl?: string;
+}
+
+type DropFilterTab = 'all' | 'pinned' | 'documents' | 'media_text';
+
+const MAX_QUEUE_FILES = 5;
+
+const TTL_OPTIONS: ReadonlyArray<{ mode: DropTtlMode; label: string }> = [
+  { mode: '24h', label: '24 Jam' },
+  { mode: '3d', label: '3 Hari' },
+  { mode: 'pinned', label: 'Pin Permanen' },
+];
+
+function formatRetentionRemaining(item: DityaDropItem): string {
+  if (item.pinned || item.ttlMode === 'pinned' || item.expiresAt === 0) {
+    return 'Pin Permanen';
+  }
+  const diffMs = Math.max(0, item.expiresAt - Date.now());
+  const totalHours = Math.ceil(diffMs / 3_600_000);
+  if (totalHours <= 1) return 'Kurang dari 1 jam lagi';
+  if (totalHours > 24) {
+    const days = Math.floor(totalHours / 24);
+    const remHrs = totalHours % 24;
+    return remHrs > 0 ? `Berlaku ${days} hr ${remHrs} jam` : `Berlaku ${days} hari`;
+  }
+  return `Berlaku ${totalHours} jam lagi`;
 }
 
 function formatCreatedWib(iso: string): string {
@@ -47,21 +80,40 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
 
   const [label, setLabel] = useState('');
   const [content, setContent] = useState('');
-  const [attachedImage, setAttachedImage] = useState<PreparedDropImage | null>(null);
-  const [compressingImage, setCompressingImage] = useState(false);
+  const [ttlMode, setTtlMode] = useState<DropTtlMode>('24h');
+  const [autoCompressPhotos, setAutoCompressPhotos] = useState(true);
+  const [queuedFiles, setQueuedFiles] = useState<QueuedDropFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
 
+  const [filterTab, setFilterTab] = useState<DropFilterTab>('all');
   const [items, setItems] = useState<DityaDropItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{
+    index: number;
+    total: number;
+    fileName: string;
+    pct: number;
+  } | null>(null);
 
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [pinBusyId, setPinBusyId] = useState<string | null>(null);
+
+  const [openPdfId, setOpenPdfId] = useState<string | null>(null);
   const [openQrId, setOpenQrId] = useState<string | null>(null);
   const [qrDataUrls, setQrDataUrls] = useState<Record<string, string>>({});
   const [qrLoadingId, setQrLoadingId] = useState<string | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
+
+  const revokeQueuePreviews = useCallback((list: QueuedDropFile[]) => {
+    for (const q of list) {
+      if (q.previewUrl) {
+        URL.revokeObjectURL(q.previewUrl);
+      }
+    }
+  }, []);
 
   const loadItems = useCallback(async () => {
     setLoading(true);
@@ -70,7 +122,7 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
       const list = await fetchDropItems();
       setItems(list);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat isi Ditya Drop.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat isi Ditya AirDrop Pro.');
     } finally {
       setLoading(false);
     }
@@ -78,9 +130,10 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
 
   useEffect(() => {
     if (!open) {
-      setPasteNotice(null);
+      setStatusNotice(null);
       setCopiedId(null);
       setOpenQrId(null);
+      setOpenPdfId(null);
       setQrError(null);
       setIsDragging(false);
       return;
@@ -88,39 +141,75 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
     void loadItems();
   }, [loadItems, open]);
 
-  const processSelectedFile = useCallback(async (file: File) => {
-    setCompressingImage(true);
-    setErrorMsg(null);
-    setPasteNotice(null);
-    try {
-      const prepared = await compressImageForDrop(file);
-      setAttachedImage(prepared);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal memproses foto.');
-    } finally {
-      setCompressingImage(false);
-    }
-  }, []);
+  useEffect(() => {
+    return () => {
+      revokeQueuePreviews(queuedFiles);
+    };
+  }, [queuedFiles, revokeQueuePreviews]);
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const enqueueFiles = useCallback((fileList: FileList | File[]) => {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
+    setErrorMsg(null);
+    setStatusNotice(null);
+
+    const added: QueuedDropFile[] = [];
+    const errors: string[] = [];
+
+    for (const file of incoming) {
+      try {
+        const info = validateAndClassifyDropFile(file);
+        const previewUrl =
+          info.category === 'image' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+            ? URL.createObjectURL(file)
+            : undefined;
+        added.push({
+          id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          file,
+          info,
+          previewUrl,
+        });
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : `File ${file.name} ditolak.`);
+      }
+    }
+
+    if (added.length > 0) {
+      setQueuedFiles((prev) => {
+        const merged = [...prev, ...added];
+        if (merged.length > MAX_QUEUE_FILES) {
+          revokeQueuePreviews(merged.slice(MAX_QUEUE_FILES));
+          errors.push(`Maksimal ${MAX_QUEUE_FILES} file sekaligus dalam satu antrean unggah.`);
+        }
+        return merged.slice(0, MAX_QUEUE_FILES);
+      });
+    }
+
+    if (errors.length > 0) {
+      setErrorMsg(errors[0]);
+    }
+  }, [revokeQueuePreviews]);
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      enqueueFiles(e.target.files);
+    }
     e.target.value = '';
-    if (!file) return;
-    await processSelectedFile(file);
   };
 
-  const handleFormPaste = async (e: React.ClipboardEvent<HTMLFormElement>) => {
+  const handleFormPaste = (e: React.ClipboardEvent<HTMLFormElement>) => {
     const clipItems = e.clipboardData?.items;
     if (!clipItems) return;
+    const files: File[] = [];
     for (const clipItem of Array.from(clipItems)) {
-      if (clipItem.kind === 'file' && clipItem.type.startsWith('image/')) {
+      if (clipItem.kind === 'file') {
         const file = clipItem.getAsFile();
-        if (file) {
-          e.preventDefault();
-          await processSelectedFile(file);
-          return;
-        }
+        if (file) files.push(file);
       }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      enqueueFiles(files);
     }
   };
 
@@ -134,69 +223,136 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
     setIsDragging(false);
   };
 
-  const handleDropFile = async (e: React.DragEvent<HTMLDivElement>) => {
+  const handleDropFiles = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    const file = e.dataTransfer?.files?.[0];
-    if (!file) return;
-    await processSelectedFile(file);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      enqueueFiles(e.dataTransfer.files);
+    }
+  };
+
+  const handleRemoveQueuedFile = (queueId: string) => {
+    setQueuedFiles((prev) => {
+      const target = prev.find((q) => q.id === queueId);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((q) => q.id !== queueId);
+    });
   };
 
   const handlePasteClipboard = async () => {
-    setPasteNotice(null);
+    setStatusNotice(null);
     if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-      setPasteNotice('Browser ini belum mengizinkan tempel otomatis. Silakan tempel manual ke kotak teks.');
+      setStatusNotice('Browser ini belum mengizinkan tempel otomatis. Silakan tempel manual ke kotak teks.');
       return;
     }
     try {
       const clip = await navigator.clipboard.readText();
       if (!clip.trim()) {
-        setPasteNotice('Clipboard teks saat ini masih kosong.');
+        setStatusNotice('Clipboard teks saat ini masih kosong.');
         return;
       }
       setContent(clip);
     } catch {
-      setPasteNotice('Izin tempel clipboard ditolak. Silakan tempel manual (Ctrl+V / tahan kotak teks).');
+      setStatusNotice('Izin tempel clipboard ditolak. Silakan tempel manual (Ctrl+V / tahan kotak teks).');
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = content.trim();
-    if ((!trimmed && !attachedImage) || compressingImage) return;
+    if (!trimmed && queuedFiles.length === 0) return;
 
     setSubmitting(true);
     setErrorMsg(null);
-    setPasteNotice(null);
+    setStatusNotice(null);
+
     try {
-      const nextList = await createDropItem(
-        trimmed,
-        label.trim(),
-        attachedImage
-          ? {
-              dataUrl: attachedImage.dataUrl,
-              name: attachedImage.name,
-              mime: attachedImage.mime,
+      let latestItems = items;
+      if (queuedFiles.length > 0) {
+        const totalFiles = queuedFiles.length;
+        for (let i = 0; i < totalFiles; i += 1) {
+          const entry = queuedFiles[i];
+          setUploadProgress({
+            index: i + 1,
+            total: totalFiles,
+            fileName: entry.info.fileName,
+            pct: 5,
+          });
+
+          const noteForItem = i === 0 ? trimmed : '';
+          const customLabel =
+            totalFiles === 1 ? label.trim() : label.trim() || entry.info.fileName.slice(0, 60);
+
+          if (autoCompressPhotos && entry.info.compressibleRasterImage) {
+            try {
+              const compressed = await compressImageForDrop(entry.file);
+              setUploadProgress({
+                index: i + 1,
+                total: totalFiles,
+                fileName: compressed.name,
+                pct: 60,
+              });
+              latestItems = await createDropItem(
+                noteForItem,
+                customLabel,
+                {
+                  dataUrl: compressed.dataUrl,
+                  name: compressed.name,
+                  mime: compressed.mime,
+                },
+                ttlMode
+              );
+              continue;
+            } catch {
+              // Fall back to direct raw binary upload if client canvas compression is unsuitable
             }
-          : null
-      );
-      setItems(nextList);
+          }
+
+          latestItems = await uploadDropBinaryFile({
+            file: entry.file,
+            fileName: entry.info.fileName,
+            mime: entry.info.mime,
+            label: customLabel,
+            note: noteForItem,
+            ttlMode,
+            onProgress: (loaded, total) => {
+              const pct = Math.max(5, Math.min(99, Math.round((loaded / total) * 100)));
+              setUploadProgress({
+                index: i + 1,
+                total: totalFiles,
+                fileName: entry.info.fileName,
+                pct,
+              });
+            },
+          });
+        }
+        setUploadProgress(null);
+        setItems(latestItems);
+        revokeQueuePreviews(queuedFiles);
+        setQueuedFiles([]);
+        setStatusNotice(
+          `${totalFiles} file berhasil dikirim ke Ditya AirDrop Pro (${TTL_OPTIONS.find((t) => t.mode === ttlMode)?.label || '24 Jam'}).`
+        );
+      } else {
+        latestItems = await createDropItem(trimmed, label.trim(), null, ttlMode);
+        setItems(latestItems);
+        setStatusNotice('Teks atau tautan berhasil disimpan ke Ditya AirDrop Pro.');
+      }
+
       setContent('');
       setLabel('');
-      setAttachedImage(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim item ke Ditya Drop.');
+      setUploadProgress(null);
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim item ke Ditya AirDrop Pro.');
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleCopyItem = async (item: DityaDropItem) => {
+    const mediaPath = item.fileUrl || item.imageUrl || '';
     const textToCopy =
-      item.content ||
-      (item.hasImage && item.imageUrl
-        ? `${window.location.origin}${item.imageUrl}`
-        : '');
+      item.content || (mediaPath ? `${window.location.origin}${mediaPath}` : '');
     if (!textToCopy) return;
     try {
       await navigator.clipboard.writeText(textToCopy);
@@ -204,6 +360,22 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
       window.setTimeout(() => setCopiedId((prev) => (prev === item.id ? null : prev)), 2200);
     } catch {
       setCopiedId(null);
+    }
+  };
+
+  const handleTogglePin = async (item: DityaDropItem) => {
+    if (pinBusyId) return;
+    const nextPinned = item.pinned !== true;
+    setPinBusyId(item.id);
+    setErrorMsg(null);
+    try {
+      const nextList = await togglePinDropItem(item.id, nextPinned, nextPinned ? 'pinned' : '24h');
+      setItems(nextList);
+      setStatusNotice(nextPinned ? 'Item di-pin permanen.' : 'Pin dilepas (kedaluwarsa 24 jam).');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengubah status pin.');
+    } finally {
+      setPinBusyId(null);
     }
   };
 
@@ -235,17 +407,32 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
   const handleDeleteItem = async (id: string) => {
     setErrorMsg(null);
     if (openQrId === id) setOpenQrId(null);
+    if (openPdfId === id) setOpenPdfId(null);
     try {
       const nextList = await deleteDropItem(id);
       setItems(nextList);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus item Ditya Drop.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus item Ditya AirDrop Pro.');
+    }
+  };
+
+  const handleClearTemporary = async () => {
+    setErrorMsg(null);
+    setOpenQrId(null);
+    setOpenPdfId(null);
+    try {
+      const nextList = await clearTemporaryDropItems();
+      setItems(nextList);
+      setStatusNotice('Semua item sementara dibersihkan; file yang di-pin tetap aman.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membersihkan item sementara.');
     }
   };
 
   const handleClearAll = async () => {
     setErrorMsg(null);
     setOpenQrId(null);
+    setOpenPdfId(null);
     try {
       const nextList = await clearAllDropItems();
       setItems(nextList);
@@ -254,20 +441,39 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
     }
   };
 
-  const canSubmit = Boolean(content.trim() || attachedImage) && !submitting && !compressingImage;
+  const pinnedCount = useMemo(() => items.filter((i) => i.pinned === true).length, [items]);
+  const docCount = useMemo(
+    () => items.filter((i) => i.hasFile && i.fileCategory && i.fileCategory !== 'image').length,
+    [items]
+  );
+
+  const filteredItems = useMemo(() => {
+    if (filterTab === 'pinned') {
+      return items.filter((i) => i.pinned === true);
+    }
+    if (filterTab === 'documents') {
+      return items.filter((i) => i.hasFile && i.fileCategory && i.fileCategory !== 'image');
+    }
+    if (filterTab === 'media_text') {
+      return items.filter((i) => !i.fileCategory || i.fileCategory === 'image');
+    }
+    return items;
+  }, [filterTab, items]);
+
+  const canSubmit = Boolean(content.trim() || queuedFiles.length > 0) && !submitting;
 
   return (
     <NativeDialog
       open={open}
       onClose={onClose}
-      title="Ditya Drop"
-      subtitle="Kirim teks, tautan, foto, atau QR Code lintas HP dan laptop. Otomatis terhapus setelah 24 jam."
+      title="Ditya AirDrop Pro"
+      subtitle="Kirim file PDF, Excel, Word, ZIP, foto, atau teks lintas iPhone, laptop, dan @DityaHub_Bot (maks. 10 MB/file)."
     >
       <div className="dh-dialog-body">
-        <form onSubmit={handleSubmit} onPaste={(e) => void handleFormPaste(e)} className="dh-dialog-body">
+        <form onSubmit={handleSubmit} onPaste={handleFormPaste} className="dh-dialog-body">
           <div className="dh-field">
             <label htmlFor={labelId} className="dh-label">
-              Catatan singkat (opsional)
+              Judul / Catatan Singkat (opsional)
             </label>
             <input
               id={labelId}
@@ -275,24 +481,41 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
               maxLength={60}
               value={label}
               onChange={(e) => setLabel(e.target.value)}
-              placeholder="Misal: Foto Surat Jalan / Link Tuton"
+              placeholder="Misal: Rekap Shift Des / Modul Sistem Informasi UT"
               className="dh-input"
             />
           </div>
 
           <div className="dh-field">
             <label htmlFor={contentId} className="dh-label">
-              Teks atau tautan (opsional jika melampirkan foto)
+              Teks atau tautan (opsional jika melampirkan file)
             </label>
             <textarea
               id={contentId}
-              rows={3}
+              rows={2}
               maxLength={4000}
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="Tempel teks, tautan, atau tekan Ctrl+V untuk menempel screenshot..."
+              placeholder="Tempel teks, tautan, atau tekan Ctrl+V untuk menempel file/screenshot..."
               className="dh-textarea"
             />
+          </div>
+
+          <div className="dh-field">
+            <span className="dh-label">Durasi Simpan</span>
+            <div className="dh-chip-rail" role="group" aria-label="Pilih durasi simpan file">
+              {TTL_OPTIONS.map((opt) => (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  aria-pressed={ttlMode === opt.mode}
+                  onClick={() => setTtlMode(opt.mode)}
+                  className="dh-pill-chip"
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div
@@ -300,76 +523,120 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
             data-dragging={isDragging ? 'true' : 'false'}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
-            onDrop={(e) => void handleDropFile(e)}
+            onDrop={handleDropFiles}
           >
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
-              onChange={(e) => void handleFileChange(e)}
+              multiple
+              accept={AIRDROP_ACCEPT_STRING}
+              onChange={handleFileChange}
               style={{ display: 'none' }}
-              aria-label="Pilih foto atau screenshot untuk Ditya Drop"
+              aria-label="Pilih satu atau beberapa file (PDF, Excel, Word, ZIP, atau foto) untuk Ditya AirDrop Pro"
             />
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.55rem' }}>
-              <div>
+              <div style={{ flex: '1 1 200px', minInlineSize: 0 }}>
                 <div style={{ fontSize: '0.84rem', fontWeight: 720 }}>
-                  Lampiran Foto / Screenshot
+                  Lampiran Multi-File &amp; Dokumen (maks. 10 MB/file)
                 </div>
                 <div className="dh-person-sub">
-                  {compressingImage
-                    ? 'Mengompresi foto agar unggahan cepat...'
-                    : 'Tarik gambar, tempel (Ctrl+V), pilih file, atau kirim foto langsung ke @DityaHub_Bot (maks. 2 MB).'}
+                  Tarik lepas file PDF, Excel (.xlsx/.csv), Word, PPTX, ZIP, atau foto sekaligus, atau kirim langsung ke chat @DityaHub_Bot.
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={compressingImage || submitting}
+                disabled={submitting}
                 className="dh-btn"
               >
-                {compressingImage ? 'Memproses...' : 'Pilih Foto / Screenshot'}
+                Pilih File / Foto
               </button>
             </div>
 
-            {attachedImage ? (
-              <div className="dh-drop-attach-preview">
-                <img
-                  src={attachedImage.dataUrl}
-                  alt={attachedImage.name}
-                  width={64}
-                  height={64}
-                  className="dh-drop-attach-thumb"
-                />
-                <div style={{ flex: '1 1 160px', minInlineSize: 0 }}>
-                  <div
-                    style={{
-                      fontSize: '0.82rem',
-                      fontWeight: 700,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {attachedImage.name}
+            <IosSwitch
+              label="Kompres Foto Otomatis"
+              description="Kecilkan resolusi foto kamera agar upload cepat; file PDF/Excel/Word tetap utuh asli."
+              checked={autoCompressPhotos}
+              disabled={submitting}
+              onChange={setAutoCompressPhotos}
+            />
+
+            {queuedFiles.length > 0 ? (
+              <div className="dh-drop-queue-list" aria-label="Antrean file siap kirim">
+                {queuedFiles.map((q) => (
+                  <div key={q.id} className="dh-drop-queue-row">
+                    {q.previewUrl ? (
+                      <img
+                        src={q.previewUrl}
+                        alt={q.info.fileName}
+                        width={40}
+                        height={40}
+                        className="dh-drop-attach-thumb"
+                        style={{ inlineSize: '40px', blockSize: '40px' }}
+                      />
+                    ) : (
+                      <span className="dh-drop-monogram" data-cat={q.info.category} aria-hidden="true">
+                        {q.info.monogram}
+                      </span>
+                    )}
+                    <div style={{ flex: '1 1 150px', minInlineSize: 0 }}>
+                      <div
+                        style={{
+                          fontSize: '0.82rem',
+                          fontWeight: 700,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {q.info.fileName}
+                      </div>
+                      <div className="dh-person-sub tabular">
+                        {formatFileSize(q.file.size)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => handleRemoveQueuedFile(q.id)}
+                      className="dh-btn"
+                    >
+                      Batal
+                    </button>
                   </div>
-                  <div className="dh-person-sub tabular">
-                    {formatFileSize(attachedImage.sizeBytes)} • {attachedImage.width}x{attachedImage.height} px
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setAttachedImage(null)}
-                  className="dh-btn"
-                >
-                  Hapus Foto
-                </button>
+                ))}
               </div>
             ) : null}
+
+            <div className="ios-disclosure" hidden={!uploadProgress}>
+              {uploadProgress ? (
+                <div className="dh-drop-progress-wrap">
+                  <div className="dh-drop-progress-meta">
+                    <span
+                      style={{
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      Mengunggah ({uploadProgress.index}/{uploadProgress.total}): {uploadProgress.fileName}
+                    </span>
+                    <span className="tabular">{uploadProgress.pct}%</span>
+                  </div>
+                  <progress
+                    max={100}
+                    value={uploadProgress.pct}
+                    aria-label={`Progres unggahan ${uploadProgress.fileName}`}
+                    className="dh-drop-progress"
+                  />
+                </div>
+              ) : null}
+            </div>
           </div>
 
-          {pasteNotice ? (
-            <div className="dh-person-sub" role="status" style={{ color: 'var(--amber-tint-text)' }}>
-              {pasteNotice}
+          {statusNotice ? (
+            <div className="dh-person-sub" role="status" style={{ color: 'var(--cobalt-tint-text)', fontWeight: 650 }}>
+              {statusNotice}
             </div>
           ) : null}
 
@@ -379,7 +646,11 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
               disabled={!canSubmit}
               className="dh-btn dh-btn-primary"
             >
-              {submitting ? 'Mengirim...' : 'Kirim ke Drop'}
+              {submitting
+                ? 'Mengunggah...'
+                : queuedFiles.length > 1
+                  ? `Kirim ${queuedFiles.length} File ke AirDrop`
+                  : 'Kirim ke AirDrop Pro'}
             </button>
             <button
               type="button"
@@ -408,28 +679,67 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
           </div>
         ) : loading && items.length === 0 ? (
           <div className="dh-state-box" role="status">
-            Memuat isi Ditya Drop...
+            Memuat isi Ditya AirDrop Pro...
           </div>
         ) : items.length === 0 ? (
           <div className="dh-state-box">
             <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-              Belum ada teks atau foto tersimpan. Kirim dari HP, laptop, atau langsung kirim foto ke chat @DityaHub_Bot.
+              Belum ada file, foto, atau catatan tersimpan. Tarik file ke atas atau kirim dokumen ke chat @DityaHub_Bot.
             </p>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '0.5rem',
-              }}
-            >
-              <span className="tabular" style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
-                Tersimpan ({items.length})
-              </span>
-              {items.length > 1 ? (
+            <div className="dh-chip-rail" role="tablist" aria-label="Filter isi Ditya AirDrop Pro">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filterTab === 'all'}
+                onClick={() => setFilterTab('all')}
+                className="dh-pill-chip"
+              >
+                Semua ({items.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filterTab === 'pinned'}
+                onClick={() => setFilterTab('pinned')}
+                className="dh-pill-chip"
+              >
+                Dipin ({pinnedCount})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filterTab === 'documents'}
+                onClick={() => setFilterTab('documents')}
+                className="dh-pill-chip"
+              >
+                Dokumen ({docCount})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filterTab === 'media_text'}
+                onClick={() => setFilterTab('media_text')}
+                className="dh-pill-chip"
+              >
+                Foto &amp; Teks
+              </button>
+            </div>
+
+            {items.length > 1 ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '0.45rem' }}>
+                {pinnedCount > 0 && pinnedCount < items.length ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearTemporary()}
+                    className="dh-btn"
+                    style={{ minBlockSize: '44px', paddingInline: '0.85rem', fontSize: '0.78rem' }}
+                  >
+                    Bersihkan Sementara
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => void handleClearAll()}
@@ -438,13 +748,23 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
                 >
                   Bersihkan Semua
                 </button>
-              ) : null}
-            </div>
+              </div>
+            ) : null}
 
-            {items.map((item) => {
+            {filteredItems.map((item) => {
               const foundUrl = item.content ? extractFirstHttpUrl(item.content) : null;
               const isCopied = copiedId === item.id;
               const isQrOpen = openQrId === item.id;
+              const isPdfOpen = openPdfId === item.id;
+              const isPinned = item.pinned === true || item.ttlMode === 'pinned';
+              const isPdfFile = item.hasFile && item.fileCategory === 'pdf';
+              const isImageOnly =
+                (item.hasImage && item.imageUrl && (!item.fileCategory || item.fileCategory === 'image'));
+              const fileDownloadUrl = item.fileUrl || item.imageUrl || '';
+              const fileNameDisplay = item.fileName || item.imageName || 'lampiran';
+              const fileSizeDisplay = item.fileSize || item.imageSize || 0;
+              const monogram = getDropFileMonogram(fileNameDisplay, item.fileCategory);
+
               const qrSrc = qrDataUrls[item.id];
               const isQrLoading = qrLoadingId === item.id;
               const origin =
@@ -466,28 +786,53 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
                   >
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '0.84rem', fontWeight: 740 }}>
-                        {item.label || (item.hasImage ? 'Lampiran Foto' : 'Catatan Cepat')}
+                        {item.label || (item.hasFile ? fileNameDisplay : item.hasImage ? 'Lampiran Foto' : 'Catatan Cepat')}
                       </span>
+                      {isPinned ? (
+                        <span className="badge badge-emerald">Dipin</span>
+                      ) : null}
                       {item.source === 'telegram' || item.label?.toLowerCase().includes('telegram') ? (
                         <span className="badge badge-cobalt">Telegram</span>
                       ) : null}
                     </span>
                     <span className="dh-person-sub tabular">
-                      {formatCreatedWib(item.createdAt)} WIB • {formatRemainingHours(item.expiresAt)}
+                      {formatCreatedWib(item.createdAt)} WIB • {formatRetentionRemaining(item)}
                     </span>
                   </div>
 
-                  {item.hasImage && item.imageUrl ? (
+                  {isImageOnly && fileDownloadUrl ? (
                     <div className="dh-drop-img-wrap">
                       <img
-                        src={item.imageUrl}
-                        alt={item.label || item.imageName || 'Lampiran Ditya Drop'}
+                        src={fileDownloadUrl}
+                        alt={item.label || fileNameDisplay}
                         loading="lazy"
                         className="dh-drop-img"
                       />
                       <div className="dh-person-sub tabular" style={{ paddingInline: '0.15rem' }}>
-                        {item.imageName || 'lampiran.jpg'}
-                        {item.imageSize ? ` (${formatFileSize(item.imageSize)})` : ''}
+                        {fileNameDisplay}
+                        {fileSizeDisplay ? ` (${formatFileSize(fileSizeDisplay)})` : ''}
+                      </div>
+                    </div>
+                  ) : item.hasFile && fileDownloadUrl ? (
+                    <div className="dh-drop-file-card">
+                      <span className="dh-drop-monogram" data-cat={item.fileCategory || 'document'} aria-hidden="true">
+                        {monogram}
+                      </span>
+                      <div style={{ flex: '1 1 160px', minInlineSize: 0 }}>
+                        <div
+                          style={{
+                            fontSize: '0.84rem',
+                            fontWeight: 720,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {fileNameDisplay}
+                        </div>
+                        <div className="dh-person-sub tabular">
+                          {fileSizeDisplay ? formatFileSize(fileSizeDisplay) : 'Dokumen AirDrop'}
+                        </div>
                       </div>
                     </div>
                   ) : null}
@@ -497,6 +842,48 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
                   ) : null}
 
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                    <button
+                      type="button"
+                      disabled={pinBusyId === item.id}
+                      onClick={() => void handleTogglePin(item)}
+                      aria-pressed={isPinned}
+                      className={`dh-btn ${isPinned ? 'dh-btn-primary' : ''}`}
+                    >
+                      {pinBusyId === item.id ? 'Menyimpan...' : isPinned ? 'Dipin' : 'Pin'}
+                    </button>
+
+                    {fileDownloadUrl ? (
+                      <a
+                        href={`${fileDownloadUrl}&download=1`}
+                        download={fileNameDisplay}
+                        className="dh-btn"
+                      >
+                        {isImageOnly ? 'Unduh Foto' : 'Unduh File'}
+                      </a>
+                    ) : null}
+
+                    {isPdfFile && fileDownloadUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setOpenPdfId((prev) => (prev === item.id ? null : item.id))}
+                        aria-expanded={isPdfOpen}
+                        className={`dh-btn ${isPdfOpen ? 'dh-btn-primary' : ''}`}
+                      >
+                        {isPdfOpen ? 'Tutup PDF' : 'Pratinjau PDF'}
+                      </button>
+                    ) : null}
+
+                    {isImageOnly && fileDownloadUrl ? (
+                      <a
+                        href={fileDownloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="dh-btn"
+                      >
+                        Buka Penuh
+                      </a>
+                    ) : null}
+
                     {item.content ? (
                       <button
                         type="button"
@@ -518,26 +905,6 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
                       </a>
                     ) : null}
 
-                    {item.hasImage && item.imageUrl ? (
-                      <>
-                        <a
-                          href={`${item.imageUrl}&download=1`}
-                          download={item.imageName || 'ditya-drop.jpg'}
-                          className="dh-btn"
-                        >
-                          Unduh Foto
-                        </a>
-                        <a
-                          href={item.imageUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="dh-btn"
-                        >
-                          Buka Penuh
-                        </a>
-                      </>
-                    ) : null}
-
                     <button
                       type="button"
                       onClick={() => void handleToggleQr(item)}
@@ -556,34 +923,58 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
                     </button>
                   </div>
 
-                  {isQrOpen ? (
-                    <div className="dh-drop-qr-box">
-                      {isQrLoading ? (
-                        <span className="dh-person-sub" role="status">
-                          Membuat QR Code...
-                        </span>
-                      ) : qrError && !qrSrc ? (
-                        <span className="dh-person-sub" role="alert" style={{ color: 'var(--danger-tint-text)' }}>
-                          {qrError}
-                        </span>
-                      ) : qrSrc ? (
-                        <>
-                          <div className="dh-drop-qr-frame">
-                            <img
-                              src={qrSrc}
-                              alt={`QR Code untuk ${item.label || item.imageName || 'item Ditya Drop'}`}
-                              width={184}
-                              height={184}
-                              className="dh-drop-qr-img"
-                            />
-                          </div>
-                          <p className="dh-person-sub" style={{ textAlign: 'center', margin: 0 }}>
-                            {qrPayload.kindLabel}
-                          </p>
-                        </>
+                  {isPdfFile && fileDownloadUrl ? (
+                    <div className="ios-disclosure" hidden={!isPdfOpen}>
+                      {isPdfOpen ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                          <iframe
+                            src={fileDownloadUrl}
+                            title={`Pratinjau PDF ${fileNameDisplay}`}
+                            className="dh-drop-pdf-frame"
+                          />
+                          <a
+                            href={fileDownloadUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="dh-btn"
+                          >
+                            Buka PDF di Tab Baru
+                          </a>
+                        </div>
                       ) : null}
                     </div>
                   ) : null}
+
+                  <div className="ios-disclosure" hidden={!isQrOpen}>
+                    {isQrOpen ? (
+                      <div className="dh-drop-qr-box">
+                        {isQrLoading ? (
+                          <span className="dh-person-sub" role="status">
+                            Membuat QR Code...
+                          </span>
+                        ) : qrError && !qrSrc ? (
+                          <span className="dh-person-sub" role="alert" style={{ color: 'var(--danger-tint-text)' }}>
+                            {qrError}
+                          </span>
+                        ) : qrSrc ? (
+                          <>
+                            <div className="dh-drop-qr-frame">
+                              <img
+                                src={qrSrc}
+                                alt={`QR Code untuk ${item.label || fileNameDisplay || 'item Ditya AirDrop Pro'}`}
+                                width={184}
+                                height={184}
+                                className="dh-drop-qr-img"
+                              />
+                            </div>
+                            <p className="dh-person-sub" style={{ textAlign: 'center', margin: 0 }}>
+                              {qrPayload.kindLabel}
+                            </p>
+                          </>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
               );
             })}

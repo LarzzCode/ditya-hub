@@ -70,10 +70,93 @@ const DEFAULT_UPTIME_TARGETS = [
   },
 ];
 const DROP_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_DROPS = 12;
+const DROP_TTL_3D_MS = 3 * 24 * 60 * 60 * 1000;
+const VALID_DROP_TTL_MODES = new Set(['24h', '3d', 'pinned']);
+const MAX_DROPS = 24;
 const MAX_DROP_CHARS = 4000;
 const MAX_DROP_IMAGE_BYTES = 2 * 1024 * 1024;
-const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_DROP_FILE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const DANGEROUS_DROP_EXTS = new Set([
+  'html',
+  'htm',
+  'svg',
+  'xml',
+  'js',
+  'mjs',
+  'cjs',
+  'ts',
+  'jsx',
+  'tsx',
+  'exe',
+  'bat',
+  'cmd',
+  'ps1',
+  'sh',
+  'php',
+  'phtml',
+  'vbs',
+  'jar',
+  'msi',
+  'dll',
+]);
+const DANGEROUS_DROP_MIMES = new Set([
+  'image/svg+xml',
+  'text/html',
+  'application/xhtml+xml',
+  'application/javascript',
+  'text/javascript',
+  'application/x-msdownload',
+  'application/x-sh',
+  'text/xml',
+  'application/xml',
+]);
+const ALLOWED_DROP_EXT_MAP = {
+  jpg: { mime: 'image/jpeg', category: 'image' },
+  jpeg: { mime: 'image/jpeg', category: 'image' },
+  png: { mime: 'image/png', category: 'image' },
+  webp: { mime: 'image/webp', category: 'image' },
+  gif: { mime: 'image/gif', category: 'image' },
+  pdf: { mime: 'application/pdf', category: 'pdf' },
+  xlsx: {
+    mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    category: 'spreadsheet',
+  },
+  xls: { mime: 'application/vnd.ms-excel', category: 'spreadsheet' },
+  csv: { mime: 'text/csv; charset=utf-8', category: 'spreadsheet' },
+  docx: {
+    mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    category: 'document',
+  },
+  doc: { mime: 'application/msword', category: 'document' },
+  pptx: {
+    mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    category: 'document',
+  },
+  txt: { mime: 'text/plain; charset=utf-8', category: 'document' },
+  md: { mime: 'text/markdown; charset=utf-8', category: 'document' },
+  json: { mime: 'application/json; charset=utf-8', category: 'document' },
+  zip: { mime: 'application/zip', category: 'archive' },
+};
+const ALLOWED_DROP_MIME_TO_EXT = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'application/pdf': 'pdf',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-excel': 'xls',
+  'text/csv': 'csv',
+  'application/csv': 'csv',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'text/plain': 'txt',
+  'text/markdown': 'md',
+  'application/json': 'json',
+  'application/zip': 'zip',
+  'application/x-zip-compressed': 'zip',
+};
 const VALID_ROUTINES = new Set(['waqiah', 'mulk', 'baqarah_last3']);
 
 const DEFAULT_QUICK_LINKS = [
@@ -271,7 +354,7 @@ function decodeBase64ToUint8Array(b64) {
 }
 
 function sanitizeImageName(name, mime) {
-  const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+  const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : mime === 'image/gif' ? 'gif' : 'jpg';
   const fallback = `lampiran.${ext}`;
   if (typeof name !== 'string') return fallback;
   const cleaned = name
@@ -280,11 +363,86 @@ function sanitizeImageName(name, mime) {
     .replace(/^-+|-+$/g, '')
     .slice(0, 80);
   if (!cleaned) return fallback;
-  if (/\.(jpe?g|png|webp)$/i.test(cleaned)) return cleaned;
+  if (/\.(jpe?g|png|webp|gif)$/i.test(cleaned)) return cleaned;
   return `${cleaned}.${ext}`;
 }
 
-function parseImageDataUrl(dataUrl, fallbackName) {
+export function resolveAllowedDropFile(rawName, rawMime) {
+  const cleanMime = typeof rawMime === 'string' ? rawMime.split(';')[0].trim().toLowerCase() : '';
+  if (cleanMime && DANGEROUS_DROP_MIMES.has(cleanMime)) {
+    return { error: 'Format file berbahaya tidak diizinkan (HTML/SVG/Script).' };
+  }
+
+  const trimmedName = typeof rawName === 'string' ? rawName.trim() : '';
+  const dotIdx = trimmedName.lastIndexOf('.');
+  const extFromName =
+    dotIdx > 0 && dotIdx < trimmedName.length - 1
+      ? trimmedName.slice(dotIdx + 1).toLowerCase()
+      : '';
+
+  if (extFromName && DANGEROUS_DROP_EXTS.has(extFromName)) {
+    return { error: `Ekstensi .${extFromName} tidak diizinkan demi keamanan.` };
+  }
+
+  let ext = extFromName;
+  if (!ext || !ALLOWED_DROP_EXT_MAP[ext]) {
+    if (cleanMime && ALLOWED_DROP_MIME_TO_EXT[cleanMime]) {
+      ext = ALLOWED_DROP_MIME_TO_EXT[cleanMime];
+    } else if (extFromName) {
+      return {
+        error: `Ekstensi .${extFromName} belum didukung. Gunakan PDF, Excel, CSV, Word, PPTX, TXT, ZIP, atau gambar.`,
+      };
+    } else {
+      return {
+        error: 'Tipe file belum didukung. Gunakan PDF, Excel, CSV, Word, PPTX, TXT, ZIP, atau gambar.',
+      };
+    }
+  }
+
+  const spec = ALLOWED_DROP_EXT_MAP[ext];
+  const rawBase =
+    dotIdx > 0 ? trimmedName.slice(0, dotIdx) : trimmedName || `file-drop`;
+  const safeBase = rawBase
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 84) || 'file-drop';
+
+  return {
+    ok: true,
+    ext,
+    mime: spec.mime,
+    category: spec.category,
+    fileName: `${safeBase}.${ext}`,
+  };
+}
+
+export function resolveDropRetention(ttlRaw, nowMs = Date.now()) {
+  const mode = VALID_DROP_TTL_MODES.has(ttlRaw) ? ttlRaw : '24h';
+  if (mode === 'pinned') {
+    return {
+      ttlMode: 'pinned',
+      pinned: true,
+      expiresAt: 0,
+      kvTtlSeconds: null,
+    };
+  }
+  if (mode === '3d') {
+    return {
+      ttlMode: '3d',
+      pinned: false,
+      expiresAt: nowMs + DROP_TTL_3D_MS,
+      kvTtlSeconds: 259200,
+    };
+  }
+  return {
+    ttlMode: '24h',
+    pinned: false,
+    expiresAt: nowMs + DROP_TTL_MS,
+    kvTtlSeconds: 86400,
+  };
+}
+
+export function parseImageDataUrl(dataUrl, fallbackName) {
   if (typeof dataUrl !== 'string') {
     return { error: 'Format gambar tidak valid' };
   }
@@ -294,7 +452,7 @@ function parseImageDataUrl(dataUrl, fallbackName) {
   }
   const mime = match[1].toLowerCase();
   if (!ALLOWED_IMAGE_MIMES.has(mime)) {
-    return { error: 'Format gambar harus JPEG, PNG, atau WebP' };
+    return { error: 'Format gambar harus JPEG, PNG, WebP, atau GIF' };
   }
   let bytes;
   try {
@@ -312,31 +470,72 @@ function parseImageDataUrl(dataUrl, fallbackName) {
   };
 }
 
-function pruneExpiredDrops(items, nowMs = Date.now()) {
-  if (!Array.isArray(items)) return [];
-  return items
-    .filter(
-      (item) =>
-        item &&
-        typeof item === 'object' &&
-        typeof item.id === 'string' &&
-        (typeof item.content === 'string' || item.hasImage === true) &&
-        ((typeof item.content === 'string' && item.content.length > 0) || item.hasImage === true) &&
-        Number(item.expiresAt) > nowMs
-    )
-    .slice(0, MAX_DROPS);
+export function partitionDropItems(items, nowMs = Date.now()) {
+  if (!Array.isArray(items)) return { active: [], expired: [] };
+  const active = [];
+  const expired = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string') continue;
+    const hasContent =
+      (typeof item.content === 'string' && item.content.length > 0) ||
+      item.hasImage === true ||
+      item.hasFile === true;
+    if (!hasContent) continue;
+    if (item.pinned === true || Number(item.expiresAt) > nowMs) {
+      active.push(item);
+    } else {
+      expired.push(item);
+    }
+  }
+  return { active: active.slice(0, MAX_DROPS), expired };
+}
+
+export function pruneExpiredDrops(items, nowMs = Date.now()) {
+  return partitionDropItems(items, nowMs).active;
+}
+
+function capDropItemsPreservingPinned(items, maxCount = MAX_DROPS) {
+  if (items.length <= maxCount) {
+    return { kept: items, evicted: [] };
+  }
+  const kept = [];
+  const evicted = [];
+  // Keep newest items first while protecting pinned items when capacity is tight
+  const pinnedCountTotal = items.filter((i) => i.pinned === true).length;
+  let remainingUnpinnedSlots = Math.max(0, maxCount - pinnedCountTotal);
+
+  for (const item of items) {
+    if (kept.length >= maxCount) {
+      evicted.push(item);
+      continue;
+    }
+    if (item.pinned === true) {
+      kept.push(item);
+    } else if (remainingUnpinnedSlots > 0) {
+      kept.push(item);
+      remainingUnpinnedSlots -= 1;
+    } else {
+      evicted.push(item);
+    }
+  }
+  return { kept, evicted };
 }
 
 async function deleteDropImagesFromKv(env, items) {
   if (!env?.DITYA_SYNC_KV || typeof env.DITYA_SYNC_KV.delete !== 'function') return;
   for (const item of items) {
-    if (item && item.hasImage && typeof item.id === 'string') {
+    if (item && (item.hasImage || item.hasFile) && typeof item.id === 'string') {
       await env.DITYA_SYNC_KV.delete(`${DROP_IMG_KV_PREFIX}${item.id}`);
     }
   }
 }
 
-export async function handleDropRequest(request, env) {
+function putDropBlobToKv(env, kvKey, bytes, metadata, kvTtlSeconds) {
+  const opts = kvTtlSeconds ? { expirationTtl: kvTtlSeconds, metadata } : { metadata };
+  return env.DITYA_SYNC_KV.put(kvKey, bytes, opts);
+}
+
+export async function handleDropRequest(request, env, nowMs = Date.now()) {
   const origin = request.headers.get('Origin') || '';
   if (origin && !isOriginAllowed(origin)) {
     return jsonResponse({ error: 'Origin not allowed' }, 403, request);
@@ -353,9 +552,12 @@ export async function handleDropRequest(request, env) {
     return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
   }
 
-  const nowMs = Date.now();
   const rawStored = await env.DITYA_SYNC_KV.get(DROP_KV_KEY, 'json');
-  const activeItems = pruneExpiredDrops(rawStored, nowMs);
+  const { active: activeItems, expired: expiredItems } = partitionDropItems(rawStored, nowMs);
+  if (expiredItems.length > 0) {
+    await deleteDropImagesFromKv(env, expiredItems);
+    await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(activeItems));
+  }
 
   if (request.method === 'GET') {
     return jsonResponse(
@@ -382,29 +584,41 @@ export async function handleDropRequest(request, env) {
       return jsonResponse({ error: 'Teks atau foto wajib diisi' }, 400, request);
     }
 
+    const retention = resolveDropRetention(body?.ttlMode, nowMs);
     const content = rawContent.slice(0, MAX_DROP_CHARS);
     const label = typeof body?.label === 'string' ? body.label.trim().slice(0, 60) : '';
     const itemId = `drop_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
 
-    let imageMeta = { hasImage: false };
+    let fileMeta = { hasImage: false, hasFile: false };
     if (rawImageDataUrl) {
       const parsed = parseImageDataUrl(rawImageDataUrl, body?.imageName);
       if (parsed.error) {
         return jsonResponse({ error: parsed.error }, 400, request);
       }
-      await env.DITYA_SYNC_KV.put(`${DROP_IMG_KV_PREFIX}${itemId}`, parsed.bytes, {
-        expirationTtl: 86400,
-        metadata: {
+      await putDropBlobToKv(
+        env,
+        `${DROP_IMG_KV_PREFIX}${itemId}`,
+        parsed.bytes,
+        {
           contentType: parsed.mime,
           fileName: parsed.fileName,
+          category: 'image',
         },
-      });
-      imageMeta = {
+        retention.kvTtlSeconds
+      );
+      const blobUrl = `/api/drop-image?id=${encodeURIComponent(itemId)}`;
+      fileMeta = {
         hasImage: true,
         imageName: parsed.fileName,
         imageMime: parsed.mime,
         imageSize: parsed.bytes.byteLength,
-        imageUrl: `/api/drop-image?id=${encodeURIComponent(itemId)}`,
+        imageUrl: blobUrl,
+        hasFile: true,
+        fileCategory: 'image',
+        fileName: parsed.fileName,
+        fileMime: parsed.mime,
+        fileSize: parsed.bytes.byteLength,
+        fileUrl: blobUrl,
       };
     }
 
@@ -412,44 +626,213 @@ export async function handleDropRequest(request, env) {
       id: itemId,
       label,
       content,
+      ttlMode: retention.ttlMode,
+      pinned: retention.pinned,
       createdAt: new Date(nowMs).toISOString(),
-      expiresAt: nowMs + DROP_TTL_MS,
-      ...imageMeta,
+      expiresAt: retention.expiresAt,
+      ...fileMeta,
     };
 
-    const combined = [newItem, ...activeItems];
-    const nextItems = combined.slice(0, MAX_DROPS);
-    const evictedItems = combined.slice(MAX_DROPS);
+    const { kept: nextItems, evicted: evictedItems } = capDropItemsPreservingPinned(
+      [newItem, ...activeItems],
+      MAX_DROPS
+    );
     await deleteDropImagesFromKv(env, evictedItems);
-
-    await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems), {
-      expirationTtl: 86400,
-    });
+    await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems));
 
     return jsonResponse({ item: newItem, items: nextItems }, 201, request);
+  }
+
+  if (request.method === 'PATCH') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    const targetId = typeof body?.id === 'string' ? body.id.trim() : '';
+    const existing = activeItems.find((item) => item.id === targetId);
+    if (!existing) {
+      return jsonResponse({ error: 'Item Ditya Drop tidak ditemukan.' }, 404, request);
+    }
+
+    const nextPinned =
+      typeof body?.pinned === 'boolean' ? body.pinned : existing.pinned !== true;
+    const requestedTtl = nextPinned
+      ? 'pinned'
+      : body?.ttlMode === '3d'
+        ? '3d'
+        : '24h';
+    const retention = resolveDropRetention(requestedTtl, nowMs);
+    const updatedItem = {
+      ...existing,
+      pinned: retention.pinned,
+      ttlMode: retention.ttlMode,
+      expiresAt: retention.expiresAt,
+      ...(typeof body?.label === 'string' ? { label: body.label.trim().slice(0, 60) } : {}),
+    };
+
+    if ((existing.hasImage || existing.hasFile) && typeof env.DITYA_SYNC_KV.getWithMetadata === 'function') {
+      const kvKey = `${DROP_IMG_KV_PREFIX}${existing.id}`;
+      const existingBlob = await env.DITYA_SYNC_KV.getWithMetadata(kvKey, 'arrayBuffer');
+      if (existingBlob?.value) {
+        await putDropBlobToKv(
+          env,
+          kvKey,
+          new Uint8Array(existingBlob.value),
+          existingBlob.metadata || {
+            contentType: existing.fileMime || existing.imageMime || 'application/octet-stream',
+            fileName: existing.fileName || existing.imageName || 'lampiran',
+            category: existing.fileCategory || 'image',
+          },
+          retention.kvTtlSeconds
+        );
+      }
+    }
+
+    const nextItems = activeItems.map((item) => (item.id === targetId ? updatedItem : item));
+    await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems));
+    return jsonResponse({ item: updatedItem, items: nextItems }, 200, request);
   }
 
   if (request.method === 'DELETE') {
     const url = new URL(request.url);
     const deleteAll = url.searchParams.get('all') === '1';
+    const deleteUnpinned = url.searchParams.get('unpinned') === '1';
     const targetId = url.searchParams.get('id') || '';
 
-    const removedItems = deleteAll
-      ? activeItems
-      : activeItems.filter((item) => item.id === targetId);
-    const nextItems = deleteAll
-      ? []
-      : activeItems.filter((item) => item.id !== targetId);
+    let removedItems = [];
+    let nextItems = activeItems;
+
+    if (deleteAll) {
+      removedItems = activeItems;
+      nextItems = [];
+    } else if (deleteUnpinned) {
+      removedItems = activeItems.filter((item) => item.pinned !== true);
+      nextItems = activeItems.filter((item) => item.pinned === true);
+    } else {
+      removedItems = activeItems.filter((item) => item.id === targetId);
+      nextItems = activeItems.filter((item) => item.id !== targetId);
+    }
 
     await deleteDropImagesFromKv(env, removedItems);
-    await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems), {
-      expirationTtl: 86400,
-    });
+    await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems));
 
     return jsonResponse({ items: nextItems }, 200, request);
   }
 
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
+export async function handleDropFileUploadRequest(request, env, nowMs = Date.now()) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (request.method === 'GET') {
+    return handleDropImageRequest(request, env);
+  }
+
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'Method not allowed' }, 405, request);
+  }
+
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  const url = new URL(request.url);
+  const rawName = url.searchParams.get('name') || request.headers.get('X-File-Name') || '';
+  const rawMime = request.headers.get('Content-Type') || '';
+  const resolved = resolveAllowedDropFile(rawName, rawMime);
+  if (resolved.error) {
+    return jsonResponse({ error: resolved.error }, 400, request);
+  }
+
+  let arrBuf;
+  try {
+    arrBuf = await request.arrayBuffer();
+  } catch {
+    return jsonResponse({ error: 'Gagal membaca isi file unggahan.' }, 400, request);
+  }
+
+  const bytes = new Uint8Array(arrBuf || new ArrayBuffer(0));
+  if (!bytes.byteLength || bytes.byteLength > MAX_DROP_FILE_BYTES) {
+    return jsonResponse({ error: 'Ukuran file harus antara 1 byte sampai 10 MB.' }, 400, request);
+  }
+
+  const retention = resolveDropRetention(
+    url.searchParams.get('ttl') || request.headers.get('X-Drop-TTL') || '24h',
+    nowMs
+  );
+  const label = (url.searchParams.get('label') || '').trim().slice(0, 60);
+  const content = (url.searchParams.get('note') || '').trim().slice(0, MAX_DROP_CHARS);
+
+  const itemId = `drop_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+  const blobKey = `${DROP_IMG_KV_PREFIX}${itemId}`;
+  await putDropBlobToKv(
+    env,
+    blobKey,
+    bytes,
+    {
+      contentType: resolved.mime,
+      fileName: resolved.fileName,
+      category: resolved.category,
+    },
+    retention.kvTtlSeconds
+  );
+
+  const rawStored = await env.DITYA_SYNC_KV.get(DROP_KV_KEY, 'json');
+  const { active: activeItems, expired: expiredItems } = partitionDropItems(rawStored, nowMs);
+  if (expiredItems.length > 0) {
+    await deleteDropImagesFromKv(env, expiredItems);
+  }
+
+  const fileUrl = `/api/drop-image?id=${encodeURIComponent(itemId)}`;
+  const isImage = resolved.category === 'image';
+  const newItem = {
+    id: itemId,
+    label: label || resolved.fileName.slice(0, 60),
+    content,
+    source: 'web',
+    ttlMode: retention.ttlMode,
+    pinned: retention.pinned,
+    createdAt: new Date(nowMs).toISOString(),
+    expiresAt: retention.expiresAt,
+    hasFile: true,
+    fileCategory: resolved.category,
+    fileName: resolved.fileName,
+    fileMime: resolved.mime,
+    fileSize: bytes.byteLength,
+    fileUrl,
+    ...(isImage
+      ? {
+          hasImage: true,
+          imageName: resolved.fileName,
+          imageMime: resolved.mime,
+          imageSize: bytes.byteLength,
+          imageUrl: fileUrl,
+        }
+      : { hasImage: false }),
+  };
+
+  const { kept: nextItems, evicted: evictedItems } = capDropItemsPreservingPinned(
+    [newItem, ...activeItems],
+    MAX_DROPS
+  );
+  await deleteDropImagesFromKv(env, evictedItems);
+  await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems));
+
+  return jsonResponse({ item: newItem, items: nextItems }, 201, request);
 }
 
 export async function handleDropImageRequest(request, env) {
@@ -476,7 +859,7 @@ export async function handleDropImageRequest(request, env) {
   const url = new URL(request.url);
   const id = url.searchParams.get('id') || '';
   if (!/^drop_[a-zA-Z0-9_]+$/.test(id)) {
-    return jsonResponse({ error: 'Invalid image id' }, 400, request);
+    return jsonResponse({ error: 'Invalid file id' }, 400, request);
   }
 
   const kvKey = `${DROP_IMG_KV_PREFIX}${id}`;
@@ -491,18 +874,30 @@ export async function handleDropImageRequest(request, env) {
   }
 
   if (!value) {
-    return jsonResponse({ error: 'Foto tidak ditemukan atau sudah kedaluwarsa' }, 404, request);
+    return jsonResponse({ error: 'File tidak ditemukan atau sudah kedaluwarsa' }, 404, request);
   }
 
-  const mime = ALLOWED_IMAGE_MIMES.has(metadata?.contentType) ? metadata.contentType : 'image/jpeg';
-  const fileName = sanitizeImageName(metadata?.fileName, mime);
+  const resolvedMeta = metadata?.fileName || metadata?.contentType
+    ? resolveAllowedDropFile(metadata?.fileName || '', metadata?.contentType || '')
+    : null;
+  const fallbackMime = ALLOWED_IMAGE_MIMES.has(metadata?.contentType)
+    ? metadata.contentType
+    : 'image/jpeg';
+  const mime = resolvedMeta?.ok ? resolvedMeta.mime : fallbackMime;
+  const category = resolvedMeta?.ok ? resolvedMeta.category : 'image';
+  const fileName = resolvedMeta?.ok
+    ? resolvedMeta.fileName
+    : sanitizeImageName(metadata?.fileName, fallbackMime);
+
   const isDownload = url.searchParams.get('download') === '1';
+  const allowInline = !isDownload && (category === 'image' || category === 'pdf');
 
   return new Response(value, {
     status: 200,
     headers: {
       'Content-Type': mime,
-      'Content-Disposition': `${isDownload ? 'attachment' : 'inline'}; filename="${fileName}"`,
+      'Content-Disposition': `${allowInline ? 'inline' : 'attachment'}; filename="${fileName}"`,
+      'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'private, max-age=3600',
       ...buildCorsHeaders(request),
     },
@@ -1927,7 +2322,7 @@ function formatTelegramHelpText() {
     '<blockquote>• <code>/panel</code> : Panel tombol cepat interaktif\n• <code>/hariini</code> : Shift hari ini, rekan WH-A &amp; cuaca\n• <code>/besok</code> : Shift besok &amp; prakiraan cuaca\n• <code>/jadwal</code> : Ritme 7 hari (atau <code>/jadwal 18</code>)\n• <code>/cari Ajeng</code> : Cari jadwal personel gudang\n• <code>/cuaca</code> : Prakiraan Pilangsari ⇄ PT Nabati</blockquote>',
     '',
     '<b>Produktivitas &amp; Sync</b>',
-    '<blockquote>• <code>/drop catatan</code> : Simpan teks ke Ditya Drop (24 jam)\n• <b>Kirim Foto</b> : Foto / screenshot langsung ke chat masuk ke Ditya Drop\n• <code>/handoff url judul</code> : Lempar link ke laptop\n• <code>/quran</code> : Lihat progres wirid &amp; tombol ceklis cepat\n• <code>/ceklis waqiah</code> : Centang wirid (waqiah / mulk / baqarah / semua)</blockquote>',
+    '<blockquote>• <code>/drop catatan</code> : Simpan teks ke AirDrop Pro (tambah <code>#pin</code> / <code>#3d</code>)\n• <b>Kirim Foto / PDF / Excel / Word / ZIP</b> : Langsung masuk ke Ditya AirDrop Pro (maks. 10 MB)\n• <code>/handoff url judul</code> : Lempar link ke laptop\n• <code>/quran</code> : Lihat progres wirid &amp; tombol ceklis cepat\n• <code>/ceklis waqiah</code> : Centang wirid (waqiah / mulk / baqarah / semua)</blockquote>',
     '',
     '<b>Monitor Ekosistem &amp; Keamanan</b>',
     '<blockquote>• <code>/status</code> : Cek online &amp; kecepatan 4 web\n• <code>/agenda</code> : Lihat agenda kalender shift terdekat\n• <code>/lock</code> : Kunci paksa semua sesi Ditya Hub jarak jauh</blockquote>',
@@ -2104,41 +2499,55 @@ function appendWeatherLines(lines, label, weather) {
   lines.push(`<blockquote>${blockLines.join('\n')}</blockquote>`);
 }
 
+function extractTelegramDropRetentionTag(rawText) {
+  const clean = typeof rawText === 'string' ? rawText.trim() : '';
+  let ttlMode = '24h';
+  if (/(?:^|\s)#pin(?:\s|$)/i.test(clean)) {
+    ttlMode = 'pinned';
+  } else if (/(?:^|\s)#3(?:d|h|hari)(?:\s|$)/i.test(clean)) {
+    ttlMode = '3d';
+  }
+  const stripped = clean
+    .replace(/(?:^|\s)#(?:pin|3d|3h|3hari)(?=\s|$)/gi, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return { ttlMode, text: stripped };
+}
+
 async function saveTelegramDropItem(env, rawContent, nowMs) {
   if (!env?.DITYA_SYNC_KV) {
     return { ok: false, error: 'Penyimpanan Ditya Drop (KV) belum tersedia.' };
   }
-  const content = rawContent.trim().slice(0, MAX_DROP_CHARS);
+  const parsedTag = extractTelegramDropRetentionTag(rawContent);
+  const content = (parsedTag.text || rawContent.trim()).slice(0, MAX_DROP_CHARS);
   if (!content) {
     return { ok: false, error: 'Teks kosong.' };
   }
+  const retention = resolveDropRetention(parsedTag.ttlMode, nowMs);
   const rawStored = await env.DITYA_SYNC_KV.get(DROP_KV_KEY, 'json');
-  const activeItems = pruneExpiredDrops(rawStored, nowMs);
+  const { active: activeItems, expired: expiredItems } = partitionDropItems(rawStored, nowMs);
+  if (expiredItems.length > 0) {
+    await deleteDropImagesFromKv(env, expiredItems);
+  }
   const newItem = {
     id: `drop_${nowMs}_${Math.random().toString(36).slice(2, 8)}`,
     label: 'Dari Telegram',
     content,
     source: 'telegram',
+    ttlMode: retention.ttlMode,
+    pinned: retention.pinned,
     createdAt: new Date(nowMs).toISOString(),
-    expiresAt: nowMs + DROP_TTL_MS,
+    expiresAt: retention.expiresAt,
     hasImage: false,
+    hasFile: false,
   };
-  const combined = [newItem, ...activeItems];
-  const nextItems = combined.slice(0, MAX_DROPS);
-  await deleteDropImagesFromKv(env, combined.slice(MAX_DROPS));
-  await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems), {
-    expirationTtl: 86400,
-  });
+  const { kept: nextItems, evicted: evictedItems } = capDropItemsPreservingPinned(
+    [newItem, ...activeItems],
+    MAX_DROPS
+  );
+  await deleteDropImagesFromKv(env, evictedItems);
+  await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems));
   return { ok: true, item: newItem, count: nextItems.length };
-}
-
-function inferImageMimeFromPath(filePath, explicitMime = '') {
-  const cleanExplicit = String(explicitMime || '').toLowerCase();
-  if (ALLOWED_IMAGE_MIMES.has(cleanExplicit)) return cleanExplicit;
-  const lowerPath = String(filePath || '').toLowerCase();
-  if (lowerPath.endsWith('.png')) return 'image/png';
-  if (lowerPath.endsWith('.webp')) return 'image/webp';
-  return 'image/jpeg';
 }
 
 export async function saveTelegramPhotoDrop(
@@ -2155,32 +2564,36 @@ export async function saveTelegramPhotoDrop(
   let fileId = '';
   let explicitMime = '';
   let explicitFileName = '';
+  let isDocUpload = false;
 
   if (Array.isArray(msg?.photo) && msg.photo.length > 0) {
     const withinLimit = msg.photo.filter(
-      (p) => p && typeof p.file_id === 'string' && (!p.file_size || p.file_size <= MAX_DROP_IMAGE_BYTES)
+      (p) => p && typeof p.file_id === 'string' && (!p.file_size || p.file_size <= MAX_DROP_FILE_BYTES)
     );
     const chosen = withinLimit[withinLimit.length - 1] || msg.photo[msg.photo.length - 1];
     if (!chosen || typeof chosen.file_id !== 'string') {
       return { ok: false, error: 'Foto dari Telegram tidak memiliki file_id yang valid.' };
     }
-    if (chosen.file_size && chosen.file_size > MAX_DROP_IMAGE_BYTES) {
-      return { ok: false, error: 'Ukuran foto Telegram melebihi batas maksimal 2 MB.' };
+    if (chosen.file_size && chosen.file_size > MAX_DROP_FILE_BYTES) {
+      return { ok: false, error: 'Ukuran foto Telegram melebihi batas maksimal 10 MB.' };
     }
     fileId = chosen.file_id;
   } else if (msg?.document && typeof msg.document.file_id === 'string') {
+    isDocUpload = true;
     const docMime = String(msg.document.mime_type || '').toLowerCase();
-    if (!ALLOWED_IMAGE_MIMES.has(docMime)) {
-      return { ok: false, error: 'Format file gambar harus JPEG, PNG, atau WebP.' };
+    const docName = typeof msg.document.file_name === 'string' ? msg.document.file_name : '';
+    const preCheck = resolveAllowedDropFile(docName, docMime);
+    if (preCheck.error) {
+      return { ok: false, error: preCheck.error };
     }
-    if (msg.document.file_size && Number(msg.document.file_size) > MAX_DROP_IMAGE_BYTES) {
-      return { ok: false, error: 'Ukuran foto melebihi batas maksimal 2 MB.' };
+    if (msg.document.file_size && Number(msg.document.file_size) > MAX_DROP_FILE_BYTES) {
+      return { ok: false, error: 'Ukuran file Telegram melebihi batas maksimal 10 MB.' };
     }
     fileId = msg.document.file_id;
     explicitMime = docMime;
-    explicitFileName = typeof msg.document.file_name === 'string' ? msg.document.file_name : '';
+    explicitFileName = docName;
   } else {
-    return { ok: false, error: 'Lampiran foto tidak ditemukan pada pesan.' };
+    return { ok: false, error: 'Lampiran file atau foto tidak ditemukan pada pesan.' };
   }
 
   const getFileRes = await fetchImpl(
@@ -2189,60 +2602,90 @@ export async function saveTelegramPhotoDrop(
   const getFileJson = await getFileRes.json().catch(() => ({}));
   const filePath = getFileJson?.result?.file_path;
   if (!getFileRes.ok || !getFileJson?.ok || typeof filePath !== 'string' || !filePath) {
-    return { ok: false, error: 'Gagal mengambil lokasi file foto dari server Telegram.' };
+    return { ok: false, error: 'Gagal mengambil lokasi file dari server Telegram.' };
   }
 
   const fileRes = await fetchImpl(`https://api.telegram.org/file/bot${token}/${filePath}`);
   if (!fileRes.ok) {
-    return { ok: false, error: `Gagal mengunduh foto dari Telegram (HTTP ${fileRes.status}).` };
+    return { ok: false, error: `Gagal mengunduh file dari Telegram (HTTP ${fileRes.status}).` };
   }
 
   const arrBuf = await fileRes.arrayBuffer();
   const bytes = new Uint8Array(arrBuf);
-  if (!bytes || bytes.byteLength <= 0 || bytes.byteLength > MAX_DROP_IMAGE_BYTES) {
-    return { ok: false, error: 'Ukuran foto setelah diunduh tidak valid atau melebihi 2 MB.' };
+  if (!bytes || bytes.byteLength <= 0 || bytes.byteLength > MAX_DROP_FILE_BYTES) {
+    return { ok: false, error: 'Ukuran file setelah diunduh tidak valid atau melebihi 10 MB.' };
   }
 
-  const mime = inferImageMimeFromPath(filePath, explicitMime);
-  const baseName = explicitFileName || filePath.split('/').pop() || 'telegram-photo';
-  const fileName = sanitizeImageName(baseName, mime);
+  const fallbackName = explicitFileName || filePath.split('/').pop() || (isDocUpload ? 'dokumen-telegram' : 'telegram-photo.jpg');
+  const resolved = resolveAllowedDropFile(fallbackName, explicitMime);
+  if (resolved.error) {
+    return { ok: false, error: resolved.error };
+  }
 
   const rawCaption = typeof msg?.caption === 'string' ? msg.caption.trim() : '';
-  const cleanedCaption = rawCaption.replace(/^\/drop(?:@[a-z0-9_]+)?\s*/i, '').trim();
-  const label = cleanedCaption ? cleanedCaption.slice(0, 48) : 'Foto dari Telegram';
+  const cleanedWithoutCmd = rawCaption.replace(/^\/drop(?:@[a-z0-9_]+)?\s*/i, '').trim();
+  const parsedTag = extractTelegramDropRetentionTag(cleanedWithoutCmd);
+  const retention = resolveDropRetention(parsedTag.ttlMode, nowMs);
+  const cleanedCaption = parsedTag.text;
+  const label = cleanedCaption
+    ? cleanedCaption.slice(0, 60)
+    : resolved.category === 'image'
+      ? 'Foto dari Telegram'
+      : resolved.fileName.slice(0, 60);
   const content = cleanedCaption.slice(0, MAX_DROP_CHARS);
 
   const itemId = `drop_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
-  await env.DITYA_SYNC_KV.put(`${DROP_IMG_KV_PREFIX}${itemId}`, bytes, {
-    expirationTtl: 86400,
-    metadata: {
-      contentType: mime,
-      fileName,
+  await putDropBlobToKv(
+    env,
+    `${DROP_IMG_KV_PREFIX}${itemId}`,
+    bytes,
+    {
+      contentType: resolved.mime,
+      fileName: resolved.fileName,
+      category: resolved.category,
     },
-  });
+    retention.kvTtlSeconds
+  );
 
   const rawStored = await env.DITYA_SYNC_KV.get(DROP_KV_KEY, 'json');
-  const activeItems = pruneExpiredDrops(rawStored, nowMs);
+  const { active: activeItems, expired: expiredItems } = partitionDropItems(rawStored, nowMs);
+  if (expiredItems.length > 0) {
+    await deleteDropImagesFromKv(env, expiredItems);
+  }
+  const fileUrl = `/api/drop-image?id=${encodeURIComponent(itemId)}`;
+  const isImage = resolved.category === 'image';
   const newItem = {
     id: itemId,
     label,
     content,
     source: 'telegram',
+    ttlMode: retention.ttlMode,
+    pinned: retention.pinned,
     createdAt: new Date(nowMs).toISOString(),
-    expiresAt: nowMs + DROP_TTL_MS,
-    hasImage: true,
-    imageName: fileName,
-    imageMime: mime,
-    imageSize: bytes.byteLength,
-    imageUrl: `/api/drop-image?id=${encodeURIComponent(itemId)}`,
+    expiresAt: retention.expiresAt,
+    hasFile: true,
+    fileCategory: resolved.category,
+    fileName: resolved.fileName,
+    fileMime: resolved.mime,
+    fileSize: bytes.byteLength,
+    fileUrl,
+    ...(isImage
+      ? {
+          hasImage: true,
+          imageName: resolved.fileName,
+          imageMime: resolved.mime,
+          imageSize: bytes.byteLength,
+          imageUrl: fileUrl,
+        }
+      : { hasImage: false }),
   };
 
-  const combined = [newItem, ...activeItems];
-  const nextItems = combined.slice(0, MAX_DROPS);
-  await deleteDropImagesFromKv(env, combined.slice(MAX_DROPS));
-  await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems), {
-    expirationTtl: 86400,
-  });
+  const { kept: nextItems, evicted: evictedItems } = capDropItemsPreservingPinned(
+    [newItem, ...activeItems],
+    MAX_DROPS
+  );
+  await deleteDropImagesFromKv(env, evictedItems);
+  await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems));
 
   return { ok: true, item: newItem, count: nextItems.length };
 }
@@ -2846,9 +3289,7 @@ export async function handleTelegramCallbackQuery(
     const removedItems = activeItems.filter((item) => item.id === targetId);
     const nextItems = activeItems.filter((item) => item.id !== targetId);
     await deleteDropImagesFromKv(env, removedItems);
-    await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems), {
-      expirationTtl: 86400,
-    });
+    await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems));
 
     await answerTelegramCallback(token, cbQuery.id, 'Dihapus dari Ditya Drop', false, fetchImpl);
     if (messageId) {
@@ -3048,27 +3489,36 @@ export async function handleTelegramWebhookRequest(request, env, fetchImpl = fet
   }
 
   const hasPhoto = Array.isArray(msg.photo) && msg.photo.length > 0;
-  const hasImageDoc =
-    Boolean(msg.document) &&
-    ALLOWED_IMAGE_MIMES.has(String(msg.document.mime_type || '').toLowerCase());
+  const hasDocument = Boolean(msg.document);
 
-  if (hasPhoto || hasImageDoc) {
+  if (hasPhoto || hasDocument) {
     const saved = await saveTelegramPhotoDrop(env, msg, Date.now(), token, fetchImpl);
     if (!saved.ok) {
-      const failText = `<b>Gagal Menyimpan Foto ke Ditya Drop</b>\n<i>${escapeTgHtml(saved.error || 'Terjadi kesalahan.')}</i>`;
+      const failText = `<b>Gagal Menyimpan File ke Ditya AirDrop Pro</b>\n<i>${escapeTgHtml(saved.error || 'Terjadi kesalahan.')}</i>`;
       const failRes = await postTelegramText(token, chatId, failText, fetchImpl);
       return jsonResponse({ ok: true, photoDrop: false, replied: failRes.ok }, 200, request);
     }
-    const sizeKb = Math.max(1, Math.round((saved.item.imageSize || 0) / 1024));
+    const rawBytes = saved.item.fileSize || saved.item.imageSize || 0;
+    const sizeLabel =
+      rawBytes >= 1024 * 1024
+        ? `${(rawBytes / (1024 * 1024)).toFixed(2)} MB`
+        : `${Math.max(1, Math.round(rawBytes / 1024))} KB`;
+    const ttlLabel =
+      saved.item.pinned || saved.item.ttlMode === 'pinned'
+        ? 'Pin Permanen'
+        : saved.item.ttlMode === '3d'
+          ? 'berlaku 3 hari'
+          : 'berlaku 24 jam';
+    const fileLabel = saved.item.fileName || saved.item.imageName || 'lampiran';
     const captionLine = saved.item.content
       ? `\n• <b>Catatan:</b> ${escapeTgHtml(saved.item.content.slice(0, 100))}`
       : '';
     const replyHtml = [
-      '<b>Foto Masuk ke Ditya Drop</b> <i>(berlaku 24 jam)</i>',
+      `<b>${saved.item.fileCategory === 'image' ? 'Foto' : 'File'} Masuk ke Ditya AirDrop Pro</b> <i>(${ttlLabel})</i>`,
       '',
-      `<blockquote>• <b>File:</b> <code>${escapeTgHtml(saved.item.imageName)}</code> (${sizeKb} KB)${captionLine}\n• <b>Antrean:</b> ${saved.count} item aktif</blockquote>`,
+      `<blockquote>• <b>File:</b> <code>${escapeTgHtml(fileLabel)}</code> (${sizeLabel})${captionLine}\n• <b>Antrean:</b> ${saved.count} item aktif</blockquote>`,
       '',
-      '<i>Buka Ditya Drop di laptop untuk menyalin, melihat penuh, atau pindai QR Code.</i>',
+      '<i>Buka Ditya AirDrop Pro di laptop untuk unduh, pratinjau PDF, pin permanen, atau pindai QR Code.</i>',
     ].join('\n');
     const sendRes = await postTelegramText(
       token,
@@ -3991,6 +4441,9 @@ export default {
     }
     if (url.pathname === '/api/drop-image') {
       return handleDropImageRequest(request, env);
+    }
+    if (url.pathname === '/api/drop-file') {
+      return handleDropFileUploadRequest(request, env);
     }
     if (url.pathname === '/api/shortcuts') {
       return handleShortcutsRequest(request, env);

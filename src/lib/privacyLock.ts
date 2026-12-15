@@ -394,6 +394,39 @@ function encodeCredentialForServer(cred: PublicKeyCredential): Record<string, un
   return base;
 }
 
+function isIosTouchDevice(userAgent?: string): boolean {
+  const ua =
+    typeof userAgent === 'string'
+      ? userAgent
+      : typeof navigator !== 'undefined'
+        ? navigator.userAgent || ''
+        : '';
+  return /iPhone|iPad|iPod/i.test(ua);
+}
+
+/**
+ * Strips 'hybrid' transport on iPhone/iPad when 'internal' is supported so iOS invokes
+ * Face ID / Touch ID directly instead of offering an external QR device picker.
+ */
+export function normalizeAllowCredentialsForDevice(
+  allowList: unknown,
+  userAgent?: string
+): Array<Record<string, unknown>> {
+  if (!Array.isArray(allowList)) return [];
+  const iosDevice = isIosTouchDevice(userAgent);
+  return allowList
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const transports = Array.isArray(item.transports)
+        ? item.transports.filter((t): t is string => typeof t === 'string')
+        : [];
+      if (iosDevice && transports.includes('internal')) {
+        return { ...item, transports: ['internal'] };
+      }
+      return item;
+    });
+}
+
 function parseCreationOptionsFallback(raw: Record<string, unknown>): PublicKeyCredentialCreationOptions {
   const pk = getPkStatic();
   if (pk && typeof pk.parseCreationOptionsFromJSON === 'function') {
@@ -405,13 +438,13 @@ function parseCreationOptionsFallback(raw: Record<string, unknown>): PublicKeyCr
     : [];
   return {
     ...(raw as unknown as PublicKeyCredentialCreationOptions),
-    challenge: base64UrlToUint8(String(raw.challenge || '')).buffer as ArrayBuffer,
+    challenge: base64UrlToUint8(String(raw.challenge || '')) as unknown as BufferSource,
     user: {
       ...(userObj as unknown as PublicKeyCredentialUserEntity),
-      id: base64UrlToUint8(String(userObj.id || '')).buffer as ArrayBuffer,
+      id: base64UrlToUint8(String(userObj.id || '')) as unknown as BufferSource,
     },
     excludeCredentials: excludeList.map((c) => ({
-      id: base64UrlToUint8(String(c.id || '')).buffer as ArrayBuffer,
+      id: base64UrlToUint8(String(c.id || '')) as unknown as BufferSource,
       type: 'public-key' as const,
       ...(Array.isArray(c.transports) ? { transports: c.transports as AuthenticatorTransport[] } : {}),
     })),
@@ -419,18 +452,20 @@ function parseCreationOptionsFallback(raw: Record<string, unknown>): PublicKeyCr
 }
 
 function parseRequestOptionsFallback(raw: Record<string, unknown>): PublicKeyCredentialRequestOptions {
+  const normalizedAllow = normalizeAllowCredentialsForDevice(raw.allowCredentials);
+  const normalizedRaw = {
+    ...raw,
+    allowCredentials: normalizedAllow,
+  };
   const pk = getPkStatic();
   if (pk && typeof pk.parseRequestOptionsFromJSON === 'function') {
-    return pk.parseRequestOptionsFromJSON(raw);
+    return pk.parseRequestOptionsFromJSON(normalizedRaw);
   }
-  const allowList = Array.isArray(raw.allowCredentials)
-    ? (raw.allowCredentials as Array<Record<string, unknown>>)
-    : [];
   return {
-    ...(raw as unknown as PublicKeyCredentialRequestOptions),
-    challenge: base64UrlToUint8(String(raw.challenge || '')).buffer as ArrayBuffer,
-    allowCredentials: allowList.map((c) => ({
-      id: base64UrlToUint8(String(c.id || '')).buffer as ArrayBuffer,
+    ...(normalizedRaw as unknown as PublicKeyCredentialRequestOptions),
+    challenge: base64UrlToUint8(String(raw.challenge || '')) as unknown as BufferSource,
+    allowCredentials: normalizedAllow.map((c) => ({
+      id: base64UrlToUint8(String(c.id || '')) as unknown as BufferSource,
       type: 'public-key' as const,
       ...(Array.isArray(c.transports) ? { transports: c.transports as AuthenticatorTransport[] } : {}),
     })),
@@ -541,9 +576,35 @@ export async function registerCloudPasskey(
 export interface PasskeyAuthOutcome {
   verified: boolean;
   cancelled?: boolean;
+  consumedChallenge?: boolean;
   matchedLabel?: string;
   passkeys?: PasskeyCredentialSummary[];
   errorMessage?: string;
+}
+
+export async function prefetchCloudPasskeyAuth(): Promise<PreIssuedPasskeyAuth | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const optRes = await fetch(DITYA_PASSKEY_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ action: 'auth-options' }),
+    });
+    if (!optRes.ok) return null;
+    const optJson = (await optRes.json().catch(() => ({}))) as {
+      options?: Record<string, unknown>;
+      challengeToken?: string;
+    };
+    if (!optJson?.options || !optJson?.challengeToken) return null;
+    return {
+      options: optJson.options,
+      challengeToken: optJson.challengeToken,
+      issuedAt: new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function authenticateWithCloudPasskey(
@@ -551,7 +612,11 @@ export async function authenticateWithCloudPasskey(
   preIssuedAuth?: PreIssuedPasskeyAuth | null
 ): Promise<PasskeyAuthOutcome> {
   if (typeof window === 'undefined' || !navigator.credentials?.get) {
-    return { verified: false, errorMessage: 'Browser ini belum mendukung WebAuthn Passkey.' };
+    return {
+      verified: false,
+      consumedChallenge: false,
+      errorMessage: 'Browser ini belum mendukung WebAuthn Passkey.',
+    };
   }
 
   let challengeToken = preIssuedAuth?.challengeToken || '';
@@ -572,6 +637,7 @@ export async function authenticateWithCloudPasskey(
     if (!optRes.ok || !optJson.options || !optJson.challengeToken) {
       return {
         verified: false,
+        consumedChallenge: false,
         errorMessage: optJson?.error || 'Belum ada Passkey cloud yang siap digunakan.',
       };
     }
@@ -594,17 +660,19 @@ export async function authenticateWithCloudPasskey(
       return {
         verified: false,
         cancelled: true,
-        errorMessage: 'Pemindaian dibatalkan. Ketuk tombol biometrik atau masukkan PIN.',
+        consumedChallenge: false,
+        errorMessage: 'Ketuk Pindai Face ID atau masukkan PIN untuk membuka.',
       };
     }
     return {
       verified: false,
+      consumedChallenge: false,
       errorMessage: 'Gagal mengakses sensor biometrik perangkat.',
     };
   }
 
   if (!assertion || !assertion.rawId) {
-    return { verified: false, cancelled: true };
+    return { verified: false, cancelled: true, consumedChallenge: false };
   }
 
   const encoded = encodeCredentialForServer(assertion);
@@ -631,6 +699,7 @@ export async function authenticateWithCloudPasskey(
     await trySignalUnknownCredential(serverRpId, credentialId);
     return {
       verified: false,
+      consumedChallenge: true,
       errorMessage: verifyJson?.error || 'Passkey ini sudah dihapus. Gunakan PIN cadangan.',
     };
   }
@@ -638,12 +707,14 @@ export async function authenticateWithCloudPasskey(
   if (!verifyRes.ok || !verifyJson.verified) {
     return {
       verified: false,
+      consumedChallenge: true,
       errorMessage: verifyJson?.error || 'Verifikasi biometrik gagal. Gunakan PIN cadangan.',
     };
   }
 
   return {
     verified: true,
+    consumedChallenge: true,
     matchedLabel: verifyJson.matchedLabel,
     passkeys: normalizePasskeyList(verifyJson.passkeys),
   };
@@ -690,7 +761,7 @@ export async function verifyBiometricPasskey(credentialId: string): Promise<bool
       rpId,
       allowCredentials: [
         {
-          id: allowId.buffer as ArrayBuffer,
+          id: allowId as unknown as BufferSource,
           type: 'public-key',
           transports: ['internal'],
         },

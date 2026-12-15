@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   authenticateWithCloudPasskey,
   detectPasskeyCapabilities,
+  prefetchCloudPasskeyAuth,
   recordPinUnlockAudit,
   reportPinIntrusionAttempt,
   verifyBiometricPasskey,
@@ -51,6 +52,7 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
   const [shakeTick, setShakeTick] = useState(0);
 
   const authAbortRef = useRef<AbortController | null>(null);
+  const bioBusyRef = useRef(false);
   const preIssuedAuthRef = useRef<PreIssuedPasskeyAuth | null>(config.passkeyAuth ?? null);
   const autoTriggeredRef = useRef(false);
 
@@ -59,6 +61,31 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
       preIssuedAuthRef.current = config.passkeyAuth;
     }
   }, [config.passkeyAuth]);
+
+  // Pre-warm Passkey challenge in background if loaded from localStorage before cloud sync returns
+  useEffect(() => {
+    if (!hasCloudPasskeys || preIssuedAuthRef.current) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || preIssuedAuthRef.current) return;
+      void prefetchCloudPasskeyAuth().then((fresh) => {
+        if (!cancelled && fresh && !preIssuedAuthRef.current) {
+          preIssuedAuthRef.current = fresh;
+        }
+      });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [hasCloudPasskeys]);
+
+  // Abort active WebAuthn prompt only when the lock screen actually unmounts
+  useEffect(() => {
+    return () => {
+      authAbortRef.current?.abort();
+    };
+  }, []);
 
   const hasBiometricOption = Boolean(hasAnyBiometricCredential && canUsePasskey);
   const isCooldownActive = cooldownRemainingSec > 0;
@@ -81,20 +108,25 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
   }, [cooldownUntilMs]);
 
   const handleBiometricUnlock = useCallback(async () => {
-    if (!hasAnyBiometricCredential || bioBusy) return;
+    if (!hasAnyBiometricCredential || bioBusyRef.current) return;
+    bioBusyRef.current = true;
     setBioBusy(true);
     setErrorMsg(null);
     setStatusNote('Memindai Face ID / Passkey...');
+
     authAbortRef.current?.abort();
     const controller = new AbortController();
     authAbortRef.current = controller;
 
-    const oneShotPreAuth = preIssuedAuthRef.current;
-    preIssuedAuthRef.current = null;
-
     try {
       if (hasCloudPasskeys) {
-        const result = await authenticateWithCloudPasskey(controller.signal, oneShotPreAuth);
+        const result = await authenticateWithCloudPasskey(
+          controller.signal,
+          preIssuedAuthRef.current
+        );
+        if (result.consumedChallenge) {
+          preIssuedAuthRef.current = null;
+        }
         if (result.verified) {
           onTriggerTaptic('success');
           onUnlocked();
@@ -103,12 +135,17 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
           }
           return;
         }
+        if (result.consumedChallenge) {
+          void prefetchCloudPasskeyAuth().then((fresh) => {
+            if (fresh) preIssuedAuthRef.current = fresh;
+          });
+        }
         setShowPinKeypad(true);
         if (result.cancelled) {
           onTriggerTaptic('tap');
           setStatusNote(
             result.errorMessage ||
-              'Pemindaian Face ID dibatalkan. Masukkan PIN atau pindai ulang.'
+              'Ketuk tombol Pindai Face ID di bawah atau masukkan PIN Anda.'
           );
           return;
         }
@@ -134,12 +171,12 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
     } catch {
       setShowPinKeypad(true);
       onTriggerTaptic('tap');
-      setStatusNote('Pemindaian biometrik dilewati. Masukkan PIN untuk membuka.');
+      setStatusNote('Pemindaian biometrik dilewati. Ketuk Pindai Face ID atau masukkan PIN.');
     } finally {
+      bioBusyRef.current = false;
       setBioBusy(false);
     }
   }, [
-    bioBusy,
     config.biometricCredentialId,
     config.biometricLabel,
     hasAnyBiometricCredential,
@@ -149,6 +186,9 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
     onUnlocked,
   ]);
 
+  const handleBiometricUnlockRef = useRef(handleBiometricUnlock);
+  handleBiometricUnlockRef.current = handleBiometricUnlock;
+
   useEffect(() => {
     let cancelled = false;
     let visibilityAttached = false;
@@ -157,7 +197,7 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
       if (cancelled || autoTriggeredRef.current) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       autoTriggeredRef.current = true;
-      void handleBiometricUnlock();
+      void handleBiometricUnlockRef.current();
     };
 
     const onVisibilityChange = () => {
@@ -193,9 +233,8 @@ export const PrivacyLockScreen: React.FC<PrivacyLockScreenProps> = ({
       if (visibilityAttached && typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
-      authAbortRef.current?.abort();
     };
-  }, [expectsAutoBiometric, handleBiometricUnlock]);
+  }, [expectsAutoBiometric]);
 
   const attemptVerifyPin = useCallback(
     async (candidate: string) => {

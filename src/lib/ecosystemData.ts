@@ -671,6 +671,10 @@ export async function postSharedQuranMerge(
 }
 
 export const DITYA_DROP_API_URL = '/api/drop';
+export const DITYA_DROP_FILE_API_URL = '/api/drop-file';
+
+export type DropTtlMode = '24h' | '3d' | 'pinned';
+export type DropFileCategory = 'image' | 'pdf' | 'spreadsheet' | 'document' | 'archive';
 
 export interface DityaDropItem {
   id: string;
@@ -679,11 +683,19 @@ export interface DityaDropItem {
   createdAt: string;
   expiresAt: number;
   source?: 'web' | 'telegram';
+  ttlMode?: DropTtlMode;
+  pinned?: boolean;
   hasImage?: boolean;
   imageName?: string;
   imageMime?: string;
   imageSize?: number;
   imageUrl?: string;
+  hasFile?: boolean;
+  fileCategory?: DropFileCategory;
+  fileName?: string;
+  fileMime?: string;
+  fileSize?: number;
+  fileUrl?: string;
 }
 
 export interface DropImageAttachment {
@@ -712,7 +724,8 @@ export async function fetchDropItems(): Promise<DityaDropItem[]> {
 export async function createDropItem(
   content: string,
   label = '',
-  image?: DropImageAttachment | null
+  image?: DropImageAttachment | null,
+  ttlMode: DropTtlMode = '24h'
 ): Promise<DityaDropItem[]> {
   const res = await fetch(DITYA_DROP_API_URL, {
     method: 'POST',
@@ -721,6 +734,7 @@ export async function createDropItem(
     body: JSON.stringify({
       content,
       label,
+      ttlMode,
       ...(image
         ? {
             imageDataUrl: image.dataUrl,
@@ -737,6 +751,79 @@ export async function createDropItem(
   return Array.isArray(data?.items) ? data.items : [];
 }
 
+export function uploadDropBinaryFile(input: {
+  file: Blob;
+  fileName: string;
+  mime: string;
+  label?: string;
+  note?: string;
+  ttlMode: DropTtlMode;
+  onProgress?: (loaded: number, total: number) => void;
+}): Promise<DityaDropItem[]> {
+  return new Promise((resolve, reject) => {
+    const params = new URLSearchParams({
+      name: input.fileName,
+      ttl: input.ttlMode,
+      ...(input.label?.trim() ? { label: input.label.trim().slice(0, 60) } : {}),
+      ...(input.note?.trim() ? { note: input.note.trim().slice(0, 4000) } : {}),
+    });
+    const url = `${DITYA_DROP_FILE_API_URL}?${params.toString()}`;
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.setRequestHeader('Content-Type', input.mime || 'application/octet-stream');
+
+    xhr.upload.onprogress = (ev) => {
+      if (input.onProgress && ev.lengthComputable && ev.total > 0) {
+        input.onProgress(ev.loaded, ev.total);
+      }
+    };
+
+    xhr.onload = () => {
+      let data: { items?: DityaDropItem[]; error?: string } = {};
+      try {
+        data = JSON.parse(xhr.responseText || '{}') as {
+          items?: DityaDropItem[];
+          error?: string;
+        };
+      } catch {
+        data = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(Array.isArray(data.items) ? data.items : []);
+      } else {
+        reject(new Error(data?.error || `Gagal mengunggah file (${xhr.status}).`));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Koneksi terputus saat mengunggah file ke Ditya AirDrop Pro.'));
+    };
+
+    xhr.send(input.file);
+  });
+}
+
+export async function togglePinDropItem(
+  id: string,
+  pinned: boolean,
+  ttlMode: DropTtlMode = pinned ? 'pinned' : '24h'
+): Promise<DityaDropItem[]> {
+  const res = await fetch(DITYA_DROP_API_URL, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({ id, pinned, ttlMode }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    items?: DityaDropItem[];
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal mengubah status pin item (${res.status}).`);
+  }
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
 export async function deleteDropItem(id: string): Promise<DityaDropItem[]> {
   const res = await fetch(`${DITYA_DROP_API_URL}?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
@@ -744,6 +831,18 @@ export async function deleteDropItem(id: string): Promise<DityaDropItem[]> {
   });
   if (!res.ok) {
     throw new Error(`Gagal menghapus item (${res.status}).`);
+  }
+  const data = (await res.json()) as { items?: DityaDropItem[] };
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function clearTemporaryDropItems(): Promise<DityaDropItem[]> {
+  const res = await fetch(`${DITYA_DROP_API_URL}?unpinned=1`, {
+    method: 'DELETE',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal membersihkan file sementara (${res.status}).`);
   }
   const data = (await res.json()) as { items?: DityaDropItem[] };
   return Array.isArray(data?.items) ? data.items : [];
