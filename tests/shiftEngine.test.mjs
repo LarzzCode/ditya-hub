@@ -3121,6 +3121,26 @@ test('homeLayoutEngine normalizes layout, reorders, resizes, guards last widget,
     const tiltedGyro = engine.computeGyroTilt(74, -32, 6);
     assert.equal(tiltedGyro.rotateX, -6);
     assert.equal(tiltedGyro.rotateY, -6);
+
+    // 120Hz Spring LERP convergence and settle check
+    const step1 = engine.stepTiltSpring(engine.NEUTRAL_TILT_VECTOR, {
+      rotateX: 5,
+      rotateY: -5,
+      glareX: 80,
+      glareY: 20,
+    }, 0.25);
+    assert.equal(step1.settled, false);
+    assert.equal(step1.next.rotateX, 1.25);
+    assert.equal(step1.next.rotateY, -1.25);
+
+    const stepClose = engine.stepTiltSpring(
+      { rotateX: 0.01, rotateY: -0.01, glareX: 50.05, glareY: 49.95 },
+      engine.NEUTRAL_TILT_VECTOR,
+      0.5
+    );
+    assert.equal(stepClose.settled, true);
+    assert.equal(stepClose.next.rotateX, 0);
+    assert.equal(stepClose.next.rotateY, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

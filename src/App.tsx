@@ -1482,7 +1482,8 @@ export const App: React.FC = () => {
   const [showHiddenWidgetsTray, setShowHiddenWidgetsTray] = useState(false);
   const [draggedWidgetId, setDraggedWidgetId] = useState<HomeWidgetId | null>(null);
   const [dragOverWidgetId, setDragOverWidgetId] = useState<HomeWidgetId | null>(null);
-  const [gyroTilt, setGyroTilt] = useState<SpatialTiltVector | null>(null);
+  const gyroTargetRef = useRef<SpatialTiltVector | null>(null);
+  const gyroActiveMarkedRef = useRef(false);
   const [gyroState, setGyroState] = useState<'idle' | 'active' | 'needs_permission' | 'unsupported'>(() => {
     if (typeof window === 'undefined' || typeof DeviceOrientationEvent === 'undefined') {
       return 'unsupported';
@@ -1568,31 +1569,27 @@ export const App: React.FC = () => {
       gyroState === 'needs_permission' ||
       gyroState === 'unsupported'
     ) {
-      setGyroTilt(null);
+      gyroTargetRef.current = null;
       return;
     }
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      setGyroTilt(null);
+      gyroTargetRef.current = null;
       return;
     }
 
-    let frameId: number | null = null;
     const onOrientation = (event: DeviceOrientationEvent) => {
       if (event.beta === null && event.gamma === null) return;
-      if (frameId !== null) return;
-      const b = event.beta;
-      const g = event.gamma;
-      frameId = window.requestAnimationFrame(() => {
-        frameId = null;
+      gyroTargetRef.current = computeGyroTilt(event.beta, event.gamma, 5.5);
+      if (!gyroActiveMarkedRef.current) {
+        gyroActiveMarkedRef.current = true;
         setGyroState('active');
-        setGyroTilt(computeGyroTilt(b, g, 5.5));
-      });
+      }
     };
 
     window.addEventListener('deviceorientation', onOrientation, { passive: true });
     return () => {
       window.removeEventListener('deviceorientation', onOrientation);
-      if (frameId !== null) window.cancelAnimationFrame(frameId);
+      gyroTargetRef.current = null;
     };
   }, [activeView, gyroState, homeLayout.spatialTiltEnabled, isJiggleMode]);
 
@@ -2903,7 +2900,7 @@ export const App: React.FC = () => {
                   ) : null}
                 </div>
 
-                {isJiggleMode ? (
+                <div className="ios-disclosure" hidden={!isJiggleMode}>
                   <div className="ios-jiggle-toolbar" role="region" aria-label="Pengaturan Tata Letak Beranda">
                     <div className="ios-jiggle-toolbar-row">
                       <div className="ios-jiggle-toolbar-title">
@@ -3007,9 +3004,13 @@ export const App: React.FC = () => {
                       </div>
                     ) : null}
                   </div>
-                ) : null}
+                </div>
 
-                <div className="ios-home-spatial-grid" aria-label="Grid Widget Beranda">
+                <div
+                  className="ios-home-spatial-grid"
+                  data-jiggle={isJiggleMode ? 'true' : 'false'}
+                  aria-label="Grid Widget Beranda"
+                >
                   {visibleHomeWidgetIds.map((widgetId, idx) => {
                     const size = homeLayout.sizes[widgetId] || HOME_WIDGET_CATALOG[widgetId].defaultSize;
                     let widgetNode: React.ReactNode = null;
@@ -3101,7 +3102,7 @@ export const App: React.FC = () => {
                         totalVisible={visibleHomeWidgetIds.length}
                         jiggleMode={isJiggleMode}
                         tiltEnabled={homeLayout.spatialTiltEnabled}
-                        gyroTilt={gyroTilt}
+                        gyroTargetRef={gyroTargetRef}
                         isDragged={draggedWidgetId === widgetId}
                         isDragOver={dragOverWidgetId === widgetId && draggedWidgetId !== widgetId}
                         onDragStart={(id) => {

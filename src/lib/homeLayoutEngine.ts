@@ -16,6 +16,13 @@ export interface SpatialTiltVector {
   glareY: number;
 }
 
+export const NEUTRAL_TILT_VECTOR: SpatialTiltVector = {
+  rotateX: 0,
+  rotateY: 0,
+  glareX: 50,
+  glareY: 50,
+};
+
 export const HOME_LAYOUT_STORAGE_KEY = 'ditya-hub-home-layout-v1';
 
 export const DEFAULT_HOME_WIDGET_IDS: readonly HomeWidgetId[] = [
@@ -280,6 +287,50 @@ export function computeGyroTilt(
     rotateY: roundTwo(clampNumber(normX * maxDeg, -maxDeg, maxDeg)),
     glareX: roundTwo(clampNumber(50 + normX * 34, 12, 88)),
     glareY: roundTwo(clampNumber(50 + normY * 34, 12, 88)),
+  };
+}
+
+/**
+ * Advances a current 3D tilt vector toward its target with exponential spring
+ * damping for 60-120Hz frame interpolation, returning whether motion settled.
+ */
+export function stepTiltSpring(
+  current: SpatialTiltVector,
+  target: SpatialTiltVector,
+  factor = 0.16
+): { next: SpatialTiltVector; settled: boolean } {
+  const f = clampNumber(factor, 0.02, 1);
+  const rx = current.rotateX + (target.rotateX - current.rotateX) * f;
+  const ry = current.rotateY + (target.rotateY - current.rotateY) * f;
+  const gx = current.glareX + (target.glareX - current.glareX) * f;
+  const gy = current.glareY + (target.glareY - current.glareY) * f;
+
+  const isClose =
+    Math.abs(target.rotateX - rx) < 0.02 &&
+    Math.abs(target.rotateY - ry) < 0.02 &&
+    Math.abs(target.glareX - gx) < 0.15 &&
+    Math.abs(target.glareY - gy) < 0.15;
+
+  if (isClose) {
+    return {
+      next: {
+        rotateX: roundTwo(target.rotateX),
+        rotateY: roundTwo(target.rotateY),
+        glareX: roundTwo(target.glareX),
+        glareY: roundTwo(target.glareY),
+      },
+      settled: true,
+    };
+  }
+
+  return {
+    next: {
+      rotateX: roundTwo(rx),
+      rotateY: roundTwo(ry),
+      glareX: roundTwo(gx),
+      glareY: roundTwo(gy),
+    },
+    settled: false,
   };
 }
 

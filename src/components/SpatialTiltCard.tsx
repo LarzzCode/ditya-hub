@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  NEUTRAL_TILT_VECTOR,
   computePointerTilt,
+  stepTiltSpring,
   type HomeWidgetId,
   type HomeWidgetSize,
   type SpatialTiltVector,
@@ -15,7 +17,7 @@ interface SpatialTiltCardProps {
   totalVisible: number;
   jiggleMode: boolean;
   tiltEnabled: boolean;
-  gyroTilt: SpatialTiltVector | null;
+  gyroTargetRef: React.RefObject<SpatialTiltVector | null>;
   isDragged: boolean;
   isDragOver: boolean;
   onDragStart: (id: HomeWidgetId) => void;
@@ -32,8 +34,8 @@ interface SpatialTiltCardProps {
 }
 
 /**
- * Spatial 3D card wrapper providing VisionOS pointer/gyroscope depth tilt
- * and iPhone-style long-press Jiggle Mode drag/reorder/resize/hide controls.
+ * Spatial 3D card wrapper powered by a 120Hz exponential spring LERP loop,
+ * Haptic Touch press anticipation, and zero-shift floating iPhone Jiggle controls.
  */
 export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
   widgetId,
@@ -43,7 +45,7 @@ export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
   totalVisible,
   jiggleMode,
   tiltEnabled,
-  gyroTilt,
+  gyroTargetRef,
   isDragged,
   isDragOver,
   onDragStart,
@@ -59,69 +61,134 @@ export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
   children,
 }) => {
   const surfaceRef = useRef<HTMLDivElement | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const loopRafRef = useRef<number | null>(null);
   const pointerHoveringRef = useRef(false);
-  const pressTimerRef = useRef<number | null>(null);
-  const pressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const pointerTargetRef = useRef<SpatialTiltVector>(NEUTRAL_TILT_VECTOR);
+  const currentTiltRef = useRef<SpatialTiltVector>(NEUTRAL_TILT_VECTOR);
+  const currentActiveRef = useRef(0);
+  const currentScaleRef = useRef(1);
 
-  const applySurfaceVars = useCallback(
-    (vars: { rx: string; ry: string; gx: string; gy: string; active: string; scale: string }) => {
+  const pressAnticipationTimerRef = useRef<number | null>(null);
+  const pressTriggerTimerRef = useRef<number | null>(null);
+  const pressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const [isPressing, setIsPressing] = useState(false);
+
+  const writeSurfaceVars = useCallback(
+    (vec: SpatialTiltVector, active: number, scale: number, tilting: boolean) => {
       const el = surfaceRef.current;
       if (!el) return;
-      el.style.setProperty('--tilt-rx', vars.rx);
-      el.style.setProperty('--tilt-ry', vars.ry);
-      el.style.setProperty('--glare-x', vars.gx);
-      el.style.setProperty('--glare-y', vars.gy);
-      el.style.setProperty('--tilt-active', vars.active);
-      el.style.setProperty('--tilt-scale', vars.scale);
+      el.setAttribute('data-tilting', tilting ? 'true' : 'false');
+      el.style.setProperty('--tilt-rx', `${vec.rotateX}deg`);
+      el.style.setProperty('--tilt-ry', `${vec.rotateY}deg`);
+      el.style.setProperty('--glare-x', `${vec.glareX}%`);
+      el.style.setProperty('--glare-y', `${vec.glareY}%`);
+      el.style.setProperty('--tilt-active', active.toFixed(3));
+      el.style.setProperty('--tilt-scale', scale.toFixed(4));
+      el.style.setProperty('--shadow-x', `${(-vec.rotateY * 1.4).toFixed(2)}`);
+      el.style.setProperty('--shadow-y', `${(vec.rotateX * 1.4).toFixed(2)}`);
     },
     []
   );
 
-  const resetSurfaceTilt = useCallback(() => {
-    applySurfaceVars({
-      rx: '0deg',
-      ry: '0deg',
-      gx: '50%',
-      gy: '50%',
-      active: '0',
-      scale: '1',
-    });
-  }, [applySurfaceVars]);
+  const startSpringLoop = useCallback(() => {
+    if (loopRafRef.current !== null) return;
+
+    const tick = () => {
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+      if (!tiltEnabled || jiggleMode || reducedMotion) {
+        currentTiltRef.current = NEUTRAL_TILT_VECTOR;
+        currentActiveRef.current = 0;
+        currentScaleRef.current = 1;
+        writeSurfaceVars(NEUTRAL_TILT_VECTOR, 0, 1, false);
+        loopRafRef.current = null;
+        return;
+      }
+
+      const gyro = gyroTargetRef.current;
+      const isHovering = pointerHoveringRef.current;
+      const targetVec = isHovering
+        ? pointerTargetRef.current
+        : gyro || NEUTRAL_TILT_VECTOR;
+      const targetActive = isHovering ? 1 : gyro ? 0.68 : 0;
+      const targetScale = isHovering ? 1.012 : 1;
+
+      const { next, settled } = stepTiltSpring(currentTiltRef.current, targetVec, 0.16);
+      const nextActive = currentActiveRef.current + (targetActive - currentActiveRef.current) * 0.16;
+      const nextScale = currentScaleRef.current + (targetScale - currentScaleRef.current) * 0.18;
+
+      currentTiltRef.current = next;
+      currentActiveRef.current = nextActive;
+      currentScaleRef.current = nextScale;
+
+      const activeSettled = Math.abs(targetActive - nextActive) < 0.015;
+      const scaleSettled = Math.abs(targetScale - nextScale) < 0.001;
+
+      if (settled && activeSettled && scaleSettled && !isHovering && !gyro) {
+        currentActiveRef.current = targetActive;
+        currentScaleRef.current = targetScale;
+        writeSurfaceVars(next, targetActive, targetScale, false);
+        loopRafRef.current = null;
+        return;
+      }
+
+      writeSurfaceVars(next, nextActive, nextScale, true);
+      loopRafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    loopRafRef.current = window.requestAnimationFrame(tick);
+  }, [gyroTargetRef, jiggleMode, tiltEnabled, writeSurfaceVars]);
 
   useEffect(() => {
     if (!tiltEnabled || jiggleMode) {
       pointerHoveringRef.current = false;
-      resetSurfaceTilt();
+      currentTiltRef.current = NEUTRAL_TILT_VECTOR;
+      currentActiveRef.current = 0;
+      currentScaleRef.current = 1;
+      if (loopRafRef.current !== null) {
+        window.cancelAnimationFrame(loopRafRef.current);
+        loopRafRef.current = null;
+      }
+      writeSurfaceVars(NEUTRAL_TILT_VECTOR, 0, 1, false);
       return;
     }
-    if (!pointerHoveringRef.current && gyroTilt) {
-      applySurfaceVars({
-        rx: `${gyroTilt.rotateX}deg`,
-        ry: `${gyroTilt.rotateY}deg`,
-        gx: `${gyroTilt.glareX}%`,
-        gy: `${gyroTilt.glareY}%`,
-        active: '0.68',
-        scale: '1',
-      });
-    } else if (!pointerHoveringRef.current && !gyroTilt) {
-      resetSurfaceTilt();
+
+    if (gyroTargetRef.current) {
+      startSpringLoop();
     }
-  }, [applySurfaceVars, gyroTilt, jiggleMode, resetSurfaceTilt, tiltEnabled]);
+  }, [gyroTargetRef, jiggleMode, startSpringLoop, tiltEnabled, writeSurfaceVars]);
+
+  // Listen passively for gyroscope activity changes to wake the spring loop on mobile.
+  useEffect(() => {
+    if (!tiltEnabled || jiggleMode || typeof window === 'undefined') return;
+    const onOrientationWake = () => {
+      if (gyroTargetRef.current) startSpringLoop();
+    };
+    window.addEventListener('deviceorientation', onOrientationWake, { passive: true });
+    return () => window.removeEventListener('deviceorientation', onOrientationWake);
+  }, [gyroTargetRef, jiggleMode, startSpringLoop, tiltEnabled]);
 
   useEffect(() => {
     return () => {
-      if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
-      if (pressTimerRef.current) window.clearTimeout(pressTimerRef.current);
+      if (loopRafRef.current !== null) window.cancelAnimationFrame(loopRafRef.current);
+      if (pressAnticipationTimerRef.current) window.clearTimeout(pressAnticipationTimerRef.current);
+      if (pressTriggerTimerRef.current) window.clearTimeout(pressTriggerTimerRef.current);
     };
   }, []);
 
   const clearLongPress = useCallback(() => {
-    if (pressTimerRef.current) {
-      window.clearTimeout(pressTimerRef.current);
-      pressTimerRef.current = null;
+    if (pressAnticipationTimerRef.current) {
+      window.clearTimeout(pressAnticipationTimerRef.current);
+      pressAnticipationTimerRef.current = null;
+    }
+    if (pressTriggerTimerRef.current) {
+      window.clearTimeout(pressTriggerTimerRef.current);
+      pressTriggerTimerRef.current = null;
     }
     pressOriginRef.current = null;
+    setIsPressing(false);
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -132,9 +199,11 @@ export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
 
     clearLongPress();
     pressOriginRef.current = { x: e.clientX, y: e.clientY };
-    pressTimerRef.current = window.setTimeout(() => {
-      pressTimerRef.current = null;
-      pressOriginRef.current = null;
+    pressAnticipationTimerRef.current = window.setTimeout(() => {
+      setIsPressing(true);
+    }, 120);
+    pressTriggerTimerRef.current = window.setTimeout(() => {
+      clearLongPress();
       onTriggerTaptic?.('toggle');
       onRequestJiggleMode();
     }, 550);
@@ -154,47 +223,22 @@ export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
     const el = surfaceRef.current;
     if (!el) return;
 
-    pointerHoveringRef.current = true;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
     const normX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     const normY = ((e.clientY - rect.top) / rect.height) * 2 - 1;
     const maxDeg = size === 'wide' ? 3.8 : 5.5;
-    const vector = computePointerTilt(normX, normY, maxDeg);
-
-    if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
-    rafRef.current = window.requestAnimationFrame(() => {
-      applySurfaceVars({
-        rx: `${vector.rotateX}deg`,
-        ry: `${vector.rotateY}deg`,
-        gx: `${vector.glareX}%`,
-        gy: `${vector.glareY}%`,
-        active: '1',
-        scale: '1.01',
-      });
-    });
+    pointerHoveringRef.current = true;
+    pointerTargetRef.current = computePointerTilt(normX, normY, maxDeg);
+    startSpringLoop();
   };
 
   const handlePointerLeave = () => {
     clearLongPress();
     pointerHoveringRef.current = false;
-    if (rafRef.current) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    if (gyroTilt && tiltEnabled && !jiggleMode) {
-      applySurfaceVars({
-        rx: `${gyroTilt.rotateX}deg`,
-        ry: `${gyroTilt.rotateY}deg`,
-        gx: `${gyroTilt.glareX}%`,
-        gy: `${gyroTilt.glareY}%`,
-        active: '0.68',
-        scale: '1',
-      });
-    } else {
-      resetSurfaceTilt();
-    }
+    pointerTargetRef.current = NEUTRAL_TILT_VECTOR;
+    startSpringLoop();
   };
 
   const canMovePrev = index > 0;
@@ -207,6 +251,7 @@ export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
       data-widget-id={widgetId}
       data-size={size}
       data-jiggle={jiggleMode ? 'true' : 'false'}
+      data-pressing={isPressing ? 'true' : 'false'}
       data-phase={index % 2 === 0 ? 'a' : 'b'}
       data-dragged={isDragged ? 'true' : 'false'}
       data-drag-over={isDragOver ? 'true' : 'false'}
@@ -240,12 +285,12 @@ export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
       onPointerCancel={clearLongPress}
       onPointerLeave={handlePointerLeave}
     >
-      <div ref={surfaceRef} className="ios-spatial-card-surface">
+      <div ref={surfaceRef} className="ios-spatial-card-surface" data-tilting="false">
         {jiggleMode ? (
-          <div className="ios-jiggle-controls" role="toolbar" aria-label={`Atur widget ${title}`}>
+          <>
             <button
               type="button"
-              className="ios-jiggle-hide-btn"
+              className="ios-jiggle-hide-badge"
               disabled={!canHide}
               onClick={() => {
                 onTriggerTaptic?.('tap');
@@ -254,14 +299,14 @@ export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
               aria-label={`Sembunyikan widget ${title}`}
               title={canHide ? 'Sembunyikan widget' : 'Minimal 1 widget harus tampil'}
             >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M3.5 8H12.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-              </svg>
+              <span className="ios-jiggle-hide-circle" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                  <path d="M3.5 8H12.5" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+                </svg>
+              </span>
             </button>
 
-            <span className="ios-jiggle-name-tag">{title}</span>
-
-            <div className="ios-jiggle-btn-group">
+            <div className="ios-jiggle-float-pill" role="toolbar" aria-label={`Atur widget ${title}`}>
               <button
                 type="button"
                 className="ios-jiggle-pill-btn"
@@ -316,7 +361,7 @@ export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
                 </svg>
               </button>
             </div>
-          </div>
+          </>
         ) : null}
 
         <div className={`ios-spatial-content ${jiggleMode ? 'ios-spatial-content-locked' : ''}`}>
