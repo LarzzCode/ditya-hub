@@ -1,7 +1,25 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { DEFAULT_SCHEDULE_CSV, DEFAULT_SCHEDULE_LABEL } from './data/defaultScheduleCsv';
 import { parseDelimitedSchedule } from './lib/scheduleParser';
 import { PUBLIC_PORTAL_PATH } from './lib/publicWarehouseEngine';
+import {
+  HOME_WIDGET_CATALOG,
+  computeGyroTilt,
+  createDefaultHomeLayout,
+  fetchCloudHomeLayout,
+  loadLocalHomeLayout,
+  moveHomeWidgetByStep,
+  reorderHomeWidgets,
+  resetCloudHomeLayout,
+  saveCloudHomeLayout,
+  saveLocalHomeLayout,
+  setHomeWidgetHidden,
+  toggleHomeWidgetSize,
+  type HomeLayoutConfig,
+  type HomeWidgetId,
+  type SpatialTiltVector,
+} from './lib/homeLayoutEngine';
 import {
   OWNER_GROUP,
   ROLE_ORDER,
@@ -137,7 +155,8 @@ import {
   type ShiftCalendarAgenda,
 } from './lib/shiftCalendar';
 import { DynamicIslandLiveActivity } from './components/DynamicIslandLiveActivity';
-import { EcosystemWebWidgets } from './components/EcosystemWebWidgets';
+import { EcosystemSingleWidget } from './components/EcosystemWebWidgets';
+import { SpatialTiltCard } from './components/SpatialTiltCard';
 import { ShiftHeroWidget } from './components/ShiftHeroWidget';
 import { IosShiftMonthCalendar } from './components/IosShiftMonthCalendar';
 import { DityaDropDialog } from './components/DityaDropDialog';
@@ -1456,6 +1475,131 @@ export const App: React.FC = () => {
 
   // Features #2, #4, #6: Telegram Briefing, Shift Overlap Finder, Cross-Device Quick Links
   const [utilityTab, setUtilityTab] = useState<UtilityDeckTab>('uptime');
+
+  // Home Screen Jiggle Mode + Spatial 3D Gyroscope Tilt (iOS 27 / VisionOS)
+  const [homeLayout, setHomeLayout] = useState<HomeLayoutConfig>(() => loadLocalHomeLayout());
+  const [isJiggleMode, setIsJiggleMode] = useState(false);
+  const [showHiddenWidgetsTray, setShowHiddenWidgetsTray] = useState(false);
+  const [draggedWidgetId, setDraggedWidgetId] = useState<HomeWidgetId | null>(null);
+  const [dragOverWidgetId, setDragOverWidgetId] = useState<HomeWidgetId | null>(null);
+  const [gyroTilt, setGyroTilt] = useState<SpatialTiltVector | null>(null);
+  const [gyroState, setGyroState] = useState<'idle' | 'active' | 'needs_permission' | 'unsupported'>(() => {
+    if (typeof window === 'undefined' || typeof DeviceOrientationEvent === 'undefined') {
+      return 'unsupported';
+    }
+    const devOri = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
+    return typeof devOri.requestPermission === 'function' ? 'needs_permission' : 'idle';
+  });
+  const homeLayoutCloudSyncedRef = useRef(false);
+
+  useEffect(() => {
+    if (homeLayoutCloudSyncedRef.current) return;
+    homeLayoutCloudSyncedRef.current = true;
+    void fetchCloudHomeLayout().then((cloudLayout) => {
+      if (!cloudLayout) return;
+      setHomeLayout(cloudLayout);
+      saveLocalHomeLayout(cloudLayout);
+    });
+  }, []);
+
+  const commitHomeLayout = useCallback((nextLayout: HomeLayoutConfig, animate = true) => {
+    const applyUpdate = () => {
+      setHomeLayout(nextLayout);
+    };
+    const doc = document as unknown as {
+      startViewTransition?: (cb: () => void) => { finished?: Promise<unknown> };
+    };
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (animate && !prefersReduced && typeof doc.startViewTransition === 'function') {
+      document.documentElement.classList.add('jwh-vt-cards');
+      try {
+        const vt = doc.startViewTransition(() => {
+          flushSync(applyUpdate);
+        });
+        void vt?.finished?.finally(() => {
+          document.documentElement.classList.remove('jwh-vt-cards');
+        });
+      } catch {
+        document.documentElement.classList.remove('jwh-vt-cards');
+        applyUpdate();
+      }
+    } else {
+      applyUpdate();
+    }
+    saveLocalHomeLayout(nextLayout);
+    void saveCloudHomeLayout(nextLayout);
+  }, []);
+
+  const requestIosGyroscopePermission = useCallback(async () => {
+    const devOri = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
+    if (typeof devOri?.requestPermission !== 'function') {
+      setGyroState('active');
+      return;
+    }
+    try {
+      const res = await devOri.requestPermission();
+      setGyroState(res === 'granted' ? 'active' : 'needs_permission');
+    } catch {
+      setGyroState('needs_permission');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isJiggleMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsJiggleMode(false);
+        setDraggedWidgetId(null);
+        setDragOverWidgetId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isJiggleMode]);
+
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      !homeLayout.spatialTiltEnabled ||
+      isJiggleMode ||
+      activeView !== 'home' ||
+      gyroState === 'needs_permission' ||
+      gyroState === 'unsupported'
+    ) {
+      setGyroTilt(null);
+      return;
+    }
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setGyroTilt(null);
+      return;
+    }
+
+    let frameId: number | null = null;
+    const onOrientation = (event: DeviceOrientationEvent) => {
+      if (event.beta === null && event.gamma === null) return;
+      if (frameId !== null) return;
+      const b = event.beta;
+      const g = event.gamma;
+      frameId = window.requestAnimationFrame(() => {
+        frameId = null;
+        setGyroState('active');
+        setGyroTilt(computeGyroTilt(b, g, 5.5));
+      });
+    };
+
+    window.addEventListener('deviceorientation', onOrientation, { passive: true });
+    return () => {
+      window.removeEventListener('deviceorientation', onOrientation);
+      if (frameId !== null) window.cancelAnimationFrame(frameId);
+    };
+  }, [activeView, gyroState, homeLayout.spatialTiltEnabled, isJiggleMode]);
+
+  const visibleHomeWidgetIds = useMemo(() => {
+    const hiddenSet = new Set(homeLayout.hidden);
+    return homeLayout.order.filter((id) => !hiddenSet.has(id));
+  }, [homeLayout.hidden, homeLayout.order]);
   const [telegramDialogOpen, setTelegramDialogOpen] = useState(false);
   const [overlapDialogOpen, setOverlapDialogOpen] = useState(false);
   const [portalLinkCopied, setPortalLinkCopied] = useState(false);
@@ -1752,6 +1896,10 @@ export const App: React.FC = () => {
           break;
         case 'toggle_taptic':
           handleToggleTaptic();
+          break;
+        case 'toggle_jiggle_mode':
+          navigateToView('home');
+          setIsJiggleMode((prev) => !prev);
           break;
       }
     },
@@ -2597,6 +2745,33 @@ export const App: React.FC = () => {
                       </span>
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fireTaptic('toggle');
+                        setIsJiggleMode((prev) => !prev);
+                      }}
+                      aria-pressed={isJiggleMode}
+                      className="dh-sky-pill"
+                      style={
+                        isJiggleMode
+                          ? {
+                              background: 'var(--cobalt-tint-bg)',
+                              borderColor: 'var(--cobalt-tint-border)',
+                              color: 'var(--cobalt-tint-text)',
+                            }
+                          : undefined
+                      }
+                    >
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <rect x="3" y="3" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
+                        <rect x="11" y="3" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
+                        <rect x="3" y="11" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
+                        <rect x="11" y="11" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
+                      </svg>
+                      <span>{isJiggleMode ? 'Selesai Atur' : 'Atur Beranda'}</span>
+                    </button>
+
                     <div className="ios-disclosure" hidden={!skyPickerOpen}>
                       <div
                         id="sky-atmosphere-picker"
@@ -2728,76 +2903,245 @@ export const App: React.FC = () => {
                   ) : null}
                 </div>
 
-                <div className="hub-layout">
-                  {/* MENU 1: JADWAL KERJA WH-A (iOS 27 Calendar & Shift Cockpit Widget) */}
-                  <ShiftHeroWidget
-                    todayIso={jakartaNow.isoDate}
-                    ownerGroup={OWNER_GROUP}
-                    totalPeopleCount={dataset.people.length}
-                    todayCode={todayShiftInfo.code}
-                    todayMeta={todayMeta}
-                    tomorrowCode={todayStreakInfo.tomorrowShift}
-                    tomorrowMeta={todayTomorrowMeta}
-                    headline={buildOwnerHeadline(todayShiftInfo.code, todayStreakInfo.tomorrowShift)}
-                    streakIndex={todayStreakInfo.streakIndex}
-                    streakTotal={todayStreakInfo.streakTotal}
-                    daysUntilNextOff={todayStreakInfo.daysUntilNextOff}
-                    nextOffIso={todayStreakInfo.nextOffIso}
-                    activeDutyShift={activeDutyShiftToday}
-                    colleagues={todayColleagueSummary.colleagues}
-                    totalColleagues={todayColleagueSummary.totalCount}
-                    nextAgenda={nextUpcomingAgenda}
-                    onOpenShiftView={() => navigateToView('shift', 'forward')}
-                    onOpenShareDialog={() => setShareDialogOpen(true)}
-                    onTriggerTaptic={fireTaptic}
-                  />
+                {isJiggleMode ? (
+                  <div className="ios-jiggle-toolbar" role="region" aria-label="Pengaturan Tata Letak Beranda">
+                    <div className="ios-jiggle-toolbar-row">
+                      <div className="ios-jiggle-toolbar-title">
+                        <strong>Mode Atur Beranda iOS 27</strong>
+                        <span>
+                          Seret kartu, ketuk panah geser, atau ubah ukuran Ringkas / Lebar. Tersinkron otomatis ke Cloud.
+                        </span>
+                      </div>
 
-                  {/* iOS 27 Home Screen Web Widgets: Lar Finance, Quran PWA, & Ditya Tools */}
-                  <EcosystemWebWidgets
-                    financeSummary={financeSummary}
-                    hasFinanceConfig={Boolean(financeConfig)}
-                    isStealth={isStealth}
-                    todayQuranRecord={todayQuranRecord}
-                    quranStreakDays={quranStreakDays}
-                    externalQuranUrl={externalQuranUrl}
-                    uptimeItems={uptimeItems}
-                    onOpenHubView={(view) => navigateToView(view, 'forward')}
-                    onTriggerTaptic={fireTaptic}
-                  />
+                      <div className="ios-jiggle-toolbar-actions">
+                        {homeLayout.hidden.length > 0 ? (
+                          <button
+                            type="button"
+                            className="dh-btn"
+                            aria-expanded={showHiddenWidgetsTray}
+                            onClick={() => {
+                              fireTaptic('tap');
+                              setShowHiddenWidgetsTray((prev) => !prev);
+                            }}
+                          >
+                            + Widget Tersembunyi ({homeLayout.hidden.length})
+                          </button>
+                        ) : null}
+
+                        <button
+                          type="button"
+                          className="dh-btn"
+                          aria-pressed={homeLayout.spatialTiltEnabled}
+                          onClick={() => {
+                            fireTaptic('toggle');
+                            commitHomeLayout(
+                              {
+                                ...homeLayout,
+                                spatialTiltEnabled: !homeLayout.spatialTiltEnabled,
+                              },
+                              false
+                            );
+                          }}
+                        >
+                          Efek 3D: {homeLayout.spatialTiltEnabled ? 'Aktif' : 'Mati'}
+                        </button>
+
+                        {gyroState === 'needs_permission' ? (
+                          <button
+                            type="button"
+                            className="dh-btn"
+                            onClick={() => {
+                              fireTaptic('tap');
+                              void requestIosGyroscopePermission();
+                            }}
+                          >
+                            Aktifkan Gyroscope HP
+                          </button>
+                        ) : null}
+
+                        <button
+                          type="button"
+                          className="dh-btn"
+                          onClick={() => {
+                            fireTaptic('toggle');
+                            const reset = createDefaultHomeLayout();
+                            commitHomeLayout(reset, true);
+                            void resetCloudHomeLayout();
+                            setShowHiddenWidgetsTray(false);
+                          }}
+                        >
+                          Reset Default
+                        </button>
+
+                        <button
+                          type="button"
+                          className="dh-btn dh-btn-primary"
+                          onClick={() => {
+                            fireTaptic('success');
+                            setIsJiggleMode(false);
+                            setShowHiddenWidgetsTray(false);
+                          }}
+                        >
+                          Selesai
+                        </button>
+                      </div>
+                    </div>
+
+                    {homeLayout.hidden.length > 0 ? (
+                      <div className="ios-disclosure" hidden={!showHiddenWidgetsTray}>
+                        <div className="ios-jiggle-hidden-tray">
+                          {homeLayout.hidden.map((hid) => (
+                            <button
+                              key={hid}
+                              type="button"
+                              className="dh-pill-chip"
+                              onClick={() => {
+                                fireTaptic('success');
+                                commitHomeLayout(setHomeWidgetHidden(homeLayout, hid, false), true);
+                              }}
+                            >
+                              + Tampilkan {HOME_WIDGET_CATALOG[hid].title}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <div className="ios-home-spatial-grid" aria-label="Grid Widget Beranda">
+                  {visibleHomeWidgetIds.map((widgetId, idx) => {
+                    const size = homeLayout.sizes[widgetId] || HOME_WIDGET_CATALOG[widgetId].defaultSize;
+                    let widgetNode: React.ReactNode = null;
+
+                    if (widgetId === 'shift') {
+                      widgetNode = (
+                        <ShiftHeroWidget
+                          todayIso={jakartaNow.isoDate}
+                          ownerGroup={OWNER_GROUP}
+                          totalPeopleCount={dataset.people.length}
+                          todayCode={todayShiftInfo.code}
+                          todayMeta={todayMeta}
+                          tomorrowCode={todayStreakInfo.tomorrowShift}
+                          tomorrowMeta={todayTomorrowMeta}
+                          headline={buildOwnerHeadline(todayShiftInfo.code, todayStreakInfo.tomorrowShift)}
+                          streakIndex={todayStreakInfo.streakIndex}
+                          streakTotal={todayStreakInfo.streakTotal}
+                          daysUntilNextOff={todayStreakInfo.daysUntilNextOff}
+                          nextOffIso={todayStreakInfo.nextOffIso}
+                          activeDutyShift={activeDutyShiftToday}
+                          colleagues={todayColleagueSummary.colleagues}
+                          totalColleagues={todayColleagueSummary.totalCount}
+                          nextAgenda={nextUpcomingAgenda}
+                          onOpenShiftView={() => navigateToView('shift', 'forward')}
+                          onOpenShareDialog={() => setShareDialogOpen(true)}
+                          onTriggerTaptic={fireTaptic}
+                        />
+                      );
+                    } else if (widgetId === 'finance' || widgetId === 'quran' || widgetId === 'tools') {
+                      widgetNode = (
+                        <EcosystemSingleWidget
+                          widgetId={widgetId}
+                          size={size}
+                          financeSummary={financeSummary}
+                          hasFinanceConfig={Boolean(financeConfig)}
+                          isStealth={isStealth}
+                          todayQuranRecord={todayQuranRecord}
+                          quranStreakDays={quranStreakDays}
+                          externalQuranUrl={externalQuranUrl}
+                          uptimeItems={uptimeItems}
+                          onOpenHubView={(view) => navigateToView(view, 'forward')}
+                          onTriggerTaptic={fireTaptic}
+                        />
+                      );
+                    } else {
+                      widgetNode = (
+                        <WorkspaceUtilityDeck
+                          activeTab={utilityTab}
+                          onTabChange={setUtilityTab}
+                          weekShifts={next7DaysPulse}
+                          onJumpToShiftDate={(isoDate) => {
+                            handleSelectDate(isoDate);
+                            navigateToView('shift', 'forward');
+                          }}
+                          uptimeItems={uptimeItems}
+                          uptimeLastChecked={uptimeLastChecked}
+                          uptimeLoading={uptimeLoading}
+                          uptimeChecking={uptimeChecking}
+                          uptimeError={uptimeError}
+                          onRetryUptime={() => void loadUptimeStatus()}
+                          onRunUptimeCheck={handleRunUptimeCheck}
+                          onAddUptimeTarget={handleAddUptimeTarget}
+                          onDeleteUptimeTarget={handleDeleteUptimeTarget}
+                          handoffItems={handoffItems}
+                          handoffLoading={handoffLoading}
+                          handoffError={handoffError}
+                          onRetryHandoff={() => void loadHandoffItems()}
+                          onCreateHandoff={handleCreateHandoff}
+                          onToggleHandoffStatus={handleToggleHandoffStatus}
+                          onDeleteHandoff={handleDeleteHandoff}
+                          onClearDoneHandoff={handleClearDoneHandoff}
+                          quickLinks={quickLinks}
+                          quickLinksLoading={quickLinksLoading}
+                          quickLinksError={quickLinksError}
+                          onRetryQuickLinks={() => void loadQuickLinks()}
+                          onCreateQuickLink={handleCreateQuickLink}
+                          onDeleteQuickLink={handleDeleteQuickLink}
+                        />
+                      );
+                    }
+
+                    return (
+                      <SpatialTiltCard
+                        key={widgetId}
+                        widgetId={widgetId}
+                        title={HOME_WIDGET_CATALOG[widgetId].title}
+                        size={size}
+                        index={idx}
+                        totalVisible={visibleHomeWidgetIds.length}
+                        jiggleMode={isJiggleMode}
+                        tiltEnabled={homeLayout.spatialTiltEnabled}
+                        gyroTilt={gyroTilt}
+                        isDragged={draggedWidgetId === widgetId}
+                        isDragOver={dragOverWidgetId === widgetId && draggedWidgetId !== widgetId}
+                        onDragStart={(id) => {
+                          setDraggedWidgetId(id);
+                        }}
+                        onDragOver={(id) => {
+                          setDragOverWidgetId(id);
+                        }}
+                        onDragLeave={(id) => {
+                          setDragOverWidgetId((prev) => (prev === id ? null : prev));
+                        }}
+                        onDrop={(targetId) => {
+                          if (draggedWidgetId && draggedWidgetId !== targetId) {
+                            fireTaptic('success');
+                            commitHomeLayout(reorderHomeWidgets(homeLayout, draggedWidgetId, targetId), true);
+                          }
+                          setDraggedWidgetId(null);
+                          setDragOverWidgetId(null);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedWidgetId(null);
+                          setDragOverWidgetId(null);
+                        }}
+                        onMoveStep={(id, delta) => {
+                          commitHomeLayout(moveHomeWidgetByStep(homeLayout, id, delta), true);
+                        }}
+                        onToggleSize={(id) => {
+                          commitHomeLayout(toggleHomeWidgetSize(homeLayout, id), true);
+                        }}
+                        onHideWidget={(id) => {
+                          commitHomeLayout(setHomeWidgetHidden(homeLayout, id, true), true);
+                        }}
+                        onRequestJiggleMode={() => setIsJiggleMode(true)}
+                        onTriggerTaptic={fireTaptic}
+                      >
+                        {widgetNode}
+                      </SpatialTiltCard>
+                    );
+                  })}
                 </div>
-
-                <WorkspaceUtilityDeck
-                  activeTab={utilityTab}
-                  onTabChange={setUtilityTab}
-                  weekShifts={next7DaysPulse}
-                  onJumpToShiftDate={(isoDate) => {
-                    handleSelectDate(isoDate);
-                    navigateToView('shift', 'forward');
-                  }}
-                  uptimeItems={uptimeItems}
-                  uptimeLastChecked={uptimeLastChecked}
-                  uptimeLoading={uptimeLoading}
-                  uptimeChecking={uptimeChecking}
-                  uptimeError={uptimeError}
-                  onRetryUptime={() => void loadUptimeStatus()}
-                  onRunUptimeCheck={handleRunUptimeCheck}
-                  onAddUptimeTarget={handleAddUptimeTarget}
-                  onDeleteUptimeTarget={handleDeleteUptimeTarget}
-                  handoffItems={handoffItems}
-                  handoffLoading={handoffLoading}
-                  handoffError={handoffError}
-                  onRetryHandoff={() => void loadHandoffItems()}
-                  onCreateHandoff={handleCreateHandoff}
-                  onToggleHandoffStatus={handleToggleHandoffStatus}
-                  onDeleteHandoff={handleDeleteHandoff}
-                  onClearDoneHandoff={handleClearDoneHandoff}
-                  quickLinks={quickLinks}
-                  quickLinksLoading={quickLinksLoading}
-                  quickLinksError={quickLinksError}
-                  onRetryQuickLinks={() => void loadQuickLinks()}
-                  onCreateQuickLink={handleCreateQuickLink}
-                  onDeleteQuickLink={handleDeleteQuickLink}
-                />
               </section>
             ) : null}
 

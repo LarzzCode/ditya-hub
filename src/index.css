@@ -6576,3 +6576,283 @@ html.jwh-vt-cards {
     animation: none !important;
   }
 }
+
+/* =========================================================
+   iOS 27 Home Screen Jiggle Mode & VisionOS 3D Spatial Tilt
+   (Zero backdrop-filter; GPU transforms & radial specular glare)
+   ========================================================= */
+.ios-home-spatial-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  margin-block-end: 1rem;
+}
+
+@media (min-width: 640px) {
+  .ios-home-spatial-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+  }
+
+  .ios-spatial-slot[data-size="wide"] {
+    grid-column: 1 / -1;
+  }
+}
+
+.ios-spatial-slot {
+  position: relative;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  view-transition-class: ios-home-widget-slot;
+}
+
+::view-transition-group(.ios-home-widget-slot) {
+  animation-duration: 280ms;
+  animation-timing-function: var(--spring-out);
+}
+
+.ios-spatial-slot[data-jiggle="true"] {
+  cursor: grab;
+}
+
+.ios-spatial-slot[data-dragged="true"] {
+  opacity: 0.56;
+}
+
+.ios-spatial-slot[data-drag-over="true"] .ios-spatial-card-surface {
+  outline: 2.5px dashed var(--cobalt-solid);
+  outline-offset: 4px;
+  transform: scale(1.012);
+}
+
+.ios-spatial-card-surface {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  border-radius: 26px;
+  transform: perspective(960px)
+    rotateX(var(--tilt-rx, 0deg))
+    rotateY(var(--tilt-ry, 0deg))
+    scale(var(--tilt-scale, 1));
+  transform-style: preserve-3d;
+  transition: transform 220ms var(--spring-out), outline-color 160ms ease;
+  will-change: transform;
+}
+
+.ios-spatial-content {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.ios-spatial-content > .ios-utility-deck {
+  margin-block-start: 0;
+  block-size: 100%;
+}
+
+.ios-spatial-fill {
+  flex: 1 1 auto;
+  block-size: 100%;
+}
+
+.ios-spatial-content-locked {
+  pointer-events: none;
+  user-select: none;
+}
+
+.ios-spatial-glare {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    circle 280px at var(--glare-x, 50%) var(--glare-y, 50%),
+    rgba(255, 255, 255, 0.16),
+    transparent 68%
+  );
+  opacity: var(--tilt-active, 0);
+  transition: opacity 220ms ease;
+}
+
+@keyframes ios-jiggle-a {
+  0%,
+  100% {
+    transform: rotate(-0.75deg) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: rotate(0.75deg) translate3d(0, -1px, 0);
+  }
+}
+
+@keyframes ios-jiggle-b {
+  0%,
+  100% {
+    transform: rotate(0.75deg) translate3d(0, -1px, 0);
+  }
+  50% {
+    transform: rotate(-0.75deg) translate3d(0, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ios-spatial-slot[data-jiggle="true"][data-phase="a"] .ios-spatial-card-surface {
+    animation: ios-jiggle-a 310ms ease-in-out infinite;
+  }
+
+  .ios-spatial-slot[data-jiggle="true"][data-phase="b"] .ios-spatial-card-surface {
+    animation: ios-jiggle-b 330ms ease-in-out infinite;
+  }
+}
+
+.ios-jiggle-toolbar {
+  margin-block-end: 0.95rem;
+  padding: 0.85rem 1rem;
+  border-radius: 20px;
+  background: var(--bg-surface);
+  border: 1px solid var(--cobalt-tint-border);
+  box-shadow: inset 0 1px 0 var(--specular-edge), 0 10px 26px rgba(13, 21, 40, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.ios-jiggle-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.ios-jiggle-toolbar-title {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.ios-jiggle-toolbar-title strong {
+  font-size: 0.95rem;
+  font-weight: 780;
+  color: var(--text-primary);
+}
+
+.ios-jiggle-toolbar-title span {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.ios-jiggle-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.ios-jiggle-hidden-tray {
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.ios-jiggle-controls {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.42rem 0.55rem;
+  margin-block-end: 0.45rem;
+  border-radius: 16px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-control);
+  box-shadow: 0 6px 14px rgba(4, 8, 22, 0.14);
+}
+
+.ios-jiggle-hide-btn {
+  inline-size: 36px;
+  block-size: 36px;
+  border-radius: 50%;
+  border: 1px solid #991B1B;
+  background: #B91C1C;
+  color: #FFFFFF;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 160ms var(--spring-bouncy), background-color 160ms ease;
+}
+
+.ios-jiggle-hide-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.ios-jiggle-hide-btn:not(:disabled):active {
+  transform: scale(0.9);
+}
+
+.ios-jiggle-name-tag {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-size: 0.78rem;
+  font-weight: 760;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ios-jiggle-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+}
+
+.ios-jiggle-pill-btn {
+  min-block-size: 36px;
+  padding: 0.25rem 0.62rem;
+  border-radius: var(--radius-capsule);
+  border: 1px solid var(--border-control);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 740;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 160ms var(--spring-bouncy), border-color 160ms ease;
+}
+
+.ios-jiggle-pill-btn:active {
+  transform: scale(0.94);
+}
+
+.ios-jiggle-pill-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.ios-jiggle-step-btn {
+  min-inline-size: 36px;
+  padding-inline: 0.35rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ios-spatial-card-surface,
+  .ios-spatial-glare,
+  .ios-jiggle-hide-btn,
+  .ios-jiggle-pill-btn {
+    transition-duration: 1ms !important;
+    animation: none !important;
+    transform: none !important;
+  }
+}

@@ -71,6 +71,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/lockScreenWidgets.ts',
     'src/lib/iosWebWidgets.ts',
     'src/lib/shiftCalendar.ts',
+    'src/lib/homeLayoutEngine.ts',
     'src/components/IosSwitch.tsx',
     'src/components/TapticFocusDialog.tsx',
     'src/components/NativeDialog.tsx',
@@ -98,6 +99,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/ShiftHeroWidget.tsx',
     'src/components/IosShiftMonthCalendar.tsx',
     'src/components/PublicWarehousePortal.tsx',
+    'src/components/SpatialTiltCard.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -129,6 +131,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/lockScreenWidgets.ts',
     'src/lib/iosWebWidgets.ts',
     'src/lib/shiftCalendar.ts',
+    'src/lib/homeLayoutEngine.ts',
     'src/components/IosSwitch.tsx',
     'src/components/TapticFocusDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -155,6 +158,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/ShiftHeroWidget.tsx',
     'src/components/IosShiftMonthCalendar.tsx',
     'src/components/PublicWarehousePortal.tsx',
+    'src/components/SpatialTiltCard.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -3050,6 +3054,152 @@ test('Worker /api/public-roster enforces PIN write guard and sanitizes public da
     );
     assert.equal(okDel.status, 200);
     assert.equal((await okDel.json()).dataset, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('homeLayoutEngine normalizes layout, reorders, resizes, guards last widget, and bounds 3D tilt', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-layout-'));
+  try {
+    await transpileTsToTempDir(['src/lib/homeLayoutEngine.ts'], tmpDir);
+    const engine = await import(pathToFileURL(path.join(tmpDir, 'homeLayoutEngine.mjs')).href);
+
+    const def = engine.createDefaultHomeLayout();
+    assert.deepEqual(def.order, ['shift', 'finance', 'quran', 'tools', 'utility']);
+    assert.equal(def.sizes.shift, 'wide');
+    assert.equal(def.sizes.finance, 'compact');
+    assert.equal(def.spatialTiltEnabled, true);
+
+    // Recovers duplicates / invalid IDs and refuses hiding all 5 widgets
+    const normalized = engine.normalizeHomeLayout({
+      order: ['quran', 'invalid_id', 'quran', 'shift'],
+      sizes: { quran: 'wide', finance: 'mega' },
+      hidden: ['shift', 'finance', 'quran', 'tools', 'utility'],
+      spatialTiltEnabled: false,
+    });
+    assert.deepEqual(normalized.order, ['quran', 'shift', 'finance', 'tools', 'utility']);
+    assert.equal(normalized.sizes.quran, 'wide');
+    assert.equal(normalized.sizes.finance, 'compact');
+    assert.deepEqual(normalized.hidden, []);
+    assert.equal(normalized.spatialTiltEnabled, false);
+
+    // Reorder + moveStep + toggleSize
+    const reordered = engine.reorderHomeWidgets(def, 'tools', 'shift');
+    assert.deepEqual(reordered.order, ['tools', 'shift', 'finance', 'quran', 'utility']);
+
+    const stepped = engine.moveHomeWidgetByStep(def, 'finance', -1);
+    assert.deepEqual(stepped.order, ['finance', 'shift', 'quran', 'tools', 'utility']);
+
+    const resized = engine.toggleHomeWidgetSize(def, 'finance');
+    assert.equal(resized.sizes.finance, 'wide');
+
+    // Prevent hiding last visible widget
+    let cur = def;
+    for (const id of ['shift', 'finance', 'quran', 'tools']) {
+      cur = engine.setHomeWidgetHidden(cur, id, true);
+    }
+    assert.equal(cur.hidden.length, 4);
+    cur = engine.setHomeWidgetHidden(cur, 'utility', true);
+    assert.equal(cur.hidden.length, 4);
+    cur = engine.setHomeWidgetHidden(cur, 'finance', false);
+    assert.equal(cur.hidden.includes('finance'), false);
+
+    // Pointer & Gyroscope 3D tilt math clamping
+    const corner = engine.computePointerTilt(3, -3, 5.5);
+    assert.equal(corner.rotateX, 5.5);
+    assert.equal(corner.rotateY, 5.5);
+    assert.equal(corner.glareX, 86);
+    assert.equal(corner.glareY, 14);
+
+    const neutralGyro = engine.computeGyroTilt(42, 0, 6);
+    assert.equal(neutralGyro.rotateX, 0);
+    assert.equal(neutralGyro.rotateY, 0);
+    assert.equal(neutralGyro.glareX, 50);
+
+    const tiltedGyro = engine.computeGyroTilt(74, -32, 6);
+    assert.equal(tiltedGyro.rotateX, -6);
+    assert.equal(tiltedGyro.rotateY, -6);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Worker /api/home-layout persists, sanitizes, and resets Home Screen layout in KV', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-layout-worker-'));
+  try {
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    const kvMap = new Map();
+    const mockEnv = {
+      DITYA_SYNC_KV: {
+        async get(key, type) {
+          const val = kvMap.get(key);
+          if (val === undefined) return null;
+          return type === 'json' ? JSON.parse(val) : val;
+        },
+        async put(key, val) {
+          kvMap.set(key, val);
+        },
+        async delete(key) {
+          kvMap.delete(key);
+        },
+      },
+    };
+
+    const getInitial = await workerMod.handleHomeLayoutRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/home-layout'),
+      mockEnv
+    );
+    assert.equal(getInitial.status, 200);
+    assert.equal((await getInitial.json()).layout, null);
+
+    const postRes = await workerMod.handleHomeLayoutRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/home-layout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          order: ['finance', 'quran', 'shift'],
+          sizes: { finance: 'wide', quran: 'compact', bad: 'wide' },
+          hidden: ['tools'],
+          spatialTiltEnabled: true,
+        }),
+      }),
+      mockEnv,
+      1797600000000
+    );
+    assert.equal(postRes.status, 200);
+    const postJson = await postRes.json();
+    assert.equal(postJson.ok, true);
+    assert.deepEqual(postJson.layout.order, ['finance', 'quran', 'shift', 'tools', 'utility']);
+    assert.equal(postJson.layout.sizes.finance, 'wide');
+    assert.deepEqual(postJson.layout.hidden, ['tools']);
+
+    const getSaved = await workerMod.handleHomeLayoutRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/home-layout'),
+      mockEnv
+    );
+    assert.equal(getSaved.status, 200);
+    assert.equal((await getSaved.json()).layout.order[0], 'finance');
+
+    const delRes = await workerMod.handleHomeLayoutRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/home-layout', {
+        method: 'DELETE',
+      }),
+      mockEnv
+    );
+    assert.equal(delRes.status, 200);
+    assert.equal((await delRes.json()).layout, null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

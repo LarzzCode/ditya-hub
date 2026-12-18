@@ -33,7 +33,8 @@ export type SpotlightAction =
   | { type: 'toggle_sky_picker' }
   | { type: 'open_privacy_lock' }
   | { type: 'lock_app_now' }
-  | { type: 'toggle_taptic' };
+  | { type: 'toggle_taptic' }
+  | { type: 'toggle_jiggle_mode' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -402,6 +403,16 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
       subtitle: 'Ubah atau pratinjau suasana latar langit Pagi, Siang, Senja, Malam, atau Hujan',
       badge: 'Langit',
       action: { type: 'toggle_sky_picker' },
+    });
+  }
+
+  if (/(jiggle|atur beranda|atur widget|layout|spatial|3d|gyroscope|susun)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-jiggle-mode',
+      title: 'Atur Tata Letak Beranda (Jiggle Mode & 3D)',
+      subtitle: 'Geser, ubah ukuran Ringkas/Lebar, atau sembunyikan kartu di Beranda',
+      badge: 'Beranda',
+      action: { type: 'toggle_jiggle_mode' },
     });
   }
 

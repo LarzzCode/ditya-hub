@@ -39,6 +39,16 @@ const PUBLIC_ROSTER_KV_KEY = 'ditya_public_roster_v1';
 const VALID_PUBLIC_SHIFT_CODES = new Set(['1', '2', '3', 'OFF', 'MID', 'BACKUP', '']);
 const VALID_PUBLIC_WAREHOUSES = new Set(['WH-A', 'WH-CE', 'All']);
 const VALID_PUBLIC_ROLE_GROUPS = new Set(['Manajemen', 'Admin WH', 'Checker', 'Picker', 'Operator']);
+const HOME_LAYOUT_KV_KEY = 'ditya_home_layout_v1';
+const VALID_HOME_WIDGET_IDS = ['shift', 'finance', 'quran', 'tools', 'utility'];
+const DEFAULT_HOME_WIDGET_SIZES = {
+  shift: 'wide',
+  finance: 'compact',
+  quran: 'compact',
+  tools: 'wide',
+  utility: 'wide',
+};
+const VALID_HOME_WIDGET_SIZES = new Set(['compact', 'wide']);
 const TG_WEBHOOK_SCHEMA_KV_KEY = 'ditya_tg_wh_schema_v2';
 const MAX_CALENDAR_AGENDAS = 60;
 const VALID_AGENDA_CATEGORIES = new Set(['Kuliah UT', 'Kerja WH', 'Keuangan', 'Pribadi']);
@@ -2645,6 +2655,117 @@ export async function handlePublicRosterRequest(request, env, nowMs = Date.now()
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+export function sanitizeHomeLayoutPayload(raw) {
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const validSet = new Set(VALID_HOME_WIDGET_IDS);
+
+  const order = [];
+  const seenOrder = new Set();
+  if (Array.isArray(input.order)) {
+    for (const id of input.order) {
+      if (typeof id === 'string' && validSet.has(id) && !seenOrder.has(id)) {
+        seenOrder.add(id);
+        order.push(id);
+      }
+    }
+  }
+  for (const fallbackId of VALID_HOME_WIDGET_IDS) {
+    if (!seenOrder.has(fallbackId)) {
+      seenOrder.add(fallbackId);
+      order.push(fallbackId);
+    }
+  }
+
+  const rawSizes = input.sizes && typeof input.sizes === 'object' ? input.sizes : {};
+  const sizes = {};
+  for (const id of VALID_HOME_WIDGET_IDS) {
+    sizes[id] = VALID_HOME_WIDGET_SIZES.has(rawSizes[id])
+      ? rawSizes[id]
+      : DEFAULT_HOME_WIDGET_SIZES[id];
+  }
+
+  const hidden = [];
+  const seenHidden = new Set();
+  if (Array.isArray(input.hidden)) {
+    for (const id of input.hidden) {
+      if (typeof id === 'string' && validSet.has(id) && !seenHidden.has(id)) {
+        seenHidden.add(id);
+        hidden.push(id);
+      }
+    }
+  }
+  if (hidden.length >= VALID_HOME_WIDGET_IDS.length) {
+    hidden.length = 0;
+  }
+
+  const spatialTiltEnabled = input.spatialTiltEnabled !== false;
+  const updatedAt =
+    typeof input.updatedAt === 'string' && input.updatedAt.trim()
+      ? input.updatedAt.trim().slice(0, 40)
+      : '';
+
+  return {
+    order,
+    sizes,
+    hidden,
+    spatialTiltEnabled,
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+export async function handleHomeLayoutRequest(request, env, nowMs = Date.now()) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  if (request.method === 'GET') {
+    const rawStored = await env.DITYA_SYNC_KV.get(HOME_LAYOUT_KV_KEY, 'json');
+    const layout =
+      rawStored && typeof rawStored === 'object' ? sanitizeHomeLayoutPayload(rawStored) : null;
+    return jsonResponse({ layout }, 200, request);
+  }
+
+  if (request.method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    const sanitized = sanitizeHomeLayoutPayload(body);
+    const saved = {
+      ...sanitized,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    await env.DITYA_SYNC_KV.put(HOME_LAYOUT_KV_KEY, JSON.stringify(saved));
+    return jsonResponse({ ok: true, layout: saved }, 200, request);
+  }
+
+  if (request.method === 'DELETE') {
+    if (typeof env.DITYA_SYNC_KV.delete === 'function') {
+      await env.DITYA_SYNC_KV.delete(HOME_LAYOUT_KV_KEY);
+    } else {
+      await env.DITYA_SYNC_KV.put(HOME_LAYOUT_KV_KEY, JSON.stringify(null));
+    }
+    return jsonResponse({ ok: true, layout: null }, 200, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
 function appendTeamSummaryLines(lines, shiftCode, teammates) {
   if (shiftCode !== '1' && shiftCode !== '2' && shiftCode !== '3') return;
   if (!teammates) return;
@@ -4654,6 +4775,9 @@ export default {
     }
     if (url.pathname === '/api/public-roster') {
       return handlePublicRosterRequest(request, env);
+    }
+    if (url.pathname === '/api/home-layout') {
+      return handleHomeLayoutRequest(request, env);
     }
     if (url.pathname === '/api/telegram-briefing') {
       return handleTelegramBriefingRequest(request, env);
