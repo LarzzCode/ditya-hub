@@ -269,19 +269,74 @@ export function computePointerTilt(
   };
 }
 
+export type ScreenRightAngle = 0 | 90 | 180 | 270;
+
+/**
+ * Normalizes any screen orientation angle (including iOS -90) to one of the
+ * four canonical right angles: 0, 90, 180, or 270 degrees.
+ */
+export function normalizeScreenAngle(angle?: number | null): ScreenRightAngle {
+  if (typeof angle !== 'number' || !Number.isFinite(angle)) return 0;
+  const wrapped = ((Math.round(angle / 90) * 90) % 360 + 360) % 360;
+  if (wrapped === 90 || wrapped === 180 || wrapped === 270) return wrapped;
+  return 0;
+}
+
+/**
+ * Remaps device orientation beta/gamma axes into screen-relative pitch and roll
+ * so tilting a phone in landscape matches portrait 3D card direction.
+ */
+export function remapGyroToScreen(
+  beta: number,
+  gamma: number,
+  screenAngle: ScreenRightAngle
+): { pitch: number; roll: number } {
+  switch (screenAngle) {
+    case 90:
+      return { pitch: -gamma, roll: beta };
+    case 270:
+      return { pitch: gamma, roll: -beta };
+    case 180:
+      return { pitch: -beta, roll: -gamma };
+    default:
+      return { pitch: beta, roll: gamma };
+  }
+}
+
 /**
  * Maps mobile gyroscope orientation angles (beta/gamma) onto bounded 3D
- * card tilt around a comfortable handheld viewing pitch (42 degrees).
+ * card tilt calibrated for portrait and landscape screen orientations.
  */
 export function computeGyroTilt(
   beta: number | null,
   gamma: number | null,
-  maxDeg = 6
+  maxDeg = 6,
+  screenAngle = 0,
+  neutralPitch?: number
 ): SpatialTiltVector {
-  const safeBeta = typeof beta === 'number' && Number.isFinite(beta) ? beta : 42;
+  const angle = normalizeScreenAngle(screenAngle);
+  const isLandscape = angle === 90 || angle === 270;
+  const defaultPitch = isLandscape ? 35 : 42;
+  const hasNeutral =
+    typeof neutralPitch === 'number' && Number.isFinite(neutralPitch);
+  const targetNeutral = hasNeutral ? clampNumber(neutralPitch, 10, 75) : defaultPitch;
+
+  const safeBeta = typeof beta === 'number' && Number.isFinite(beta) ? beta : defaultPitch;
   const safeGamma = typeof gamma === 'number' && Number.isFinite(gamma) ? gamma : 0;
-  const normY = clampNumber((safeBeta - 42) / 32, -1, 1);
-  const normX = clampNumber(safeGamma / 32, -1, 1);
+
+  // Guard against iOS Safari landscape gimbal-lock spikes when |gamma| approaches 90 deg.
+  const dampedBeta =
+    isLandscape && Math.abs(safeGamma) > 82
+      ? clampNumber(safeBeta, -28, 28) * Math.max(0, 1 - (Math.abs(safeGamma) - 82) / 10)
+      : safeBeta;
+  const clampedGamma = isLandscape ? clampNumber(safeGamma, -85, 85) : safeGamma;
+
+  const { pitch, roll } = remapGyroToScreen(dampedBeta, clampedGamma, angle);
+  const pitchRange = isLandscape ? 28 : 32;
+  const rollRange = isLandscape ? 28 : 32;
+
+  const normY = clampNumber((pitch - targetNeutral) / pitchRange, -1, 1);
+  const normX = clampNumber(roll / rollRange, -1, 1);
   return {
     rotateX: roundTwo(clampNumber(-normY * maxDeg, -maxDeg, maxDeg)),
     rotateY: roundTwo(clampNumber(normX * maxDeg, -maxDeg, maxDeg)),

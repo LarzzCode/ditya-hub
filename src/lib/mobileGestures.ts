@@ -61,12 +61,32 @@ export function computeHorizontalDragOffset(
   return Math.max(-110, Math.min(110, Math.round(deltaX * 0.62)));
 }
 
+const IGNORED_GESTURE_SELECTOR =
+  '[data-no-tab-swipe="true"], .ios-rhythm-week-strip, .dh-rhythm-week-strip, .dh-sky-picker, .dh-table-wrap, .dh-scroll-x, .dh-chip-scroller, .dh-chip-rail, .dh-tablist, .dh-wx-hourly-strip, .dh-island-wrap, .jwh-mini-strip, .jwh-date-ribbon, .jwh-filter-row, table, dialog, [role="dialog"], input, textarea, select, [contenteditable="true"]';
+
+function hasScrollableHorizontalAncestor(el: Element): boolean {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return false;
+  }
+  const body = typeof document !== 'undefined' ? document.body : null;
+  let node: Element | null = el;
+  while (node && node !== body) {
+    const style = window.getComputedStyle(node);
+    const overflowX = style.overflowX;
+    if (
+      (overflowX === 'auto' || overflowX === 'scroll' || overflowX === 'overlay') &&
+      node.scrollWidth > node.clientWidth + 2
+    ) {
+      return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
 export function shouldIgnoreGestureTarget(target: EventTarget | null): boolean {
   if (!target || typeof (target as Element).closest !== 'function') return false;
   const el = target as Element;
-  return Boolean(
-    el.closest(
-      '.dh-chip-scroller, .dh-chip-rail, .dh-tablist, .dh-wx-hourly-strip, .dh-island-wrap, dialog, [role="dialog"], input, textarea, select, [contenteditable="true"]'
-    )
-  );
+  if (el.closest(IGNORED_GESTURE_SELECTOR)) return true;
+  return hasScrollableHorizontalAncestor(el);
 }

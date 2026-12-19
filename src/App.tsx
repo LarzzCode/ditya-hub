@@ -5,11 +5,14 @@ import { parseDelimitedSchedule } from './lib/scheduleParser';
 import { PUBLIC_PORTAL_PATH } from './lib/publicWarehouseEngine';
 import {
   HOME_WIDGET_CATALOG,
+  NEUTRAL_TILT_VECTOR,
   computeGyroTilt,
   createDefaultHomeLayout,
   fetchCloudHomeLayout,
   loadLocalHomeLayout,
   moveHomeWidgetByStep,
+  normalizeScreenAngle,
+  remapGyroToScreen,
   reorderHomeWidgets,
   resetCloudHomeLayout,
   saveCloudHomeLayout,
@@ -18,6 +21,7 @@ import {
   toggleHomeWidgetSize,
   type HomeLayoutConfig,
   type HomeWidgetId,
+  type ScreenRightAngle,
   type SpatialTiltVector,
 } from './lib/homeLayoutEngine';
 import {
@@ -1510,6 +1514,7 @@ export const App: React.FC = () => {
   const [dragOverWidgetId, setDragOverWidgetId] = useState<HomeWidgetId | null>(null);
   const gyroTargetRef = useRef<SpatialTiltVector | null>(null);
   const gyroActiveMarkedRef = useRef(false);
+  const gyroBaselineRef = useRef<{ angle: ScreenRightAngle; pitch: number } | null>(null);
   const [gyroState, setGyroState] = useState<'idle' | 'active' | 'needs_permission' | 'unsupported'>(() => {
     if (typeof window === 'undefined' || typeof DeviceOrientationEvent === 'undefined') {
       return 'unsupported';
@@ -1627,16 +1632,54 @@ export const App: React.FC = () => {
       gyroState === 'unsupported'
     ) {
       gyroTargetRef.current = null;
+      gyroBaselineRef.current = null;
       return;
     }
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       gyroTargetRef.current = null;
+      gyroBaselineRef.current = null;
       return;
     }
 
+    const getScreenOrientationAngle = (): ScreenRightAngle => {
+      const apiAngle = window.screen?.orientation?.angle;
+      if (typeof apiAngle === 'number' && Number.isFinite(apiAngle)) {
+        return normalizeScreenAngle(apiAngle);
+      }
+      const legacyAngle = (window as Window & { orientation?: number }).orientation;
+      return normalizeScreenAngle(typeof legacyAngle === 'number' ? legacyAngle : 0);
+    };
+
+    const resetForOrientation = () => {
+      gyroBaselineRef.current = null;
+      gyroTargetRef.current = NEUTRAL_TILT_VECTOR;
+    };
+
     const onOrientation = (event: DeviceOrientationEvent) => {
       if (event.beta === null && event.gamma === null) return;
-      gyroTargetRef.current = computeGyroTilt(event.beta, event.gamma, 5.5);
+      const screenAngle = getScreenOrientationAngle();
+      const safeBeta =
+        typeof event.beta === 'number' && Number.isFinite(event.beta)
+          ? event.beta
+          : screenAngle === 90 || screenAngle === 270
+            ? 35
+            : 42;
+      const safeGamma =
+        typeof event.gamma === 'number' && Number.isFinite(event.gamma) ? event.gamma : 0;
+
+      if (!gyroBaselineRef.current || gyroBaselineRef.current.angle !== screenAngle) {
+        const { pitch } = remapGyroToScreen(safeBeta, safeGamma, screenAngle);
+        const clampedPitch = Math.min(70, Math.max(15, pitch));
+        gyroBaselineRef.current = { angle: screenAngle, pitch: clampedPitch };
+      }
+
+      gyroTargetRef.current = computeGyroTilt(
+        event.beta,
+        event.gamma,
+        5.5,
+        screenAngle,
+        gyroBaselineRef.current.pitch
+      );
       if (!gyroActiveMarkedRef.current) {
         gyroActiveMarkedRef.current = true;
         setGyroState('active');
@@ -1644,9 +1687,16 @@ export const App: React.FC = () => {
     };
 
     window.addEventListener('deviceorientation', onOrientation, { passive: true });
+    window.addEventListener('orientationchange', resetForOrientation, { passive: true });
+    const screenOrientation = window.screen?.orientation;
+    screenOrientation?.addEventListener?.('change', resetForOrientation);
+
     return () => {
       window.removeEventListener('deviceorientation', onOrientation);
+      window.removeEventListener('orientationchange', resetForOrientation);
+      screenOrientation?.removeEventListener?.('change', resetForOrientation);
       gyroTargetRef.current = null;
+      gyroBaselineRef.current = null;
     };
   }, [activeView, gyroState, homeLayout.spatialTiltEnabled, isJiggleMode]);
 
@@ -2230,6 +2280,7 @@ export const App: React.FC = () => {
       if (e.touches.length !== 1) return;
       if (
         isAppLocked ||
+        isJiggleMode ||
         standbyOpen ||
         privacyLockDialogOpen ||
         spotlightOpen ||
@@ -2264,6 +2315,7 @@ export const App: React.FC = () => {
       financeDialogOpen,
       importDialogOpen,
       isAppLocked,
+      isJiggleMode,
       overlapDialogOpen,
       privacyLockDialogOpen,
       shareDialogOpen,
@@ -2801,83 +2853,107 @@ export const App: React.FC = () => {
             {activeView === 'home' ? (
               <section aria-labelledby="home-heading">
                 <div className="home-hero-greeting stagger-in" style={{ '--i': 0 } as React.CSSProperties}>
-                  <h1 id="home-heading" className="home-h1">
-                    {greetingByMinute(jakartaNow.minuteOfDay)}
-                  </h1>
-                  <p className="home-subtitle">
-                    Empat modul utama hari ini sudah siap. Ketuk salah satu modul untuk membuka detailnya.
-                  </p>
+                  <div className="home-hero-top">
+                    <div className="home-hero-copy">
+                      <h1 id="home-heading" className="home-h1">
+                        {greetingByMinute(jakartaNow.minuteOfDay)}
+                      </h1>
+                      <p className="home-subtitle">
+                        Empat modul utama hari ini sudah siap. Ketuk salah satu modul untuk membuka detailnya.
+                      </p>
+                    </div>
 
-                  <div className="dh-sky-bar">
-                    <button
-                      type="button"
-                      onClick={() => setSkyPickerOpen((prev) => !prev)}
-                      aria-expanded={skyPickerOpen}
-                      aria-controls="sky-atmosphere-picker"
-                      className="dh-sky-pill"
+                    <div
+                      className="dh-home-control-dock"
+                      role="toolbar"
+                      aria-label="Kontrol tampilan beranda"
                     >
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <path
-                          d="M6.2 14.5H14.5C16.2 14.5 17.5 13.2 17.5 11.6C17.5 10.1 16.4 8.9 14.9 8.7C14.3 6.2 12.1 4.5 9.5 4.5C6.5 4.5 4 6.9 4 9.9C2.9 10.3 2.2 11.3 2.2 12.4C2.2 13.6 3.2 14.5 4.5 14.5H6.2Z"
-                          stroke="currentColor"
-                          strokeWidth="1.6"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                      <span>
-                        Langit: <strong>{skyAtmosphere.label}</strong>
-                      </span>
-                      <span className="dh-sky-mode-tag">
-                        {skyMode === 'auto' ? 'Otomatis' : skyMode === 'off' ? 'Nonaktif' : 'Pratinjau'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        fireTaptic('toggle');
-                        setIsJiggleMode((prev) => !prev);
-                      }}
-                      aria-pressed={isJiggleMode}
-                      className="dh-sky-pill"
-                      style={
-                        isJiggleMode
-                          ? {
-                              background: 'var(--cobalt-tint-bg)',
-                              borderColor: 'var(--cobalt-tint-border)',
-                              color: 'var(--cobalt-tint-text)',
-                            }
-                          : undefined
-                      }
-                    >
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <rect x="3" y="3" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
-                        <rect x="11" y="3" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
-                        <rect x="3" y="11" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
-                        <rect x="11" y="11" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
-                      </svg>
-                      <span>{isJiggleMode ? 'Selesai Atur' : 'Atur Beranda'}</span>
-                    </button>
-
-                    <div className="ios-disclosure" hidden={!skyPickerOpen}>
-                      <div
-                        id="sky-atmosphere-picker"
-                        role="group"
-                        aria-label="Pilih atmosfer langit Ditya Hub"
-                        className="dh-sky-picker dh-chip-rail"
+                      <button
+                        type="button"
+                        onClick={() => {
+                          fireTaptic('tap');
+                          setSkyPickerOpen((prev) => !prev);
+                        }}
+                        aria-expanded={skyPickerOpen}
+                        aria-controls="sky-atmosphere-picker"
+                        className="dh-home-dock-btn dh-home-dock-sky"
+                        data-open={skyPickerOpen ? 'true' : 'false'}
                       >
-                        {SKY_MODE_OPTIONS.map((opt) => (
-                          <button
-                            key={opt.mode}
-                            type="button"
-                            onClick={() => handleSelectSkyMode(opt.mode)}
-                            aria-pressed={skyMode === opt.mode}
-                            className="dh-pill-chip"
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <path
+                            d="M6.2 14.5H14.5C16.2 14.5 17.5 13.2 17.5 11.6C17.5 10.1 16.4 8.9 14.9 8.7C14.3 6.2 12.1 4.5 9.5 4.5C6.5 4.5 4 6.9 4 9.9C2.9 10.3 2.2 11.3 2.2 12.4C2.2 13.6 3.2 14.5 4.5 14.5H6.2Z"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                        <span className="dh-home-dock-label">{skyAtmosphere.label}</span>
+                        <span className="dh-sky-mode-tag">
+                          {skyMode === 'auto' ? 'Auto' : skyMode === 'off' ? 'Off' : 'Manual'}
+                        </span>
+                        <svg
+                          className="dh-home-dock-chevron"
+                          data-open={skyPickerOpen ? 'true' : 'false'}
+                          width="14"
+                          height="14"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M4 6L8 10L12 6"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </button>
+
+                      <span className="dh-home-dock-divider" aria-hidden="true" />
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          fireTaptic('toggle');
+                          setIsJiggleMode((prev) => !prev);
+                        }}
+                        aria-pressed={isJiggleMode}
+                        className={`dh-home-dock-btn dh-home-dock-edit ${isJiggleMode ? 'is-active' : ''}`}
+                      >
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <rect x="3" y="3" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
+                          <rect x="11" y="3" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
+                          <rect x="3" y="11" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
+                          <rect x="11" y="11" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
+                        </svg>
+                        <span>{isJiggleMode ? 'Selesai' : 'Atur Beranda'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="ios-disclosure dh-sky-disclosure" hidden={!skyPickerOpen}>
+                    <div
+                      id="sky-atmosphere-picker"
+                      role="group"
+                      aria-label="Pilih atmosfer langit Ditya Hub"
+                      className="dh-sky-picker dh-chip-rail"
+                      data-no-tab-swipe="true"
+                    >
+                      {SKY_MODE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.mode}
+                          type="button"
+                          onClick={() => {
+                            fireTaptic('tap');
+                            handleSelectSkyMode(opt.mode);
+                          }}
+                          aria-pressed={skyMode === opt.mode}
+                          className="dh-pill-chip"
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 </div>
@@ -3452,7 +3528,7 @@ export const App: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="ios-rhythm-week-strip" role="group" aria-label="Pilih tanggal 7 hari">
+                      <div className="ios-rhythm-week-strip" role="group" aria-label="Pilih tanggal 7 hari" data-no-tab-swipe="true">
                         {rhythmWeekStrip.map((slot) => {
                           const slotMeta = getShiftMeta(slot.code);
                           const badgeTone =

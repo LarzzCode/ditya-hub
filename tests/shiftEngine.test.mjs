@@ -3128,6 +3128,42 @@ test('homeLayoutEngine normalizes layout, reorders, resizes, guards last widget,
     assert.equal(tiltedGyro.rotateX, -6);
     assert.equal(tiltedGyro.rotateY, -6);
 
+    // Landscape orientation normalization, axis remapping, and gimbal-lock damping
+    assert.equal(engine.normalizeScreenAngle(-90), 270);
+    assert.equal(engine.normalizeScreenAngle(90), 90);
+    assert.equal(engine.normalizeScreenAngle(180), 180);
+    assert.equal(engine.normalizeScreenAngle(360), 0);
+
+    const remap90 = engine.remapGyroToScreen(15, -35, 90);
+    assert.equal(remap90.pitch, 35);
+    assert.equal(remap90.roll, 15);
+
+    const remap270 = engine.remapGyroToScreen(-15, 35, 270);
+    assert.equal(remap270.pitch, 35);
+    assert.equal(remap270.roll, 15);
+
+    const landscapeNeutral = engine.computeGyroTilt(0, -35, 6, 90);
+    assert.equal(landscapeNeutral.rotateX, 0);
+    assert.equal(landscapeNeutral.rotateY, 0);
+
+    const landscapeSecondary = engine.computeGyroTilt(0, 35, 6, -90);
+    assert.equal(landscapeSecondary.rotateX, 0);
+    assert.equal(landscapeSecondary.rotateY, 0);
+
+    const landscapeTilt = engine.computeGyroTilt(28, -63, 6, 90);
+    assert.equal(landscapeTilt.rotateX, -6);
+    assert.equal(landscapeTilt.rotateY, 6);
+
+    // Gimbal-lock spike near |gamma| > 82 should remain strictly bounded
+    const gimbal = engine.computeGyroTilt(175, -89, 5.5, 90, 35);
+    assert.ok(Math.abs(gimbal.rotateX) <= 5.5);
+    assert.ok(Math.abs(gimbal.rotateY) <= 5.5);
+    assert.ok(Number.isFinite(gimbal.rotateX) && Number.isFinite(gimbal.rotateY));
+
+    const upsideDown = engine.computeGyroTilt(-42, 0, 6, 180, 42);
+    assert.equal(upsideDown.rotateX, 0);
+    assert.equal(upsideDown.rotateY, 0);
+
     // 120Hz Spring LERP convergence and settle check
     const step1 = engine.stepTiltSpring(engine.NEUTRAL_TILT_VECTOR, {
       rotateX: 5,
@@ -3469,6 +3505,55 @@ test('parseJsonResponseSafe rejects HTML fallbacks cleanly and buildOverlapShare
     assert.ok(text.includes('Dikirim dari Portal Jadwal WH Linc Group (/jadwal-wh)'));
     assert.equal(text.includes('Dikirim dari Ditya Hub (WH-A)'), false);
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('shouldIgnoreGestureTarget blocks tab swipe inside sliders, strips, and scrollable horizontal containers', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-gesture-'));
+  const origWindow = globalThis.window;
+  const origDocument = globalThis.document;
+  try {
+    await transpileTsToTempDir(['src/lib/mobileGestures.ts'], tmpDir);
+    const gestures = await import(pathToFileURL(path.join(tmpDir, 'mobileGestures.mjs')).href);
+
+    const makeMockEl = (matchedSelectors = [], scrollInfo = { overflowX: 'visible', scrollWidth: 320, clientWidth: 320 }, parent = null) => ({
+      scrollWidth: scrollInfo.scrollWidth,
+      clientWidth: scrollInfo.clientWidth,
+      parentElement: parent,
+      __overflowX: scrollInfo.overflowX,
+      closest(selector) {
+        return matchedSelectors.some((item) => selector.includes(item)) ? this : null;
+      },
+    });
+
+    assert.equal(gestures.shouldIgnoreGestureTarget(null), false);
+    assert.equal(gestures.shouldIgnoreGestureTarget(makeMockEl(['.ios-rhythm-week-strip'])), true);
+    assert.equal(gestures.shouldIgnoreGestureTarget(makeMockEl(['.dh-sky-picker'])), true);
+    assert.equal(gestures.shouldIgnoreGestureTarget(makeMockEl(['[data-no-tab-swipe="true"]'])), true);
+    assert.equal(gestures.shouldIgnoreGestureTarget(makeMockEl(['.jwh-date-ribbon'])), true);
+    assert.equal(gestures.shouldIgnoreGestureTarget(makeMockEl(['.dh-wx-hourly-strip'])), true);
+    assert.equal(gestures.shouldIgnoreGestureTarget(makeMockEl(['table'])), true);
+
+    const fakeBody = { parentElement: null };
+    const scrollableParent = makeMockEl([], { overflowX: 'auto', scrollWidth: 640, clientWidth: 340 }, fakeBody);
+    const childCard = makeMockEl([], { overflowX: 'visible', scrollWidth: 200, clientWidth: 200 }, scrollableParent);
+    const nonScrollParent = makeMockEl([], { overflowX: 'auto', scrollWidth: 340, clientWidth: 340 }, fakeBody);
+    const plainChild = makeMockEl([], { overflowX: 'visible', scrollWidth: 200, clientWidth: 200 }, nonScrollParent);
+
+    globalThis.document = { body: fakeBody };
+    globalThis.window = {
+      getComputedStyle: (el) => ({ overflowX: el.__overflowX || 'visible' }),
+    };
+
+    assert.equal(gestures.shouldIgnoreGestureTarget(childCard), true);
+    assert.equal(gestures.shouldIgnoreGestureTarget(plainChild), false);
+  } finally {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+    if (origDocument === undefined) delete globalThis.document;
+    else globalThis.document = origDocument;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

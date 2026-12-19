@@ -3048,7 +3048,8 @@ progress.dh-drop-progress::-moz-progress-bar {
 
 /* =========================================================
    Dynamic Sky Atmosphere (iOS 27 Time + Pilangsari Weather)
-   Zero backdrop-filter; GPU transform + opacity only
+   Rich multi-layered GPU transform + opacity animations;
+   Zero backdrop-filter; honors prefers-reduced-motion.
    ========================================================= */
 .dh-sky-backdrop {
   position: fixed;
@@ -3061,70 +3062,233 @@ progress.dh-drop-progress::-moz-progress-bar {
 .dh-sky-gradient {
   position: absolute;
   inset: 0;
-  transition: background 600ms ease, opacity 500ms ease;
+  transition: background 700ms ease, opacity 500ms ease;
 }
 
 .dh-sky-backdrop[data-mood="dawn"] .dh-sky-gradient {
   background:
-    radial-gradient(ellipse 85% 48% at 78% -4%, light-dark(rgba(251, 191, 36, 0.28), rgba(245, 158, 11, 0.24)), transparent 72%),
-    linear-gradient(180deg, light-dark(rgba(253, 230, 138, 0.34), rgba(120, 53, 15, 0.34)) 0%, light-dark(rgba(191, 219, 254, 0.26), rgba(30, 58, 138, 0.24)) 38%, transparent 78%);
+    radial-gradient(ellipse 90% 52% at 78% -4%, light-dark(rgba(251, 191, 36, 0.34), rgba(245, 158, 11, 0.28)), transparent 72%),
+    linear-gradient(180deg, light-dark(rgba(253, 230, 138, 0.38), rgba(120, 53, 15, 0.38)) 0%, light-dark(rgba(191, 219, 254, 0.28), rgba(30, 58, 138, 0.26)) 42%, transparent 82%);
 }
 
 .dh-sky-backdrop[data-mood="day"] .dh-sky-gradient {
   background:
-    radial-gradient(ellipse 75% 46% at 80% -6%, light-dark(rgba(56, 189, 248, 0.28), rgba(37, 99, 235, 0.28)), transparent 70%),
-    linear-gradient(180deg, light-dark(rgba(147, 197, 253, 0.34), rgba(30, 64, 175, 0.28)) 0%, light-dark(rgba(219, 234, 254, 0.2), rgba(15, 23, 42, 0.16)) 45%, transparent 80%);
+    radial-gradient(ellipse 82% 52% at 80% -6%, light-dark(rgba(56, 189, 248, 0.32), rgba(37, 99, 235, 0.32)), transparent 70%),
+    linear-gradient(180deg, light-dark(rgba(147, 197, 253, 0.38), rgba(30, 64, 175, 0.32)) 0%, light-dark(rgba(219, 234, 254, 0.24), rgba(15, 23, 42, 0.18)) 48%, transparent 84%);
 }
 
 .dh-sky-backdrop[data-mood="sunset"] .dh-sky-gradient {
   background:
-    radial-gradient(ellipse 84% 48% at 76% 0%, light-dark(rgba(249, 115, 22, 0.24), rgba(234, 88, 12, 0.26)), transparent 70%),
-    linear-gradient(180deg, light-dark(rgba(253, 186, 116, 0.34), rgba(124, 45, 18, 0.34)) 0%, light-dark(rgba(221, 214, 254, 0.28), rgba(76, 29, 149, 0.28)) 42%, transparent 82%);
+    radial-gradient(ellipse 88% 52% at 76% 0%, light-dark(rgba(249, 115, 22, 0.3), rgba(234, 88, 12, 0.3)), transparent 72%),
+    linear-gradient(180deg, light-dark(rgba(253, 186, 116, 0.4), rgba(124, 45, 18, 0.38)) 0%, light-dark(rgba(221, 214, 254, 0.32), rgba(76, 29, 149, 0.32)) 44%, transparent 86%);
 }
 
 .dh-sky-backdrop[data-mood="night"] .dh-sky-gradient {
   background:
-    radial-gradient(ellipse 70% 42% at 84% 4%, light-dark(rgba(99, 102, 241, 0.22), rgba(79, 70, 229, 0.3)), transparent 72%),
-    linear-gradient(180deg, light-dark(rgba(199, 210, 254, 0.32), rgba(15, 23, 66, 0.62)) 0%, light-dark(rgba(224, 231, 255, 0.16), rgba(17, 24, 54, 0.3)) 48%, transparent 84%);
+    radial-gradient(ellipse 76% 48% at 84% 4%, light-dark(rgba(99, 102, 241, 0.24), rgba(79, 70, 229, 0.34)), transparent 72%),
+    linear-gradient(180deg, light-dark(rgba(199, 210, 254, 0.36), rgba(15, 23, 66, 0.68)) 0%, light-dark(rgba(224, 231, 255, 0.18), rgba(17, 24, 54, 0.34)) 52%, transparent 88%);
 }
 
 .dh-sky-backdrop[data-mood="cloudy"] .dh-sky-gradient {
   background:
-    linear-gradient(180deg, light-dark(rgba(148, 163, 184, 0.28), rgba(51, 65, 85, 0.38)) 0%, light-dark(rgba(203, 213, 225, 0.18), rgba(30, 41, 59, 0.22)) 48%, transparent 82%);
+    linear-gradient(180deg, light-dark(rgba(148, 163, 184, 0.34), rgba(51, 65, 85, 0.44)) 0%, light-dark(rgba(203, 213, 225, 0.22), rgba(30, 41, 59, 0.26)) 52%, transparent 86%);
 }
 
 .dh-sky-backdrop[data-mood="rain"] .dh-sky-gradient {
   background:
-    radial-gradient(ellipse 85% 44% at 24% -6%, light-dark(rgba(59, 130, 246, 0.22), rgba(29, 78, 216, 0.26)), transparent 72%),
-    linear-gradient(180deg, light-dark(rgba(148, 163, 184, 0.34), rgba(23, 37, 84, 0.48)) 0%, light-dark(rgba(191, 219, 254, 0.2), rgba(15, 23, 42, 0.28)) 48%, transparent 84%);
+    radial-gradient(ellipse 90% 50% at 24% -6%, light-dark(rgba(59, 130, 246, 0.28), rgba(29, 78, 216, 0.32)), transparent 72%),
+    linear-gradient(180deg, light-dark(rgba(148, 163, 184, 0.4), rgba(23, 37, 84, 0.54)) 0%, light-dark(rgba(191, 219, 254, 0.24), rgba(15, 23, 42, 0.32)) 52%, transparent 88%);
 }
 
 .dh-sky-backdrop[data-mood="storm"] .dh-sky-gradient {
   background:
-    radial-gradient(ellipse 80% 46% at 50% -4%, light-dark(rgba(109, 40, 217, 0.22), rgba(91, 33, 182, 0.34)), transparent 72%),
-    linear-gradient(180deg, light-dark(rgba(100, 116, 139, 0.36), rgba(24, 24, 58, 0.56)) 0%, light-dark(rgba(203, 213, 225, 0.2), rgba(15, 23, 42, 0.3)) 50%, transparent 86%);
+    radial-gradient(ellipse 84% 52% at 50% -4%, light-dark(rgba(109, 40, 217, 0.26), rgba(91, 33, 182, 0.38)), transparent 72%),
+    linear-gradient(180deg, light-dark(rgba(100, 116, 139, 0.42), rgba(24, 24, 58, 0.62)) 0%, light-dark(rgba(203, 213, 225, 0.24), rgba(15, 23, 42, 0.34)) 54%, transparent 90%);
 }
 
+/* Dual Atmospheric Aurora / Volumetric Ribbons */
+.dh-sky-aurora {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.dh-sky-aurora-a {
+  inset-block-start: -12%;
+  inset-inline-start: -14%;
+  inline-size: clamp(320px, 68vw, 760px);
+  block-size: clamp(220px, 38vh, 380px);
+  background: radial-gradient(ellipse at center, light-dark(rgba(56, 189, 248, 0.22), rgba(56, 189, 248, 0.2)), transparent 68%);
+  opacity: 0.72;
+}
+
+.dh-sky-aurora-b {
+  inset-block-start: 4%;
+  inset-inline-end: -16%;
+  inline-size: clamp(300px, 62vw, 680px);
+  block-size: clamp(200px, 34vh, 340px);
+  background: radial-gradient(ellipse at center, light-dark(rgba(99, 102, 241, 0.16), rgba(99, 102, 241, 0.22)), transparent 68%);
+  opacity: 0.68;
+}
+
+.dh-sky-backdrop[data-mood="dawn"] .dh-sky-aurora-a {
+  background: radial-gradient(ellipse at center, light-dark(rgba(251, 191, 36, 0.28), rgba(251, 191, 36, 0.22)), transparent 68%);
+}
+
+.dh-sky-backdrop[data-mood="dawn"] .dh-sky-aurora-b {
+  background: radial-gradient(ellipse at center, light-dark(rgba(96, 165, 250, 0.22), rgba(59, 130, 246, 0.2)), transparent 68%);
+}
+
+.dh-sky-backdrop[data-mood="sunset"] .dh-sky-aurora-a {
+  background: radial-gradient(ellipse at center, light-dark(rgba(249, 115, 22, 0.26), rgba(234, 88, 12, 0.24)), transparent 68%);
+}
+
+.dh-sky-backdrop[data-mood="sunset"] .dh-sky-aurora-b {
+  background: radial-gradient(ellipse at center, light-dark(rgba(139, 92, 246, 0.2), rgba(124, 58, 237, 0.24)), transparent 68%);
+}
+
+.dh-sky-backdrop[data-mood="night"] .dh-sky-aurora-a {
+  background: radial-gradient(ellipse at center, light-dark(rgba(99, 102, 241, 0.2), rgba(52, 211, 153, 0.16)), transparent 68%);
+}
+
+.dh-sky-backdrop[data-mood="night"] .dh-sky-aurora-b {
+  background: radial-gradient(ellipse at center, light-dark(rgba(56, 189, 248, 0.16), rgba(79, 70, 229, 0.28)), transparent 68%);
+}
+
+.dh-sky-backdrop[data-mood="cloudy"] .dh-sky-aurora-a,
+.dh-sky-backdrop[data-mood="cloudy"] .dh-sky-aurora-b {
+  background: radial-gradient(ellipse at center, light-dark(rgba(148, 163, 184, 0.24), rgba(100, 116, 139, 0.24)), transparent 68%);
+}
+
+.dh-sky-backdrop[data-mood="rain"] .dh-sky-aurora-a {
+  background: radial-gradient(ellipse at center, light-dark(rgba(59, 130, 246, 0.24), rgba(37, 99, 235, 0.26)), transparent 68%);
+}
+
+.dh-sky-backdrop[data-mood="rain"] .dh-sky-aurora-b {
+  background: radial-gradient(ellipse at center, light-dark(rgba(14, 165, 233, 0.18), rgba(30, 64, 175, 0.24)), transparent 68%);
+}
+
+.dh-sky-backdrop[data-mood="storm"] .dh-sky-aurora-a {
+  background: radial-gradient(ellipse at center, light-dark(rgba(124, 58, 237, 0.22), rgba(109, 40, 217, 0.3)), transparent 68%);
+}
+
+.dh-sky-backdrop[data-mood="storm"] .dh-sky-aurora-b {
+  background: radial-gradient(ellipse at center, light-dark(rgba(79, 70, 229, 0.18), rgba(30, 27, 75, 0.36)), transparent 68%);
+}
+
+/* Celestial Sun, Soft Rotating Sunbeams & Drifting Light Motes */
 .dh-sky-celestial-sun {
   position: absolute;
-  inset-inline-end: clamp(1rem, 8vw, 6rem);
-  inset-block-start: -36px;
-  inline-size: clamp(150px, 24vw, 230px);
-  block-size: clamp(150px, 24vw, 230px);
+  inset-inline-end: clamp(0.8rem, 7vw, 5.5rem);
+  inset-block-start: -46px;
+  inline-size: clamp(190px, 28vw, 290px);
+  block-size: clamp(190px, 28vw, 290px);
   border-radius: 50%;
-  background: radial-gradient(circle, light-dark(rgba(253, 224, 71, 0.36), rgba(251, 191, 36, 0.28)) 0%, transparent 70%);
+  background: radial-gradient(
+    circle,
+    light-dark(rgba(253, 224, 71, 0.5), rgba(251, 191, 36, 0.36)) 0%,
+    light-dark(rgba(251, 191, 36, 0.16), rgba(245, 158, 11, 0.14)) 42%,
+    transparent 72%
+  );
+  will-change: transform, opacity;
 }
 
 .dh-sky-backdrop[data-mood="sunset"] .dh-sky-celestial-sun {
-  background: radial-gradient(circle, light-dark(rgba(251, 146, 60, 0.38), rgba(249, 115, 22, 0.3)) 0%, transparent 70%);
+  background: radial-gradient(
+    circle,
+    light-dark(rgba(251, 146, 60, 0.48), rgba(249, 115, 22, 0.38)) 0%,
+    light-dark(rgba(249, 115, 22, 0.18), rgba(234, 88, 12, 0.14)) 45%,
+    transparent 72%
+  );
+}
+
+.dh-sky-sun-rays {
+  position: absolute;
+  inset-inline-end: calc(clamp(0.8rem, 7vw, 5.5rem) - 90px);
+  inset-block-start: -136px;
+  inline-size: clamp(360px, 46vw, 480px);
+  block-size: clamp(360px, 46vw, 480px);
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 18deg,
+    light-dark(rgba(254, 240, 138, 0.2), rgba(251, 191, 36, 0.14)) 26deg 34deg,
+    transparent 42deg 74deg,
+    light-dark(rgba(254, 240, 138, 0.16), rgba(251, 191, 36, 0.12)) 84deg 92deg,
+    transparent 104deg 142deg,
+    light-dark(rgba(254, 240, 138, 0.18), rgba(251, 191, 36, 0.13)) 152deg 160deg,
+    transparent 174deg 214deg,
+    light-dark(rgba(254, 240, 138, 0.15), rgba(251, 191, 36, 0.11)) 224deg 232deg,
+    transparent 244deg 290deg,
+    light-dark(rgba(254, 240, 138, 0.18), rgba(251, 191, 36, 0.12)) 300deg 310deg,
+    transparent 324deg 360deg
+  );
+  -webkit-mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 18%, transparent 68%);
+  mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 18%, transparent 68%);
+  opacity: 0.78;
+  will-change: transform;
+}
+
+.dh-sky-backdrop[data-mood="sunset"] .dh-sky-sun-rays {
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 18deg,
+    light-dark(rgba(253, 186, 116, 0.24), rgba(251, 146, 60, 0.16)) 28deg 38deg,
+    transparent 48deg 82deg,
+    light-dark(rgba(253, 186, 116, 0.18), rgba(251, 146, 60, 0.13)) 94deg 102deg,
+    transparent 118deg 168deg,
+    light-dark(rgba(253, 186, 116, 0.22), rgba(251, 146, 60, 0.15)) 180deg 190deg,
+    transparent 204deg 262deg,
+    light-dark(rgba(253, 186, 116, 0.2), rgba(251, 146, 60, 0.14)) 276deg 288deg,
+    transparent 304deg 360deg
+  );
+}
+
+.dh-sky-motes {
+  position: absolute;
+  inset: 0;
+}
+
+.dh-sky-mote {
+  position: absolute;
+  border-radius: 50%;
+  background: light-dark(rgba(251, 191, 36, 0.36), rgba(254, 240, 138, 0.34));
+  opacity: 0.42;
+  will-change: transform, opacity;
+}
+
+.dh-sky-backdrop[data-mood="day"] .dh-sky-mote {
+  background: light-dark(rgba(56, 189, 248, 0.34), rgba(186, 230, 253, 0.32));
+}
+
+.dh-sky-backdrop[data-mood="sunset"] .dh-sky-mote {
+  background: light-dark(rgba(249, 115, 22, 0.32), rgba(253, 186, 116, 0.34));
+}
+
+/* Night Moon Halo, 40 Layered Stars & Shooting Stars */
+.dh-sky-moon-halo {
+  position: absolute;
+  inset-inline-end: calc(clamp(1.2rem, 8vw, 5.5rem) - 46px);
+  inset-block-start: calc(clamp(4.4rem, 10vh, 5.8rem) - 46px);
+  inline-size: 138px;
+  block-size: 138px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    light-dark(rgba(99, 102, 241, 0.2), rgba(199, 210, 254, 0.28)) 0%,
+    transparent 70%
+  );
+  will-change: transform, opacity;
 }
 
 .dh-sky-moon {
   position: absolute;
   inset-inline-end: clamp(1.2rem, 8vw, 5.5rem);
-  inset-block-start: clamp(4.6rem, 11vh, 6rem);
+  inset-block-start: clamp(4.4rem, 10vh, 5.8rem);
   color: light-dark(#6366F1, #E0E7FF);
-  opacity: light-dark(0.32, 0.52);
+  opacity: light-dark(0.36, 0.62);
+  will-change: transform;
 }
 
 .dh-sky-stars {
@@ -3136,36 +3300,138 @@ progress.dh-drop-progress::-moz-progress-bar {
   position: absolute;
   border-radius: 50%;
   background: light-dark(#4F46E5, #E0E7FF);
-  opacity: light-dark(0.28, 0.55);
+  opacity: light-dark(0.32, 0.64);
+  will-change: transform, opacity;
+}
+
+.dh-sky-star-sparkle::before,
+.dh-sky-star-sparkle::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  background: inherit;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+}
+
+.dh-sky-star-sparkle::before {
+  inline-size: 11px;
+  block-size: 1.4px;
+}
+
+.dh-sky-star-sparkle::after {
+  inline-size: 1.4px;
+  block-size: 11px;
+}
+
+.dh-sky-shooting-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.dh-sky-shooting-star {
+  position: absolute;
+  block-size: 2px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    light-dark(rgba(79, 70, 229, 0.72), rgba(224, 231, 255, 0.92)) 0%,
+    light-dark(rgba(99, 102, 241, 0.2), rgba(165, 180, 252, 0.25)) 55%,
+    transparent 100%
+  );
+  transform: rotate(-28deg);
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+/* 6 Multi-Lobe Volumetric Parallax Clouds */
+.dh-sky-clouds-layer {
+  position: absolute;
+  inset: 0;
 }
 
 .dh-sky-cloud {
   position: absolute;
   border-radius: 999px;
-  background: light-dark(rgba(255, 255, 255, 0.45), rgba(148, 163, 184, 0.12));
+  background: light-dark(rgba(255, 255, 255, 0.56), rgba(148, 163, 184, 0.16));
+  will-change: transform;
+}
+
+.dh-sky-cloud::before,
+.dh-sky-cloud::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+  background: inherit;
+}
+
+.dh-sky-cloud::before {
+  inline-size: 46%;
+  block-size: 145%;
+  inset-block-start: -56%;
+  inset-inline-start: 16%;
+}
+
+.dh-sky-cloud::after {
+  inline-size: 36%;
+  block-size: 120%;
+  inset-block-start: -42%;
+  inset-inline-end: 18%;
 }
 
 .dh-sky-cloud-1 {
-  inset-block-start: 72px;
-  inset-inline-start: -8%;
-  inline-size: clamp(220px, 34vw, 380px);
+  inset-block-start: 68px;
+  inset-inline-start: -10%;
+  inline-size: clamp(220px, 34vw, 390px);
   block-size: 56px;
 }
 
 .dh-sky-cloud-2 {
-  inset-block-start: 138px;
-  inset-inline-end: -6%;
-  inline-size: clamp(190px, 28vw, 320px);
-  block-size: 46px;
+  inset-block-start: 132px;
+  inset-inline-end: -8%;
+  inline-size: clamp(190px, 28vw, 330px);
+  block-size: 48px;
 }
 
 .dh-sky-cloud-3 {
-  inset-block-start: 210px;
-  inset-inline-start: 28%;
-  inline-size: clamp(160px, 22vw, 260px);
+  inset-block-start: 214px;
+  inset-inline-start: 22%;
+  inline-size: clamp(160px, 22vw, 270px);
   block-size: 38px;
+  opacity: 0.72;
 }
 
+.dh-sky-cloud-4 {
+  inset-block-start: 42px;
+  inset-inline-start: 48%;
+  inline-size: clamp(150px, 20vw, 240px);
+  block-size: 34px;
+  opacity: 0.62;
+}
+
+.dh-sky-cloud-5 {
+  inset-block-start: 288px;
+  inset-inline-end: 14%;
+  inline-size: clamp(180px, 26vw, 300px);
+  block-size: 42px;
+  opacity: 0.56;
+}
+
+.dh-sky-cloud-6 {
+  inset-block-start: 356px;
+  inset-inline-start: -6%;
+  inline-size: clamp(200px, 28vw, 320px);
+  block-size: 44px;
+  opacity: 0.44;
+}
+
+.dh-sky-backdrop[data-mood="rain"] .dh-sky-cloud,
+.dh-sky-backdrop[data-mood="storm"] .dh-sky-cloud {
+  background: light-dark(rgba(148, 163, 184, 0.3), rgba(71, 85, 105, 0.24));
+}
+
+/* Two-Layer Rain Streaks + Horizon Mist + Storm Lightning */
 .dh-sky-rain-layer {
   position: absolute;
   inset: 0;
@@ -3173,161 +3439,494 @@ progress.dh-drop-progress::-moz-progress-bar {
 
 .dh-sky-drop {
   position: absolute;
-  inset-block-start: -45px;
-  inline-size: 1.5px;
+  inset-block-start: -52px;
   border-radius: 999px;
-  background: light-dark(rgba(37, 99, 235, 0.34), rgba(147, 197, 253, 0.38));
   opacity: 0;
+  will-change: transform, opacity;
+}
+
+.dh-sky-drop-fg {
+  inline-size: 1.8px;
+  background: light-dark(rgba(37, 99, 235, 0.42), rgba(147, 197, 253, 0.5));
+}
+
+.dh-sky-drop-bg {
+  inline-size: 1.1px;
+  background: light-dark(rgba(59, 130, 246, 0.24), rgba(191, 219, 254, 0.26));
+}
+
+.dh-sky-mist {
+  position: absolute;
+  inset-block-end: -8%;
+  inline-size: 130%;
+  block-size: clamp(140px, 26vh, 240px);
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.dh-sky-mist-1 {
+  inset-inline-start: -15%;
+  background: radial-gradient(ellipse at center, light-dark(rgba(191, 219, 254, 0.34), rgba(59, 130, 246, 0.16)), transparent 70%);
+}
+
+.dh-sky-mist-2 {
+  inset-inline-end: -20%;
+  background: radial-gradient(ellipse at center, light-dark(rgba(226, 232, 240, 0.32), rgba(100, 116, 139, 0.18)), transparent 70%);
 }
 
 .dh-sky-lightning-flash {
   position: absolute;
   inset: 0;
-  background: radial-gradient(ellipse 90% 55% at 50% 0%, rgba(196, 181, 253, 0.28), transparent 72%);
+  background: radial-gradient(ellipse 90% 58% at 46% 0%, rgba(196, 181, 253, 0.34), transparent 72%);
   opacity: 0;
+  will-change: opacity;
+}
+
+.dh-sky-lightning-flash-alt {
+  background: radial-gradient(ellipse 75% 50% at 82% 8%, rgba(224, 231, 255, 0.28), transparent 70%);
+}
+
+@keyframes dh-sky-aurora-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.62;
+  }
+  50% {
+    transform: translate3d(38px, 18px, 0) scale(1.08);
+    opacity: 0.9;
+  }
+}
+
+@keyframes dh-sky-sun-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.84;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+}
+
+@keyframes dh-sky-rays-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes dh-sky-mote-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(0.9);
+    opacity: 0.2;
+  }
+  45% {
+    transform: translate3d(18px, -26px, 0) scale(1.22);
+    opacity: 0.62;
+  }
+  75% {
+    transform: translate3d(-10px, -12px, 0) scale(1.02);
+    opacity: 0.36;
+  }
+}
+
+@keyframes dh-sky-moon-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(-8px, 10px, 0);
+  }
 }
 
 @keyframes dh-sky-star-twinkle {
   0%,
   100% {
     opacity: 0.22;
-    transform: scale(0.88);
+    transform: scale(0.84);
   }
   50% {
-    opacity: 0.72;
-    transform: scale(1.16);
+    opacity: 0.88;
+    transform: scale(1.22);
   }
 }
 
-@keyframes dh-sky-cloud-drift {
+@keyframes dh-sky-shooting-streak {
+  0%,
+  72% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(-28deg) scaleX(0.45);
+  }
+  76% {
+    opacity: 0.95;
+    transform: translate3d(-40px, 22px, 0) rotate(-28deg) scaleX(1);
+  }
+  84%,
+  100% {
+    opacity: 0;
+    transform: translate3d(-260px, 140px, 0) rotate(-28deg) scaleX(0.7);
+  }
+}
+
+@keyframes dh-sky-cloud-pan {
   0%,
   100% {
     transform: translate3d(0, 0, 0);
   }
   50% {
-    transform: translate3d(26px, 0, 0);
+    transform: translate3d(44px, -6px, 0);
   }
 }
 
-@keyframes dh-sky-rain-drop {
+@keyframes dh-sky-rain-drop-fg {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -32px, 0) skewX(-12deg);
+  }
+  16% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-38px, 68vh, 0) skewX(-12deg);
+  }
+}
+
+@keyframes dh-sky-rain-drop-bg {
   0% {
     opacity: 0;
     transform: translate3d(0, -24px, 0) skewX(-10deg);
   }
   20% {
-    opacity: 0.55;
+    opacity: 0.42;
   }
   100% {
     opacity: 0;
-    transform: translate3d(-24px, 46vh, 0) skewX(-10deg);
+    transform: translate3d(-22px, 56vh, 0) skewX(-10deg);
+  }
+}
+
+@keyframes dh-sky-mist-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(32px, -12px, 0);
+    opacity: 0.72;
   }
 }
 
 @keyframes dh-sky-flash {
   0%,
-  86%,
+  84%,
   100% {
     opacity: 0;
   }
-  88% {
-    opacity: 0.45;
+  86% {
+    opacity: 0.52;
   }
-  90% {
+  88% {
     opacity: 0.08;
   }
-  92% {
-    opacity: 0.32;
+  90% {
+    opacity: 0.36;
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .dh-sky-aurora-a {
+    animation: dh-sky-aurora-drift 18s ease-in-out infinite;
+  }
+
+  .dh-sky-aurora-b {
+    animation: dh-sky-aurora-drift 23s ease-in-out infinite reverse;
+  }
+
+  .dh-sky-celestial-sun {
+    animation: dh-sky-sun-breathe 9s ease-in-out infinite;
+  }
+
+  .dh-sky-sun-rays {
+    animation: dh-sky-rays-spin 64s linear infinite;
+  }
+
+  .dh-sky-mote {
+    animation-name: dh-sky-mote-float;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+  }
+
+  .dh-sky-moon-halo {
+    animation: dh-sky-sun-breathe 8s ease-in-out infinite;
+  }
+
+  .dh-sky-moon {
+    animation: dh-sky-moon-float 14s ease-in-out infinite;
+  }
+
   .dh-sky-star {
     animation-name: dh-sky-star-twinkle;
     animation-timing-function: ease-in-out;
     animation-iteration-count: infinite;
   }
 
+  .dh-sky-shooting-star {
+    animation-name: dh-sky-shooting-streak;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    animation-iteration-count: infinite;
+  }
+
   .dh-sky-cloud-1 {
-    animation: dh-sky-cloud-drift 22s ease-in-out infinite;
+    animation: dh-sky-cloud-pan 22s ease-in-out infinite;
   }
 
   .dh-sky-cloud-2 {
-    animation: dh-sky-cloud-drift 28s ease-in-out infinite reverse;
+    animation: dh-sky-cloud-pan 28s ease-in-out infinite reverse;
   }
 
   .dh-sky-cloud-3 {
-    animation: dh-sky-cloud-drift 25s ease-in-out infinite;
+    animation: dh-sky-cloud-pan 25s ease-in-out infinite;
   }
 
-  .dh-sky-drop {
-    animation-name: dh-sky-rain-drop;
+  .dh-sky-cloud-4 {
+    animation: dh-sky-cloud-pan 32s ease-in-out infinite reverse;
+  }
+
+  .dh-sky-cloud-5 {
+    animation: dh-sky-cloud-pan 26s ease-in-out infinite;
+  }
+
+  .dh-sky-cloud-6 {
+    animation: dh-sky-cloud-pan 34s ease-in-out infinite reverse;
+  }
+
+  .dh-sky-drop-fg {
+    animation-name: dh-sky-rain-drop-fg;
     animation-timing-function: linear;
     animation-iteration-count: infinite;
   }
 
+  .dh-sky-drop-bg {
+    animation-name: dh-sky-rain-drop-bg;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+  }
+
+  .dh-sky-mist-1 {
+    animation: dh-sky-mist-drift 16s ease-in-out infinite;
+  }
+
+  .dh-sky-mist-2 {
+    animation: dh-sky-mist-drift 21s ease-in-out infinite reverse;
+  }
+
   .dh-sky-lightning-flash {
-    animation: dh-sky-flash 7.5s ease-in-out infinite;
+    animation: dh-sky-flash 7.2s ease-in-out infinite;
+  }
+
+  .dh-sky-lightning-flash-alt {
+    animation: dh-sky-flash 11.5s ease-in-out infinite;
+    animation-delay: 3.1s;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .dh-sky-aurora,
+  .dh-sky-celestial-sun,
+  .dh-sky-sun-rays,
+  .dh-sky-mote,
+  .dh-sky-moon-halo,
+  .dh-sky-moon,
   .dh-sky-star,
+  .dh-sky-shooting-star,
   .dh-sky-cloud,
   .dh-sky-drop,
+  .dh-sky-mist,
   .dh-sky-lightning-flash {
     animation: none !important;
   }
 
+  .dh-sky-shooting-star,
   .dh-sky-lightning-flash {
     display: none;
   }
 }
 
-/* Home Sky Atmosphere Pill & Picker */
-.dh-sky-bar {
-  margin-block-start: 0.72rem;
+/* iOS 27 Home Header & Unified Split Control Dock (Zero backdrop-filter) */
+.home-hero-top {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.52rem;
-  max-inline-size: 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.9rem 1.2rem;
 }
 
-.dh-sky-pill {
-  min-block-size: 44px;
+.home-hero-copy {
+  flex: 1 1 280px;
+  min-inline-size: 0;
+}
+
+.dh-home-control-dock {
+  display: inline-flex;
+  align-items: stretch;
+  flex-wrap: nowrap;
   max-inline-size: 100%;
-  padding: 0.35rem 0.78rem;
   border-radius: var(--radius-capsule);
   border: 1px solid var(--border-control);
   background: var(--bg-surface);
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: 0.8rem;
-  font-weight: 640;
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.42rem;
-  transition: border-color 160ms ease, background-color 160ms ease;
+  box-shadow: inset 0 1px 0 var(--specular-edge), 0 6px 18px rgba(4, 8, 22, 0.06);
+  padding: 0.2rem;
+  gap: 0.14rem;
 }
 
-.dh-sky-pill:hover {
+.dh-home-dock-btn {
+  min-block-size: 44px;
+  padding: 0.35rem 0.85rem;
+  border: none;
+  border-radius: var(--radius-capsule);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 660;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.44rem;
+  white-space: nowrap;
+  transition: background-color 180ms ease, color 180ms ease, transform 180ms var(--spring-snappy);
+}
+
+.dh-home-dock-btn:hover {
   background: var(--bg-raised);
-  border-color: var(--cobalt-tint-border);
+}
+
+.dh-home-dock-btn:active {
+  transform: scale(0.96);
+}
+
+.dh-home-dock-sky[data-open="true"] {
+  background: var(--bg-raised);
+  color: var(--cobalt-tint-text);
+}
+
+.dh-home-dock-edit.is-active {
+  background: var(--cobalt-solid);
+  color: #FFFFFF;
+}
+
+.dh-home-dock-edit.is-active:hover {
+  background: var(--cobalt-solid);
+  opacity: 0.94;
+}
+
+.dh-home-dock-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-inline-size: 11.5rem;
+}
+
+.dh-home-dock-chevron {
+  transition: transform 240ms var(--spring-snappy);
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+
+.dh-home-dock-chevron[data-open="true"] {
+  transform: rotate(180deg);
+}
+
+.dh-home-dock-divider {
+  inline-size: 1px;
+  margin-block: 0.48rem;
+  background: var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .dh-sky-mode-tag {
-  font-size: 0.72rem;
-  font-weight: 720;
-  padding: 0.1rem 0.48rem;
+  font-size: 0.68rem;
+  font-weight: 740;
+  padding: 0.1rem 0.44rem;
   border-radius: var(--radius-capsule);
   background: var(--cobalt-tint-bg);
   color: var(--cobalt-tint-text);
   border: 1px solid var(--cobalt-tint-border);
+  flex-shrink: 0;
+}
+
+.dh-sky-disclosure {
+  margin-block-start: 0.62rem;
 }
 
 .dh-sky-picker {
   inline-size: 100%;
+  padding: 0.34rem;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--specular-edge);
+}
+
+@media (max-width: 640px) {
+  .home-hero-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.72rem;
+  }
+
+  .home-hero-copy {
+    flex: none;
+    inline-size: 100%;
+  }
+
+  .dh-home-control-dock {
+    inline-size: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 1px auto;
+    align-items: stretch;
+  }
+
+  .dh-home-dock-btn {
+    padding-inline: 0.64rem;
+    gap: 0.36rem;
+    font-size: 0.79rem;
+    min-inline-size: 0;
+  }
+
+  .dh-home-dock-sky {
+    justify-content: flex-start;
+  }
+
+  .dh-home-dock-label {
+    max-inline-size: none;
+    flex: 1 1 auto;
+    text-align: start;
+  }
+}
+
+@media (max-width: 420px) {
+  .dh-home-control-dock .dh-sky-mode-tag {
+    display: none;
+  }
+}
+
+@media (max-height: 480px) and (orientation: landscape) {
+  .home-hero-greeting {
+    padding-block: 0.45rem 0.85rem;
+  }
+
+  .dh-home-dock-btn {
+    padding-inline: 0.72rem;
+  }
 }
 
 /* =========================================================
