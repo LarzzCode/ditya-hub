@@ -9183,3 +9183,120 @@ html.jwh-vt-cards {
     transition-duration: 1ms !important;
   }
 }
+
+/* =========================================================
+   iOS 27 Productivity Gravity Arena & Mode Switch
+   (Zero backdrop-filter; GPU transform & HiDPI canvas)
+   ========================================================= */
+.ios-prod-mode-switch {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 0.22rem;
+  border-radius: 14px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-control);
+  gap: 0.2rem;
+  max-inline-size: 290px;
+}
+
+.ios-prod-mode-thumb {
+  position: absolute;
+  inset-block: 0.22rem;
+  inset-inline-start: 0.22rem;
+  inline-size: calc((100% - 0.44rem - 0.2rem) / 2);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--cobalt-tint-border);
+  box-shadow: 0 3px 10px rgba(4, 8, 22, 0.14);
+  pointer-events: none;
+  transform: translate3d(calc(var(--prod-seg-idx, 0) * (100% + 0.2rem)), 0, 0);
+  transition: transform 280ms var(--spring-bouncy);
+}
+
+.ios-prod-mode-btn {
+  position: relative;
+  z-index: 1;
+  min-block-size: 44px;
+  padding: 0.3rem 0.7rem;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  transition: color 160ms ease;
+}
+
+.ios-prod-mode-btn[aria-selected="true"] {
+  color: var(--text-primary);
+  font-weight: 800;
+}
+
+.ios-grav-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.ios-grav-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.ios-grav-hint {
+  font-size: 0.79rem;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.ios-grav-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  flex-shrink: 0;
+}
+
+.ios-grav-btn {
+  min-block-size: 44px;
+  padding-inline: 0.82rem;
+  font-size: 0.8rem;
+}
+
+.ios-grav-stage {
+  inline-size: 100%;
+  border-radius: 20px;
+  border: 1px solid var(--border-control);
+  overflow: hidden;
+  background: var(--bg-raised);
+  box-shadow: inset 0 2px 10px rgba(4, 8, 22, 0.14);
+}
+
+.ios-grav-canvas {
+  display: block;
+  inline-size: 100%;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+.ios-grav-canvas:active {
+  cursor: grabbing;
+}
+
+@media (max-width: 520px) {
+  .ios-prod-mode-switch {
+    max-inline-size: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ios-prod-mode-thumb {
+    transition-duration: 1ms !important;
+  }
+}

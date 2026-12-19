@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import { ProductivityGravityArena } from './ProductivityGravityArena';
+import { GRAVITY_MODE_STORAGE_KEY } from '../lib/gravityPhysicsEngine';
 import {
   MAX_CUSTOM_HABITS,
   computeActivityRankings,
@@ -67,6 +69,25 @@ export const ProductivityChecklistCard: React.FC<ProductivityChecklistCardProps>
   const [customTitle, setCustomTitle] = useState('');
   const [customDetail, setCustomDetail] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'list' | 'gravity'>(() => {
+    try {
+      const saved = localStorage.getItem(GRAVITY_MODE_STORAGE_KEY);
+      return saved === 'gravity' ? 'gravity' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
+
+  const handleSelectViewMode = (mode: 'list' | 'gravity') => {
+    if (mode === viewMode) return;
+    onTriggerTaptic?.('toggle');
+    setViewMode(mode);
+    try {
+      localStorage.setItem(GRAVITY_MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
 
   const selectedDoneSet = useMemo(
     () => new Set(store.completions[selectedDate] || []),
@@ -212,6 +233,42 @@ export const ProductivityChecklistCard: React.FC<ProductivityChecklistCardProps>
         </div>
       </div>
 
+      <div
+        role="tablist"
+        aria-label="Pilih mode tampilan checklist produktivitas"
+        className="ios-prod-mode-switch"
+        style={{ '--prod-seg-idx': viewMode === 'list' ? 0 : 1 } as React.CSSProperties}
+      >
+        <span className="ios-prod-mode-thumb" aria-hidden="true" />
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === 'list'}
+          className="ios-prod-mode-btn"
+          onClick={() => handleSelectViewMode('list')}
+        >
+          Daftar
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === 'gravity'}
+          className="ios-prod-mode-btn"
+          onClick={() => handleSelectViewMode('gravity')}
+        >
+          Gravity
+        </button>
+      </div>
+
+      {viewMode === 'gravity' ? (
+        <ProductivityGravityArena
+          habits={store.habits}
+          doneSet={selectedDoneSet}
+          selectedDate={selectedDate}
+          onToggleHabit={onToggleHabit}
+          onTriggerTaptic={onTriggerTaptic}
+        />
+      ) : (
       <div className="ios-prod-list-wrap">
         <ul className="ios-prod-list" role="list">
           {store.habits.map((habit) => {
@@ -296,6 +353,7 @@ export const ProductivityChecklistCard: React.FC<ProductivityChecklistCardProps>
           })}
         </ul>
       </div>
+      )}
 
       <div className="ios-prod-add-bar">
         <button

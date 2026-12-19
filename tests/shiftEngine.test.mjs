@@ -3824,3 +3824,77 @@ test('continuityEngine validates all WebRTC Continuity messages, formats battery
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('gravityPhysicsEngine simulates gravity fall, collisions, shake, gyro remap, hit testing, and habit sync', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-grav-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/homeLayoutEngine.ts', 'src/lib/gravityPhysicsEngine.ts'],
+      tmpDir
+    );
+    const grav = await import(pathToFileURL(path.join(tmpDir, 'gravityPhysicsEngine.mjs')).href);
+
+    const sampleHabits = [
+      { id: 'h1', title: 'Membaca 15 menit', detail: '', category: 'Wawasan', tone: 'cobalt', isDefault: true },
+      { id: 'h2', title: 'Menonton 1 Podcast', detail: '', category: 'Wawasan', tone: 'indigo', isDefault: true },
+      { id: 'h3', title: 'Belajar Bahasa Inggris', detail: '', category: 'Skill', tone: 'violet', isDefault: true },
+    ];
+
+    const bodies = grav.createGravityBodies(sampleHabits, new Set(['h3']), 340, 360);
+    assert.equal(bodies.length, 3);
+    assert.equal(bodies[2].done, true);
+    assert.equal(grav.isPointInDoneZone(bodies[2].y, 360), true);
+
+    const startY0 = bodies[0].y;
+    for (let i = 0; i < 40; i += 1) {
+      grav.stepGravityWorld(bodies, { gx: 0, gy: grav.DEFAULT_GRAVITY_Y }, 340, 360, 0.016);
+    }
+    assert.ok(bodies[0].y > startY0, 'Unchecked capsule should fall downward under gravity');
+    for (const b of bodies) {
+      assert.ok(b.x >= b.width / 2 + 7 && b.x <= 340 - b.width / 2 - 7);
+      assert.ok(b.y >= b.height / 2 + 7 && b.y <= 360 - b.height / 2 - 7);
+    }
+
+    // Hit test center of first body
+    const hit = grav.hitTestGravityBody(bodies, bodies[0].x, bodies[0].y);
+    assert.equal(hit?.id, bodies[0].id);
+    assert.equal(grav.hitTestGravityBody(bodies, -50, -50), null);
+
+    // Shake applies upward impulse
+    grav.shakeGravityBodies(bodies);
+    assert.ok(bodies[0].vy < -200);
+
+    // Gyro portrait & landscape gravity remap
+    const gPortrait = grav.computeGravityFromGyro(45, 0, 0);
+    assert.equal(gPortrait.gx, 0);
+    assert.ok(gPortrait.gy > 800);
+
+    const gLandscape = grav.computeGravityFromGyro(25, -45, 90);
+    assert.ok(gLandscape.gx > 200);
+    assert.ok(gLandscape.gy > 800);
+
+    // Sync keeps existing positions and spawns newly added custom habit
+    const synced = grav.syncGravityBodiesWithHabits(
+      bodies,
+      [
+        ...sampleHabits,
+        { id: 'h4', title: 'Riset Bisnis', detail: '', category: 'Custom', tone: 'amber', isDefault: false },
+      ],
+      new Set(['h3', 'h1']),
+      340,
+      360
+    );
+    assert.equal(synced.length, 4);
+    assert.equal(synced[0].done, true);
+    assert.equal(synced[3].id, 'h4');
+
+    // Particles spawn and decay cleanly
+    const particles = grav.spawnCompletionParticles(120, 200, '#10B981', 12);
+    assert.equal(particles.length, 12);
+    const afterStep = grav.stepGravityParticles(particles, 0.02);
+    assert.equal(afterStep.length, 12);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
