@@ -2401,7 +2401,7 @@ progress.dh-drop-progress::-moz-progress-bar {
   border: 1px solid var(--border-subtle);
 }
 
-/* Feature #3 (Gila): Full-Screen iOS StandBy Desk Clock Mode */
+/* Feature #3 (Gila): Full-Screen iOS StandBy Desk Clock Mode (Animated GPU, Zero backdrop-filter) */
 .dh-standby-overlay {
   position: fixed;
   inset: 0;
@@ -2413,7 +2413,9 @@ progress.dh-drop-progress::-moz-progress-bar {
   flex-direction: column;
   justify-content: space-between;
   gap: 1.25rem;
+  overflow: hidden;
   overflow-y: auto;
+  animation: dh-sb-overlay-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .dh-standby-overlay[data-night-red="true"] {
@@ -2421,7 +2423,90 @@ progress.dh-drop-progress::-moz-progress-bar {
   color: #FF453A;
 }
 
+.dh-standby-ambient {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+
+.dh-sb-orb {
+  position: absolute;
+  border-radius: 50%;
+  will-change: transform, opacity;
+}
+
+.dh-sb-orb-a {
+  inset-block-start: -18%;
+  inset-inline-start: -10%;
+  inline-size: clamp(320px, 58vw, 720px);
+  block-size: clamp(320px, 58vw, 720px);
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.34) 0%, rgba(99, 102, 241, 0.14) 44%, transparent 72%);
+  animation: dh-sb-orb-drift 16s ease-in-out infinite;
+}
+
+.dh-sb-orb-b {
+  inset-block-end: -22%;
+  inset-inline-end: -10%;
+  inline-size: clamp(300px, 52vw, 660px);
+  block-size: clamp(300px, 52vw, 660px);
+  background: radial-gradient(circle, rgba(109, 40, 217, 0.3) 0%, rgba(16, 185, 129, 0.12) 48%, transparent 72%);
+  animation: dh-sb-orb-drift 21s ease-in-out infinite reverse;
+}
+
+.dh-standby-overlay[data-style="solar"] .dh-sb-orb-a {
+  background: radial-gradient(circle, rgba(245, 158, 11, 0.34) 0%, rgba(234, 88, 12, 0.16) 44%, transparent 72%);
+}
+
+.dh-standby-overlay[data-style="solar"] .dh-sb-orb-b {
+  background: radial-gradient(circle, rgba(239, 68, 68, 0.24) 0%, rgba(245, 158, 11, 0.12) 48%, transparent 72%);
+}
+
+.dh-standby-overlay[data-style="analog"] .dh-sb-orb-a {
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.24) 0%, rgba(30, 64, 175, 0.12) 46%, transparent 72%);
+}
+
+.dh-standby-overlay[data-style="analog"] .dh-sb-orb-b {
+  background: radial-gradient(circle, rgba(14, 165, 233, 0.22) 0%, rgba(79, 70, 229, 0.1) 48%, transparent 72%);
+}
+
+.dh-standby-overlay[data-night-red="true"] .dh-sb-orb-a {
+  background: radial-gradient(circle, rgba(255, 69, 58, 0.2) 0%, transparent 68%);
+}
+
+.dh-standby-overlay[data-night-red="true"] .dh-sb-orb-b {
+  background: radial-gradient(circle, rgba(153, 27, 27, 0.18) 0%, transparent 68%);
+}
+
+.dh-sb-sparks {
+  position: absolute;
+  inset: 0;
+}
+
+.dh-sb-spark {
+  position: absolute;
+  border-radius: 50%;
+  background: #E0E7FF;
+  opacity: 0.28;
+  will-change: transform, opacity;
+  animation-name: dh-sb-spark-twinkle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.dh-standby-overlay[data-style="solar"] .dh-sb-spark {
+  background: #FDE68A;
+}
+
+.dh-standby-overlay[data-night-red="true"] .dh-sb-spark {
+  background: #FF453A;
+  opacity: 0.2;
+}
+
 .dh-standby-bar {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2429,9 +2514,18 @@ progress.dh-drop-progress::-moz-progress-bar {
   gap: 0.6rem;
 }
 
+.dh-standby-bar-left,
+.dh-standby-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.48rem;
+}
+
 .dh-standby-pill {
   display: inline-flex;
   align-items: center;
+  gap: 0.42rem;
   padding: 0.25rem 0.68rem;
   border-radius: 999px;
   background: rgba(59, 130, 246, 0.2);
@@ -2440,9 +2534,72 @@ progress.dh-drop-progress::-moz-progress-bar {
   font-weight: 740;
 }
 
+.dh-sb-live-dot {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: #60A5FA;
+  animation: dh-sb-colon-beat 2.2s ease-in-out infinite;
+}
+
+.dh-standby-overlay[data-style="solar"] .dh-standby-pill {
+  background: rgba(245, 158, 11, 0.2);
+  color: #FDE68A;
+}
+
+.dh-standby-overlay[data-style="solar"] .dh-sb-live-dot {
+  background: #FBBF24;
+}
+
 .dh-standby-overlay[data-night-red="true"] .dh-standby-pill {
   background: rgba(255, 69, 58, 0.16);
   color: #FF453A;
+}
+
+.dh-standby-overlay[data-night-red="true"] .dh-sb-live-dot {
+  background: #FF453A;
+}
+
+.dh-sb-style-switch {
+  display: inline-flex;
+  padding: 0.18rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  gap: 0.14rem;
+}
+
+.dh-standby-overlay[data-night-red="true"] .dh-sb-style-switch {
+  border-color: rgba(255, 69, 58, 0.3);
+  background: rgba(255, 69, 58, 0.08);
+}
+
+.dh-sb-style-btn {
+  min-block-size: 44px;
+  padding: 0.3rem 0.72rem;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 180ms ease, opacity 180ms ease;
+}
+
+.dh-sb-style-btn[aria-pressed="true"] {
+  opacity: 1;
+  background: rgba(96, 165, 250, 0.28);
+}
+
+.dh-standby-overlay[data-style="solar"] .dh-sb-style-btn[aria-pressed="true"] {
+  background: rgba(251, 191, 36, 0.26);
+}
+
+.dh-standby-overlay[data-night-red="true"] .dh-sb-style-btn[aria-pressed="true"] {
+  background: rgba(255, 69, 58, 0.28);
 }
 
 .dh-standby-btn {
@@ -2456,6 +2613,11 @@ progress.dh-drop-progress::-moz-progress-bar {
   font-size: 0.82rem;
   font-weight: 700;
   cursor: pointer;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease;
+}
+
+.dh-standby-btn:active {
+  transform: scale(0.96);
 }
 
 .dh-standby-btn-close {
@@ -2469,6 +2631,8 @@ progress.dh-drop-progress::-moz-progress-bar {
 }
 
 .dh-standby-grid {
+  position: relative;
+  z-index: 2;
   margin-block: auto;
   display: grid;
   grid-template-columns: 1fr;
@@ -2477,41 +2641,113 @@ progress.dh-drop-progress::-moz-progress-bar {
   max-inline-size: 1080px;
   inline-size: 100%;
   margin-inline: auto;
+  animation: dh-sb-oled-float 24s ease-in-out infinite;
 }
 
 @media (min-width: 720px) {
   .dh-standby-grid {
     grid-template-columns: 1.15fr 1fr;
-    gap: 2rem;
+    gap: 2.2rem;
   }
 }
 
 .dh-standby-clock-pane {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.65rem;
 }
 
 .dh-standby-date {
   font-size: clamp(0.95rem, 2vw, 1.15rem);
   font-weight: 680;
-  opacity: 0.82;
+  opacity: 0.84;
 }
 
 .dh-standby-clock {
-  font-size: clamp(4rem, 13vw, 7.6rem);
-  font-weight: 800;
+  font-size: clamp(3.9rem, 13vw, 7.6rem);
+  font-weight: 820;
   line-height: 0.96;
   letter-spacing: -0.04em;
   display: flex;
   align-items: baseline;
-  gap: 0.2rem;
+  gap: 0.04em;
+}
+
+.dh-sb-digit {
+  display: inline-block;
+  animation: dh-sb-digit-pop 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dh-sb-digit-sm {
+  display: inline-block;
+  animation: dh-sb-digit-pop 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dh-sb-colon {
+  display: inline-block;
+  margin-inline: 0.04em;
+  animation: dh-sb-colon-beat 1s ease-in-out infinite;
 }
 
 .dh-standby-sec {
-  font-size: clamp(1.4rem, 3.6vw, 2.4rem);
+  font-size: clamp(1.35rem, 3.6vw, 2.35rem);
   font-weight: 700;
-  opacity: 0.65;
+  opacity: 0.72;
+  margin-inline-start: 0.08em;
+}
+
+.dh-sb-sec-bar {
+  inline-size: min(340px, 82%);
+  block-size: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.dh-sb-sec-bar-fill {
+  block-size: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3B82F6 0%, #818CF8 100%);
+  transition: width 320ms linear;
+}
+
+.dh-standby-overlay[data-style="solar"] .dh-sb-sec-bar-fill {
+  background: linear-gradient(90deg, #F59E0B 0%, #FB7185 100%);
+}
+
+.dh-standby-overlay[data-night-red="true"] .dh-sb-sec-bar {
+  background: rgba(255, 69, 58, 0.2);
+}
+
+.dh-standby-overlay[data-night-red="true"] .dh-sb-sec-bar-fill {
+  background: #FF453A;
+}
+
+.dh-sb-analog-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.dh-sb-analog-svg {
+  inline-size: clamp(178px, 28vw, 240px);
+  block-size: auto;
+  display: block;
+}
+
+.dh-sb-hand {
+  transition: transform 350ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dh-sb-hand-sec {
+  transition: transform 220ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+.dh-sb-analog-readout {
+  font-size: clamp(1.5rem, 3.8vw, 2.2rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
 }
 
 .dh-standby-shift-pill {
@@ -2536,11 +2772,39 @@ progress.dh-drop-progress::-moz-progress-bar {
 .dh-standby-card {
   padding: 0.95rem 1.05rem;
   border-radius: 18px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   display: flex;
   flex-direction: column;
   gap: 0.26rem;
+  animation: dh-sb-card-enter 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--sb-i, 0) * 90ms + 80ms);
+}
+
+.dh-sb-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.dh-sb-wirid-ring-wrap {
+  position: relative;
+  inline-size: 48px;
+  block-size: 48px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.dh-sb-wirid-progress {
+  transition: stroke-dashoffset 450ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dh-sb-wirid-pct {
+  position: absolute;
+  font-size: 0.68rem;
+  font-weight: 800;
 }
 
 .dh-standby-overlay[data-night-red="true"] .dh-standby-shift-pill,
@@ -2564,6 +2828,119 @@ progress.dh-drop-progress::-moz-progress-bar {
 .dh-standby-sub {
   font-size: 0.82rem;
   opacity: 0.78;
+}
+
+@keyframes dh-sb-overlay-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes dh-sb-orb-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.78;
+  }
+  50% {
+    transform: translate3d(38px, 28px, 0) scale(1.1);
+    opacity: 1;
+  }
+}
+
+@keyframes dh-sb-spark-twinkle {
+  0%,
+  100% {
+    opacity: 0.16;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.28);
+  }
+}
+
+@keyframes dh-sb-digit-pop {
+  from {
+    opacity: 0.35;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dh-sb-colon-beat {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.38;
+  }
+}
+
+@keyframes dh-sb-card-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes dh-sb-oled-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  25% {
+    transform: translate3d(4px, -3px, 0);
+  }
+  50% {
+    transform: translate3d(-3px, 4px, 0);
+  }
+  75% {
+    transform: translate3d(-4px, -2px, 0);
+  }
+}
+
+@media (max-width: 520px) {
+  .dh-sb-style-btn {
+    padding-inline: 0.56rem;
+    font-size: 0.74rem;
+  }
+
+  .dh-sb-analog-wrap {
+    align-items: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dh-standby-overlay,
+  .dh-sb-orb,
+  .dh-sb-spark,
+  .dh-sb-live-dot,
+  .dh-standby-grid,
+  .dh-sb-digit,
+  .dh-sb-digit-sm,
+  .dh-sb-colon,
+  .dh-standby-card,
+  .dh-sb-hand,
+  .dh-sb-hand-sec,
+  .dh-sb-sec-bar-fill,
+  .dh-sb-wirid-progress {
+    animation: none !important;
+    transition-duration: 1ms !important;
+  }
 }
 
 /* Feature #6 (Gila Ultra): Website Uptime & Latency Monitor */
