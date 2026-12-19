@@ -40,6 +40,17 @@ const VALID_PUBLIC_SHIFT_CODES = new Set(['1', '2', '3', 'OFF', 'MID', 'BACKUP',
 const VALID_PUBLIC_WAREHOUSES = new Set(['WH-A', 'WH-CE', 'All']);
 const VALID_PUBLIC_ROLE_GROUPS = new Set(['Manajemen', 'Admin WH', 'Checker', 'Picker', 'Operator']);
 const HOME_LAYOUT_KV_KEY = 'ditya_home_layout_v1';
+const PRODUCTIVITY_KV_KEY = 'ditya_productivity_v1';
+const DEFAULT_PRODUCTIVITY_IDS = [
+  'read-15m',
+  'podcast-1',
+  'english',
+  'lar-finance',
+  'stretch-15m',
+];
+const VALID_PRODUCTIVITY_TONES = new Set(['cobalt', 'indigo', 'violet', 'emerald', 'amber']);
+const MAX_CUSTOM_PRODUCTIVITY_HABITS = 7;
+const MAX_PRODUCTIVITY_HISTORY_DAYS = 180;
 const VALID_HOME_WIDGET_IDS = ['shift', 'finance', 'quran', 'tools', 'utility'];
 const DEFAULT_HOME_WIDGET_SIZES = {
   shift: 'wide',
@@ -2773,6 +2784,170 @@ export async function handleHomeLayoutRequest(request, env, nowMs = Date.now()) 
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+const DEFAULT_PRODUCTIVITY_HABITS_WORKER = [
+  {
+    id: 'read-15m',
+    title: 'Membaca 15 menit',
+    detail: 'Buku, artikel bisnis, atau pengembangan diri',
+    category: 'Wawasan',
+    tone: 'cobalt',
+    isDefault: true,
+  },
+  {
+    id: 'podcast-1',
+    title: 'Menonton 1 Podcast',
+    detail: 'Minimal 1 episode topik bisnis, finansial, atau edukasi',
+    category: 'Wawasan',
+    tone: 'indigo',
+    isDefault: true,
+  },
+  {
+    id: 'english',
+    title: 'Belajar Bahasa Inggris',
+    detail: 'Kosakata, listening, atau latihan speaking harian',
+    category: 'Skill',
+    tone: 'violet',
+    isDefault: true,
+  },
+  {
+    id: 'lar-finance',
+    title: 'Catat Pengeluaran di Lar Finance',
+    detail: 'Catat transaksi harian agar arus kas modal usaha rapi',
+    category: 'Keuangan',
+    tone: 'emerald',
+    isDefault: true,
+  },
+  {
+    id: 'stretch-15m',
+    title: 'Olahraga Ringan / Stretching 15 menit',
+    detail: 'Peregangan dan gerak aktif setelah kerja shift atau perjalanan',
+    category: 'Fisik',
+    tone: 'amber',
+    isDefault: true,
+  },
+];
+
+function isIsoDateKey(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function sanitizeProductivityPayload(raw, nowMs = Date.now()) {
+  const defaultIdSet = new Set(DEFAULT_PRODUCTIVITY_IDS);
+  const seenIds = new Set(DEFAULT_PRODUCTIVITY_IDS);
+  const customHabits = [];
+
+  if (raw && typeof raw === 'object' && Array.isArray(raw.habits)) {
+    for (const entry of raw.habits) {
+      if (customHabits.length >= MAX_CUSTOM_PRODUCTIVITY_HABITS) break;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const cleanId = String(entry.id || '')
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 48);
+      if (!cleanId || seenIds.has(cleanId) || defaultIdSet.has(cleanId)) continue;
+      const title = String(entry.title || '').replace(/\s+/g, ' ').trim().slice(0, 64);
+      if (!title) continue;
+      const detail =
+        String(entry.detail || '').replace(/\s+/g, ' ').trim().slice(0, 120) ||
+        'Target produktivitas pribadi';
+      const category =
+        String(entry.category || '').replace(/\s+/g, ' ').trim().slice(0, 24) || 'Custom';
+      const tone = VALID_PRODUCTIVITY_TONES.has(entry.tone) ? entry.tone : 'cobalt';
+      seenIds.add(cleanId);
+      customHabits.push({
+        id: cleanId,
+        title,
+        detail,
+        category,
+        tone,
+        isDefault: false,
+      });
+    }
+  }
+
+  const habits = [...DEFAULT_PRODUCTIVITY_HABITS_WORKER, ...customHabits];
+  const validHabitIds = new Set(habits.map((h) => h.id));
+  const minEpochDay = Math.floor(nowMs / 86_400_000) - MAX_PRODUCTIVITY_HISTORY_DAYS;
+  const completions = {};
+
+  if (raw && typeof raw === 'object' && raw.completions && typeof raw.completions === 'object') {
+    const entries = Object.entries(raw.completions).sort((a, b) => a[0].localeCompare(b[0]));
+    for (const [dateKey, list] of entries) {
+      if (!isIsoDateKey(dateKey) || !Array.isArray(list)) continue;
+      const [y, m, d] = dateKey.split('-').map(Number);
+      const epochDay = Math.floor(Date.UTC(y, m - 1, d) / 86_400_000);
+      if (epochDay < minEpochDay) continue;
+      const uniqueIds = [];
+      const seenDone = new Set();
+      for (const candidate of list) {
+        if (typeof candidate !== 'string') continue;
+        if (!validHabitIds.has(candidate) || seenDone.has(candidate)) continue;
+        seenDone.add(candidate);
+        uniqueIds.push(candidate);
+      }
+      if (uniqueIds.length > 0) {
+        completions[dateKey] = uniqueIds;
+      }
+    }
+  }
+
+  return {
+    habits,
+    completions,
+    updatedAt:
+      raw && typeof raw === 'object' && typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+  };
+}
+
+export async function handleProductivityRequest(request, env, nowMs = Date.now()) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  if (request.method === 'GET') {
+    const rawStored = await env.DITYA_SYNC_KV.get(PRODUCTIVITY_KV_KEY, 'json');
+    const store =
+      rawStored && typeof rawStored === 'object'
+        ? sanitizeProductivityPayload(rawStored, nowMs)
+        : null;
+    return jsonResponse({ store }, 200, request);
+  }
+
+  if (request.method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    const sanitized = sanitizeProductivityPayload(body, nowMs);
+    const saved = {
+      ...sanitized,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    await env.DITYA_SYNC_KV.put(PRODUCTIVITY_KV_KEY, JSON.stringify(saved));
+    return jsonResponse({ ok: true, store: saved }, 200, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
 export function normalizeP2pRoomCode(raw) {
   const cleaned = String(raw || '')
     .trim()
@@ -4974,6 +5149,9 @@ export default {
     }
     if (url.pathname === '/api/home-layout') {
       return handleHomeLayoutRequest(request, env);
+    }
+    if (url.pathname === '/api/productivity') {
+      return handleProductivityRequest(request, env);
     }
     if (url.pathname === '/api/p2p-signal') {
       return handleP2pSignalRequest(request, env);

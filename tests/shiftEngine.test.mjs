@@ -3557,3 +3557,159 @@ test('shouldIgnoreGestureTarget blocks tab swipe inside sliders, strips, and scr
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('productivityEngine tracks 5 core habits, custom habits, streaks, rankings, weekly bars, and merges cleanly', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-prod-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/ecosystemData.ts', 'src/lib/productivityEngine.ts'],
+      tmpDir
+    );
+    const prod = await import(pathToFileURL(path.join(tmpDir, 'productivityEngine.mjs')).href);
+
+    let store = prod.createDefaultProductivityStore();
+    assert.equal(store.habits.length, 5);
+    assert.deepEqual(
+      store.habits.map((h) => h.id),
+      ['read-15m', 'podcast-1', 'english', 'lar-finance', 'stretch-15m']
+    );
+
+    // Core habits cannot be removed
+    const protectedStore = prod.removeCustomHabit(store, 'read-15m');
+    assert.equal(protectedStore.habits.length, 5);
+
+    // Add and remove custom habit
+    store = prod.addCustomHabit(store, 'Riset Ide Bisnis', 'Minimal 20 menit');
+    assert.equal(store.habits.length, 6);
+    const customId = store.habits[5].id;
+    store = prod.toggleHabitForDate(store, '2026-12-19', customId);
+    store = prod.removeCustomHabit(store, customId);
+    assert.equal(store.habits.length, 5);
+    assert.equal(store.completions['2026-12-19'], undefined);
+
+    // Populate 3 consecutive days ending yesterday (grace period test)
+    store = prod.toggleHabitForDate(store, '2026-12-16', 'read-15m');
+    store = prod.toggleHabitForDate(store, '2026-12-17', 'read-15m');
+    store = prod.toggleHabitForDate(store, '2026-12-17', 'lar-finance');
+    store = prod.toggleHabitForDate(store, '2026-12-18', 'read-15m');
+    store = prod.toggleHabitForDate(store, '2026-12-18', 'lar-finance');
+    store = prod.toggleHabitForDate(store, '2026-12-18', 'stretch-15m');
+
+    const graceStreak = prod.computeProductivityStreak(store, '2026-12-19');
+    assert.equal(graceStreak.currentStreak, 3);
+    assert.equal(graceStreak.bestStreak, 3);
+    assert.equal(graceStreak.isActiveToday, false);
+
+    // Toggle all 5 today -> streak 4, perfectDaysTotal 1
+    for (const h of store.habits) {
+      store = prod.toggleHabitForDate(store, '2026-12-19', h.id);
+    }
+    const liveStreak = prod.computeProductivityStreak(store, '2026-12-19');
+    assert.equal(liveStreak.currentStreak, 4);
+    assert.equal(liveStreak.bestStreak, 4);
+    assert.equal(liveStreak.perfectDaysTotal, 1);
+    assert.equal(liveStreak.completedTodayCount, 5);
+
+    // Rankings put read-15m (4x) at top
+    const rankings = prod.computeActivityRankings(store, '2026-12-19', 30);
+    assert.equal(rankings.items[0].habit.id, 'read-15m');
+    assert.equal(rankings.items[0].count, 4);
+    assert.equal(rankings.items[0].isTop, true);
+    assert.equal(rankings.totalCompletionsInWindow, 11);
+
+    // Weekly bars return 7 entries ending today
+    const bars = prod.computeWeeklyActivityBars(store, '2026-12-19');
+    assert.equal(bars.length, 7);
+    assert.equal(bars[6].isoDate, '2026-12-19');
+    assert.equal(bars[6].isToday, true);
+    assert.equal(bars[6].doneCount, 5);
+    assert.equal(bars[6].pct, 100);
+
+    // Merge unions completions across devices without overwriting
+    let remote = prod.createDefaultProductivityStore();
+    remote = prod.toggleHabitForDate(remote, '2026-12-15', 'english');
+    const merged = prod.mergeProductivityStores(store, remote, '2026-12-19');
+    assert.deepEqual(merged.completions['2026-12-15'], ['english']);
+    assert.equal(merged.completions['2026-12-19'].length, 5);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Worker /api/productivity persists and sanitizes checklist data in KV', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-prod-worker-'));
+  try {
+    const workerOut = path.join(tmpDir, 'worker.mjs');
+    const esbuild = await import('esbuild');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: workerOut,
+    });
+    const workerMod = await import(pathToFileURL(workerOut).href);
+
+    const kvMap = new Map();
+    const mockEnv = {
+      DITYA_SYNC_KV: {
+        async get(key, type) {
+          const raw = kvMap.get(key);
+          if (raw === undefined) return null;
+          return type === 'json' ? JSON.parse(raw) : raw;
+        },
+        async put(key, val) {
+          kvMap.set(key, String(val));
+        },
+      },
+    };
+
+    const t0 = Date.UTC(2026, 11, 19, 5, 0, 0);
+
+    const initial = await (
+      await workerMod.handleProductivityRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/productivity'),
+        mockEnv,
+        t0
+      )
+    ).json();
+    assert.equal(initial.store, null);
+
+    const postRes = await workerMod.handleProductivityRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/productivity', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          habits: [
+            { id: 'custom-1', title: 'Review Tuton UT', detail: '1 modul', category: 'Kuliah', tone: 'cobalt' },
+          ],
+          completions: {
+            '2026-12-19': ['read-15m', 'lar-finance', 'custom-1', 'unknown-id', 'read-15m'],
+            'bad-date': ['read-15m'],
+          },
+        }),
+      }),
+      mockEnv,
+      t0
+    );
+    assert.equal(postRes.status, 200);
+    const saved = await postRes.json();
+    assert.equal(saved.ok, true);
+    assert.equal(saved.store.habits.length, 6);
+    assert.deepEqual(saved.store.completions['2026-12-19'], ['read-15m', 'lar-finance', 'custom-1']);
+    assert.equal(saved.store.completions['bad-date'], undefined);
+
+    const fetched = await (
+      await workerMod.handleProductivityRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/productivity'),
+        mockEnv,
+        t0
+      )
+    ).json();
+    assert.equal(fetched.store.habits.length, 6);
+    assert.deepEqual(fetched.store.completions['2026-12-19'], ['read-15m', 'lar-finance', 'custom-1']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

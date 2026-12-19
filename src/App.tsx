@@ -40,7 +40,6 @@ import {
   getJakartaNow,
   getNextUpAgenda,
   getShiftMeta,
-  isBlockActiveAtMinute,
   resolveOwnerShiftForDate,
   type PersonSchedule,
   type ScheduleDataset,
@@ -100,6 +99,18 @@ import {
   type UtilityDeckTab,
   type WeekShiftPulseItem,
 } from './components/WorkspaceUtilityDeck';
+import { ProductivityChecklistCard } from './components/ProductivityChecklistCard';
+import {
+  addCustomHabit,
+  fetchCloudProductivityStore,
+  loadLocalProductivityStore,
+  mergeProductivityStores,
+  removeCustomHabit,
+  saveCloudProductivityStore,
+  saveLocalProductivityStore,
+  toggleHabitForDate,
+  type ProductivityStore,
+} from './lib/productivityEngine';
 import { LiveSkyAtmosphere } from './components/LiveSkyAtmosphere';
 import { PrivacyLockScreen } from './components/PrivacyLockScreen';
 
@@ -745,12 +756,7 @@ export const App: React.FC = () => {
     return { spv, leaders };
   }, [dataset.people, selectedDate, targetDutyShift]);
 
-  // Daily rhythm blocks
-  const rhythmBlocks = useMemo(
-    () => buildDailyRhythm(ownerShiftInfo.code),
-    [ownerShiftInfo.code]
-  );
-
+  // Daily rhythm checks kept synced with existing cloud backup payload
   const [rhythmChecks, setRhythmChecks] = useState<Record<string, boolean>>(() => {
     try {
       const saved = localStorage.getItem(RHYTHM_CHECK_STORAGE_KEY);
@@ -760,18 +766,85 @@ export const App: React.FC = () => {
     }
   });
 
-  const toggleRhythmBlock = (blockId: string) => {
-    const key = `${selectedDate}::${blockId}`;
-    setRhythmChecks((prev) => {
-      const next = { ...prev, [key]: !prev[key] };
-      try {
-        localStorage.setItem(RHYTHM_CHECK_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage error
+  // Daily Productivity Checklist + Streak + Activity Analytics (iOS 27)
+  const [productivityStore, setProductivityStore] = useState<ProductivityStore>(() =>
+    loadLocalProductivityStore()
+  );
+  const productivitySaveTimerRef = useRef<number | null>(null);
+  const pendingProductivityRef = useRef<ProductivityStore | null>(null);
+  const productivityCloudSyncedRef = useRef(false);
+
+  const scheduleCloudProductivitySave = useCallback((nextStore: ProductivityStore) => {
+    pendingProductivityRef.current = nextStore;
+    if (productivitySaveTimerRef.current) {
+      window.clearTimeout(productivitySaveTimerRef.current);
+    }
+    productivitySaveTimerRef.current = window.setTimeout(() => {
+      productivitySaveTimerRef.current = null;
+      const toSave = pendingProductivityRef.current;
+      pendingProductivityRef.current = null;
+      if (toSave) {
+        void saveCloudProductivityStore(toSave);
       }
-      return next;
+    }, 450);
+  }, []);
+
+  useEffect(() => {
+    if (productivityCloudSyncedRef.current) return;
+    productivityCloudSyncedRef.current = true;
+    let cancelled = false;
+    void fetchCloudProductivityStore().then((remote) => {
+      if (cancelled || !remote) return;
+      setProductivityStore((local) => {
+        const merged = mergeProductivityStores(local, remote);
+        saveLocalProductivityStore(merged);
+        return merged;
+      });
     });
-  };
+    return () => {
+      cancelled = true;
+      if (productivitySaveTimerRef.current) {
+        window.clearTimeout(productivitySaveTimerRef.current);
+        productivitySaveTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleToggleProductivityHabit = useCallback(
+    (isoDate: string, habitId: string) => {
+      setProductivityStore((prev) => {
+        const next = toggleHabitForDate(prev, isoDate, habitId);
+        saveLocalProductivityStore(next);
+        scheduleCloudProductivitySave(next);
+        return next;
+      });
+    },
+    [scheduleCloudProductivitySave]
+  );
+
+  const handleAddCustomProductivityHabit = useCallback(
+    (title: string, detail: string) => {
+      setProductivityStore((prev) => {
+        const next = addCustomHabit(prev, title, detail);
+        saveLocalProductivityStore(next);
+        scheduleCloudProductivitySave(next);
+        return next;
+      });
+    },
+    [scheduleCloudProductivitySave]
+  );
+
+  const handleRemoveCustomProductivityHabit = useCallback(
+    (habitId: string) => {
+      setProductivityStore((prev) => {
+        const next = removeCustomHabit(prev, habitId);
+        saveLocalProductivityStore(next);
+        scheduleCloudProductivitySave(next);
+        return next;
+      });
+    },
+    [scheduleCloudProductivitySave]
+  );
 
   // Feature #3: Circadian & Sleep Transition Protocol + 6h Sleep Log
   const [sleepLog, setSleepLog] = useState<Record<string, boolean>>(() => {
@@ -3677,65 +3750,19 @@ export const App: React.FC = () => {
                       </ul>
                     </div>
 
-                    <div className="dh-card stagger-in" style={{ '--i': 6 } as React.CSSProperties}>
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: '0.5rem',
-                          marginBottom: '0.9rem',
-                        }}
-                      >
-                        <div>
-                          <h2 style={{ fontSize: '1.08rem', fontWeight: 750 }}>
-                            Timeline Harian ({shiftMeta.title})
-                          </h2>
-                          <p style={{ fontSize: '0.83rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>
-                            Otomatis mengatur jam berangkat Pilangsari, kuliah UT 2 jam, dan tidur 6 jam.
-                          </p>
-                        </div>
-                        <span className={`dh-shift-mini ${shiftBadgeClass(ownerShiftInfo.code)}`}>
-                          Mode {shiftMeta.shortLabel}
-                        </span>
-                      </div>
-
-                      <ul className="dh-timeline">
-                        {rhythmBlocks.map((block) => {
-                          const isDone = Boolean(rhythmChecks[`${selectedDate}::${block.id}`]);
-                          const isLiveNow =
-                            isViewingToday && isBlockActiveAtMinute(block, jakartaNow.minuteOfDay);
-
-                          return (
-                            <li
-                              key={block.id}
-                              className="dh-timeline-item"
-                              data-active={isLiveNow ? 'true' : 'false'}
-                            >
-                              <label className="dh-timeline-label">
-                                <input
-                                  type="checkbox"
-                                  checked={isDone}
-                                  onChange={() => toggleRhythmBlock(block.id)}
-                                  className="dh-checkbox"
-                                />
-                                <span className="dh-timeline-content">
-                                  <span className="dh-timeline-meta">
-                                    <span className="dh-timeline-time tabular">{block.timeRange} WIB</span>
-                                    {isLiveNow ? <span className="dh-live-pill">Jam Sekarang</span> : null}
-                                  </span>
-                                  <div className="dh-timeline-title" data-done={isDone ? 'true' : 'false'}>
-                                    {block.title}
-                                  </div>
-                                  <p className="dh-timeline-detail">{block.detail}</p>
-                                </span>
-                              </label>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
+                    <ProductivityChecklistCard
+                      store={productivityStore}
+                      selectedDate={selectedDate}
+                      selectedDateLabel={(() => {
+                        const chip = formatDateChip(selectedDate);
+                        return `${chip.dow}, ${chip.dayNum} ${chip.monthShort}`;
+                      })()}
+                      todayIso={jakartaNow.isoDate}
+                      onToggleHabit={handleToggleProductivityHabit}
+                      onAddCustomHabit={handleAddCustomProductivityHabit}
+                      onRemoveCustomHabit={handleRemoveCustomProductivityHabit}
+                      onTriggerTaptic={fireTaptic}
+                    />
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
