@@ -72,6 +72,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/iosWebWidgets.ts',
     'src/lib/shiftCalendar.ts',
     'src/lib/homeLayoutEngine.ts',
+    'src/lib/p2pRadarEngine.ts',
     'src/components/IosSwitch.tsx',
     'src/components/TapticFocusDialog.tsx',
     'src/components/NativeDialog.tsx',
@@ -100,6 +101,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/IosShiftMonthCalendar.tsx',
     'src/components/PublicWarehousePortal.tsx',
     'src/components/SpatialTiltCard.tsx',
+    'src/components/AirDropRadarPanel.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -132,6 +134,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/iosWebWidgets.ts',
     'src/lib/shiftCalendar.ts',
     'src/lib/homeLayoutEngine.ts',
+    'src/lib/p2pRadarEngine.ts',
     'src/components/IosSwitch.tsx',
     'src/components/TapticFocusDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
@@ -159,6 +162,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/IosShiftMonthCalendar.tsx',
     'src/components/PublicWarehousePortal.tsx',
     'src/components/SpatialTiltCard.tsx',
+    'src/components/AirDropRadarPanel.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -3220,6 +3224,209 @@ test('Worker /api/home-layout persists, sanitizes, and resets Home Screen layout
     );
     assert.equal(delRes.status, 200);
     assert.equal((await delRes.json()).layout, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('p2pRadarEngine normalizes room codes, detects devices, maps radar positions, and calculates transfer metrics', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-p2p-'));
+  try {
+    await transpileTsToTempDir(['src/lib/p2pRadarEngine.ts'], tmpDir);
+    const engine = await import(pathToFileURL(path.join(tmpDir, 'p2pRadarEngine.mjs')).href);
+
+    assert.equal(engine.normalizeRoomCode('  Ditya Space! 2026  '), 'ditya-space-2026');
+    assert.equal(engine.normalizeRoomCode(''), 'ditya-personal');
+
+    assert.equal(engine.detectFriendlyDeviceProfile('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)').deviceType, 'iphone');
+    assert.equal(engine.detectFriendlyDeviceProfile('Mozilla/5.0 (Windows NT 10.0; Win64; x64)').deviceType, 'windows');
+    assert.equal(engine.detectFriendlyDeviceProfile('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)').deviceType, 'mac');
+    assert.equal(engine.detectFriendlyDeviceProfile('Mozilla/5.0 (Linux; Android 14)').deviceType, 'android');
+
+    const pos1 = engine.buildPeerRadarPositions([
+      { id: 'p1', name: 'iPhone Gilar', deviceType: 'iphone', lastSeen: 100 },
+    ]);
+    assert.equal(pos1.length, 1);
+    assert.equal(pos1[0].xPct, 50);
+    assert.equal(pos1[0].yPct, 22);
+
+    const pos4 = engine.buildPeerRadarPositions([
+      { id: 'p1', name: 'A', deviceType: 'iphone', lastSeen: 100 },
+      { id: 'p2', name: 'B', deviceType: 'windows', lastSeen: 100 },
+      { id: 'p3', name: 'C', deviceType: 'mac', lastSeen: 100 },
+      { id: 'p4', name: 'D', deviceType: 'android', lastSeen: 100 },
+    ]);
+    assert.equal(pos4.length, 4);
+    for (const item of pos4) {
+      assert.ok(item.xPct >= 15 && item.xPct <= 85);
+      assert.ok(item.yPct >= 15 && item.yPct <= 85);
+    }
+
+    const metrics = engine.calculateTransferMetrics(50 * 1024 * 1024, 100 * 1024 * 1024, 5000);
+    assert.equal(metrics.pct, 50);
+    assert.equal(metrics.speedLabel, '10.0 MB/s');
+    assert.equal(metrics.etaSeconds, 5);
+    assert.equal(metrics.etaLabel, '5 dtk lagi');
+
+    const offer = engine.createFileOfferMessage({
+      transferId: 'tx_1',
+      name: 'video-gudang.mp4',
+      size: 120 * 1024 * 1024,
+      mime: 'video/mp4',
+    });
+    const parsed = engine.parseP2pControlMessage(JSON.stringify(offer));
+    assert.deepEqual(parsed, offer);
+    assert.equal(engine.parseP2pControlMessage('not-json'), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Worker /api/p2p-signal announces peers, relays WebRTC signals, acks, prunes stale peers, and leaves cleanly', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-p2p-worker-'));
+  try {
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    const kvMap = new Map();
+    const mockEnv = {
+      DITYA_SYNC_KV: {
+        async get(key, type) {
+          const val = kvMap.get(key);
+          if (val === undefined) return null;
+          return type === 'json' ? JSON.parse(val) : val;
+        },
+        async put(key, val) {
+          kvMap.set(key, val);
+        },
+        async delete(key) {
+          kvMap.delete(key);
+        },
+      },
+    };
+
+    const t0 = 1798000000000;
+    const annA = await workerMod.handleP2pSignalRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/p2p-signal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'announce',
+          room: 'ditya-personal',
+          peerId: 'iphone_1',
+          name: 'iPhone Gilar',
+          deviceType: 'iphone',
+        }),
+      }),
+      mockEnv,
+      t0
+    );
+    assert.equal(annA.status, 200);
+    assert.equal((await annA.json()).peers.length, 0);
+
+    const annB = await workerMod.handleP2pSignalRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/p2p-signal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'announce',
+          room: 'ditya-personal',
+          peerId: 'laptop_1',
+          name: 'Laptop Gilar',
+          deviceType: 'windows',
+        }),
+      }),
+      mockEnv,
+      t0 + 1000
+    );
+    const annBJson = await annB.json();
+    assert.equal(annBJson.peers.length, 1);
+    assert.equal(annBJson.peers[0].id, 'iphone_1');
+
+    // Relay offer signal laptop_1 -> iphone_1
+    const sigRes = await workerMod.handleP2pSignalRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/p2p-signal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'signal',
+          room: 'ditya-personal',
+          from: 'laptop_1',
+          to: 'iphone_1',
+          kind: 'offer',
+          payload: { type: 'offer', sdp: 'v=0 mock' },
+        }),
+      }),
+      mockEnv,
+      t0 + 2000
+    );
+    const sigJson = await sigRes.json();
+    assert.equal(sigJson.ok, true);
+
+    // Poll by iphone_1 receives offer
+    const pollRes = await workerMod.handleP2pSignalRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/p2p-signal?room=ditya-personal&peerId=iphone_1'),
+      mockEnv,
+      t0 + 3000
+    );
+    const pollJson = await pollRes.json();
+    assert.equal(pollJson.peers.length, 1);
+    assert.equal(pollJson.signals.length, 1);
+    assert.equal(pollJson.signals[0].kind, 'offer');
+
+    // Ack removes delivered signal
+    await workerMod.handleP2pSignalRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/p2p-signal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'ack',
+          room: 'ditya-personal',
+          peerId: 'iphone_1',
+          signalIds: [sigJson.signalId],
+        }),
+      }),
+      mockEnv,
+      t0 + 4000
+    );
+    const afterAck = await (
+      await workerMod.handleP2pSignalRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/p2p-signal?room=ditya-personal&peerId=iphone_1'),
+        mockEnv,
+        t0 + 4500
+      )
+    ).json();
+    assert.equal(afterAck.signals.length, 0);
+
+    // Stale peer > 35s auto-pruned
+    const laterPoll = await (
+      await workerMod.handleP2pSignalRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/p2p-signal?room=ditya-personal&peerId=iphone_1'),
+        mockEnv,
+        t0 + 40000
+      )
+    ).json();
+    assert.equal(laterPoll.peers.length, 0);
+
+    // Leave removes peer cleanly
+    await workerMod.handleP2pSignalRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/p2p-signal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'leave', room: 'ditya-personal', peerId: 'laptop_1' }),
+      }),
+      mockEnv,
+      t0 + 2000
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

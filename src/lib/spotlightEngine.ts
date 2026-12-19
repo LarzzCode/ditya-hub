@@ -261,12 +261,12 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
     });
   }
 
-  if (/(drop|clipboard|tempel|klip|pindah teks|kirim teks)/.test(q)) {
+  if (/(drop|clipboard|tempel|klip|pindah teks|kirim teks|radar|p2p|airdrop|webrtc|kirim file besar)/.test(q)) {
     addUnique(results, seen, {
       id: 'sys-ditya-drop',
-      title: 'Buka Ditya Drop (Clipboard Lintas Perangkat)',
-      subtitle: 'Kirim atau salin teks dan tautan instan antara HP dan laptop',
-      badge: 'Drop',
+      title: 'Buka Radar AirDrop P2P & Cloud Drop',
+      subtitle: 'Kirim file langsung tanpa batas 10 MB via WebRTC P2P atau simpan ke Cloud Drop',
+      badge: 'AirDrop',
       action: { type: 'open_drop' },
     });
   }

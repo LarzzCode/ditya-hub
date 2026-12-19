@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AirDropRadarPanel } from './AirDropRadarPanel';
 import { IosSwitch } from './IosSwitch';
 import { NativeDialog } from './NativeDialog';
 import {
@@ -27,6 +28,7 @@ import {
 interface DityaDropDialogProps {
   open: boolean;
   onClose: () => void;
+  initialTab?: 'radar' | 'cloud';
 }
 
 interface QueuedDropFile {
@@ -73,7 +75,12 @@ function formatCreatedWib(iso: string): string {
   }
 }
 
-export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose }) => {
+export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({
+  open,
+  onClose,
+  initialTab = 'radar',
+}) => {
+  const [dialogTab, setDialogTab] = useState<'radar' | 'cloud'>(initialTab);
   const labelId = useId();
   const contentId = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -138,8 +145,9 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
       setIsDragging(false);
       return;
     }
+    setDialogTab(initialTab);
     void loadItems();
-  }, [loadItems, open]);
+  }, [initialTab, loadItems, open]);
 
   useEffect(() => {
     return () => {
@@ -467,9 +475,44 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
       open={open}
       onClose={onClose}
       title="Ditya AirDrop Pro"
-      subtitle="Kirim file PDF, Excel, Word, ZIP, foto, atau teks lintas iPhone, laptop, dan @DityaHub_Bot (maks. 10 MB/file)."
+      subtitle={
+        dialogTab === 'radar'
+          ? 'Kirim file langsung HP <-> Laptop via WebRTC P2P tanpa batas ukuran dan tanpa simpan di server.'
+          : 'Kirim file PDF, Excel, Word, ZIP, foto, atau teks lintas iPhone, laptop, dan @DityaHub_Bot (maks. 10 MB/file).'
+      }
     >
       <div className="dh-dialog-body">
+        <div
+          role="tablist"
+          aria-label="Pilih mode Ditya AirDrop"
+          className="p2p-seg-shell"
+          style={{ '--p2p-seg-idx': dialogTab === 'radar' ? 0 : 1 } as React.CSSProperties}
+        >
+          <span className="p2p-seg-thumb" aria-hidden="true" />
+          <button
+            type="button"
+            role="tab"
+            aria-selected={dialogTab === 'radar'}
+            className="p2p-seg-btn"
+            onClick={() => setDialogTab('radar')}
+          >
+            Radar P2P
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={dialogTab === 'cloud'}
+            className="p2p-seg-btn"
+            onClick={() => setDialogTab('cloud')}
+          >
+            Cloud Drop ({items.length})
+          </button>
+        </div>
+
+        {dialogTab === 'radar' ? (
+          <AirDropRadarPanel active={open && dialogTab === 'radar'} />
+        ) : (
+        <>
         <form onSubmit={handleSubmit} onPaste={handleFormPaste} className="dh-dialog-body">
           <div className="dh-field">
             <label htmlFor={labelId} className="dh-label">
@@ -979,6 +1022,8 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({ open, onClose 
               );
             })}
           </div>
+        )}
+        </>
         )}
       </div>
     </NativeDialog>

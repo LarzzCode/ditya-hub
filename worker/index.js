@@ -49,6 +49,13 @@ const DEFAULT_HOME_WIDGET_SIZES = {
   utility: 'wide',
 };
 const VALID_HOME_WIDGET_SIZES = new Set(['compact', 'wide']);
+const P2P_ROOM_KV_PREFIX = 'ditya_p2p_room_';
+const P2P_PEER_TTL_MS = 35 * 1000;
+const P2P_SIGNAL_TTL_MS = 45 * 1000;
+const MAX_P2P_PEERS = 8;
+const MAX_P2P_SIGNALS = 24;
+const VALID_P2P_DEVICE_TYPES = new Set(['iphone', 'ipad', 'android', 'windows', 'mac', 'other']);
+const VALID_P2P_SIGNAL_KINDS = new Set(['offer', 'answer', 'hangup']);
 const TG_WEBHOOK_SCHEMA_KV_KEY = 'ditya_tg_wh_schema_v2';
 const MAX_CALENDAR_AGENDAS = 60;
 const VALID_AGENDA_CATEGORIES = new Set(['Kuliah UT', 'Kerja WH', 'Keuangan', 'Pribadi']);
@@ -2766,6 +2773,195 @@ export async function handleHomeLayoutRequest(request, env, nowMs = Date.now()) 
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+export function normalizeP2pRoomCode(raw) {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 24);
+  return cleaned || 'ditya-personal';
+}
+
+function pruneP2pRoomState(raw, nowMs) {
+  const input = raw && typeof raw === 'object' ? raw : {};
+  const peers = Array.isArray(input.peers)
+    ? input.peers.filter(
+        (p) =>
+          p &&
+          typeof p.id === 'string' &&
+          p.id &&
+          Number.isFinite(p.lastSeen) &&
+          nowMs - p.lastSeen <= P2P_PEER_TTL_MS
+      )
+    : [];
+  const signals = Array.isArray(input.signals)
+    ? input.signals.filter(
+        (s) =>
+          s &&
+          typeof s.id === 'string' &&
+          typeof s.from === 'string' &&
+          typeof s.to === 'string' &&
+          VALID_P2P_SIGNAL_KINDS.has(s.kind) &&
+          Number.isFinite(s.createdAt) &&
+          nowMs - s.createdAt <= P2P_SIGNAL_TTL_MS
+      )
+    : [];
+  return {
+    peers: peers.slice(-MAX_P2P_PEERS),
+    signals: signals.slice(-MAX_P2P_SIGNALS),
+  };
+}
+
+export async function handleP2pSignalRequest(request, env, nowMs = Date.now()) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  if (request.method === 'GET') {
+    const reqUrl = new URL(request.url);
+    const room = normalizeP2pRoomCode(reqUrl.searchParams.get('room'));
+    const peerId = String(reqUrl.searchParams.get('peerId') || '').trim().slice(0, 64);
+    const kvKey = `${P2P_ROOM_KV_PREFIX}${room}`;
+    const rawState = await env.DITYA_SYNC_KV.get(kvKey, 'json');
+    const state = pruneP2pRoomState(rawState, nowMs);
+
+    return jsonResponse(
+      {
+        room,
+        peers: state.peers.filter((p) => p.id !== peerId),
+        signals: peerId ? state.signals.filter((s) => s.to === peerId) : [],
+        serverNow: nowMs,
+      },
+      200,
+      request
+    );
+  }
+
+  if (request.method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    const action = typeof body?.action === 'string' ? body.action.trim() : '';
+    const room = normalizeP2pRoomCode(body?.room);
+    const kvKey = `${P2P_ROOM_KV_PREFIX}${room}`;
+    const rawState = await env.DITYA_SYNC_KV.get(kvKey, 'json');
+    const state = pruneP2pRoomState(rawState, nowMs);
+
+    if (action === 'announce') {
+      const peerId = typeof body?.peerId === 'string' ? body.peerId.trim().slice(0, 64) : '';
+      if (!peerId) {
+        return jsonResponse({ error: 'peerId wajib diisi' }, 400, request);
+      }
+      const nameRaw = typeof body?.name === 'string' ? body.name.trim().slice(0, 36) : '';
+      const name = nameRaw || 'Perangkat Ditya';
+      const deviceType = VALID_P2P_DEVICE_TYPES.has(body?.deviceType) ? body.deviceType : 'other';
+
+      const others = state.peers.filter((p) => p.id !== peerId);
+      const nextPeers = [...others, { id: peerId, name, deviceType, lastSeen: nowMs }].slice(
+        -MAX_P2P_PEERS
+      );
+      const nextState = { peers: nextPeers, signals: state.signals };
+      await env.DITYA_SYNC_KV.put(kvKey, JSON.stringify(nextState), { expirationTtl: 120 });
+
+      return jsonResponse(
+        {
+          ok: true,
+          room,
+          peers: nextPeers.filter((p) => p.id !== peerId),
+          signals: state.signals.filter((s) => s.to === peerId),
+        },
+        200,
+        request
+      );
+    }
+
+    if (action === 'signal') {
+      const from = typeof body?.from === 'string' ? body.from.trim().slice(0, 64) : '';
+      const to = typeof body?.to === 'string' ? body.to.trim().slice(0, 64) : '';
+      const kind = typeof body?.kind === 'string' ? body.kind.trim() : '';
+      if (!from || !to || !VALID_P2P_SIGNAL_KINDS.has(kind)) {
+        return jsonResponse({ error: 'Parameter sinyal WebRTC tidak valid' }, 400, request);
+      }
+      const serialized = JSON.stringify(body?.payload ?? null);
+      if (serialized.length > 32768) {
+        return jsonResponse({ error: 'Payload SDP melebihi batas aman 32 KB' }, 400, request);
+      }
+
+      const signalId = `sig_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+      const entry = {
+        id: signalId,
+        from,
+        to,
+        kind,
+        payload: body?.payload ?? null,
+        createdAt: nowMs,
+      };
+      const nextSignals = [...state.signals, entry].slice(-MAX_P2P_SIGNALS);
+      const nextState = { peers: state.peers, signals: nextSignals };
+      await env.DITYA_SYNC_KV.put(kvKey, JSON.stringify(nextState), { expirationTtl: 120 });
+
+      return jsonResponse({ ok: true, signalId }, 200, request);
+    }
+
+    if (action === 'ack') {
+      const peerId = typeof body?.peerId === 'string' ? body.peerId.trim().slice(0, 64) : '';
+      const ids = Array.isArray(body?.signalIds)
+        ? new Set(body.signalIds.filter((v) => typeof v === 'string'))
+        : new Set();
+      if (!peerId || ids.size === 0) {
+        return jsonResponse({ ok: true }, 200, request);
+      }
+
+      const nextSignals = state.signals.filter((s) => !(s.to === peerId && ids.has(s.id)));
+      if (nextSignals.length !== state.signals.length) {
+        await env.DITYA_SYNC_KV.put(
+          kvKey,
+          JSON.stringify({ peers: state.peers, signals: nextSignals }),
+          { expirationTtl: 120 }
+        );
+      }
+      return jsonResponse({ ok: true }, 200, request);
+    }
+
+    if (action === 'leave') {
+      const peerId = typeof body?.peerId === 'string' ? body.peerId.trim().slice(0, 64) : '';
+      if (!peerId) {
+        return jsonResponse({ ok: true }, 200, request);
+      }
+      const nextPeers = state.peers.filter((p) => p.id !== peerId);
+      const nextSignals = state.signals.filter((s) => s.from !== peerId && s.to !== peerId);
+      await env.DITYA_SYNC_KV.put(
+        kvKey,
+        JSON.stringify({ peers: nextPeers, signals: nextSignals }),
+        { expirationTtl: 120 }
+      );
+      return jsonResponse({ ok: true }, 200, request);
+    }
+
+    return jsonResponse({ error: 'Aksi signaling P2P tidak dikenali' }, 400, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
 function appendTeamSummaryLines(lines, shiftCode, teammates) {
   if (shiftCode !== '1' && shiftCode !== '2' && shiftCode !== '3') return;
   if (!teammates) return;
@@ -4778,6 +4974,9 @@ export default {
     }
     if (url.pathname === '/api/home-layout') {
       return handleHomeLayoutRequest(request, env);
+    }
+    if (url.pathname === '/api/p2p-signal') {
+      return handleP2pSignalRequest(request, env);
     }
     if (url.pathname === '/api/telegram-briefing') {
       return handleTelegramBriefingRequest(request, env);
