@@ -1433,7 +1433,8 @@ export const PublicWarehousePortal: React.FC = () => {
                         const summary = buildOverlapShareText(
                           overlapPeople,
                           overlapMatches,
-                          overlapMode
+                          overlapMode,
+                          'Dikirim dari Portal Jadwal WH Linc Group (/jadwal-wh)'
                         );
                         try {
                           await navigator.clipboard.writeText(summary);

@@ -102,6 +102,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/PublicWarehousePortal.tsx',
     'src/components/SpatialTiltCard.tsx',
     'src/components/AirDropRadarPanel.tsx',
+    'src/components/AppErrorBoundary.tsx',
   ];
   for (const rel of filesToScan) {
     const content = fs.readFileSync(path.join(root, rel), 'utf8');
@@ -163,6 +164,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/PublicWarehousePortal.tsx',
     'src/components/SpatialTiltCard.tsx',
     'src/components/AirDropRadarPanel.tsx',
+    'src/components/AppErrorBoundary.tsx',
   ];
   const forbidden = /\b(gua|lu|lo|elu|gue|tim lu|shift &amp; ritme gua)\b/i;
   for (const rel of srcFiles) {
@@ -3427,6 +3429,45 @@ test('Worker /api/p2p-signal announces peers, relays WebRTC signals, acks, prune
       mockEnv,
       t0 + 2000
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('parseJsonResponseSafe rejects HTML fallbacks cleanly and buildOverlapShareText supports custom portal footer', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-audit-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/shiftEngine.ts', 'src/lib/shiftOverlap.ts', 'src/lib/ecosystemData.ts'],
+      tmpDir
+    );
+    const eco = await import(pathToFileURL(path.join(tmpDir, 'ecosystemData.mjs')).href);
+    const overlap = await import(pathToFileURL(path.join(tmpDir, 'shiftOverlap.mjs')).href);
+
+    const htmlRes = new Response('<!doctype html><html><body>Fallback</body></html>', {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+    });
+    await assert.rejects(
+      () => eco.parseJsonResponseSafe(htmlRes, 'Gagal memuat monitor'),
+      /mengembalikan HTML/
+    );
+
+    const jsonRes = new Response(JSON.stringify({ ok: true, count: 3 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    assert.deepEqual(await eco.parseJsonResponseSafe(jsonRes, 'Gagal'), { ok: true, count: 3 });
+
+    const text = overlap.buildOverlapShareText(
+      [{ id: '1', name: 'A' }, { id: '2', name: 'B' }],
+      [{ isoDate: '2026-12-06', code: 'OFF', shiftTitle: 'Libur', shiftHours: 'Istirahat', isUpcoming: true }],
+      'same_off',
+      'Dikirim dari Portal Jadwal WH Linc Group (/jadwal-wh)'
+    );
+    assert.ok(text.includes('Dikirim dari Portal Jadwal WH Linc Group (/jadwal-wh)'));
+    assert.equal(text.includes('Dikirim dari Ditya Hub (WH-A)'), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

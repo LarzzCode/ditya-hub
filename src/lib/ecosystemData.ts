@@ -709,15 +709,43 @@ export function extractFirstHttpUrl(text: string): string | null {
   return match ? match[0] : null;
 }
 
+/**
+ * Safely parses a Fetch JSON response and throws a clear Indonesian error
+ * when a server or static preview responds with HTML instead of JSON.
+ */
+export async function parseJsonResponseSafe<T>(
+  res: Response,
+  fallbackMessage: string
+): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  const text = await res.text();
+  if (!text.trim()) {
+    if (!res.ok) throw new Error(`${fallbackMessage} (${res.status}).`);
+    return {} as T;
+  }
+  const looksLikeHtml = /^\s*<!doctype|^\s*<html/i.test(text);
+  if (looksLikeHtml || (contentType && !contentType.toLowerCase().includes('json'))) {
+    throw new Error(`${fallbackMessage} (layanan API sedang offline atau mengembalikan HTML).`);
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`${fallbackMessage} (respons server tidak valid).`);
+  }
+}
+
 export async function fetchDropItems(): Promise<DityaDropItem[]> {
   const res = await fetch(DITYA_DROP_API_URL, {
     method: 'GET',
     cache: 'no-store',
   });
+  const data = await parseJsonResponseSafe<{ items?: DityaDropItem[]; error?: string }>(
+    res,
+    'Gagal memuat Ditya Drop'
+  );
   if (!res.ok) {
-    throw new Error(`Gagal memuat Ditya Drop (status ${res.status}).`);
+    throw new Error(data?.error || `Gagal memuat Ditya Drop (status ${res.status}).`);
   }
-  const data = (await res.json()) as { items?: DityaDropItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
 
@@ -744,7 +772,10 @@ export async function createDropItem(
         : {}),
     }),
   });
-  const data = (await res.json()) as { items?: DityaDropItem[]; error?: string };
+  const data = await parseJsonResponseSafe<{ items?: DityaDropItem[]; error?: string }>(
+    res,
+    'Gagal menyimpan item ke Ditya Drop'
+  );
   if (!res.ok) {
     throw new Error(data?.error || `Gagal menyimpan item ke Ditya Drop (${res.status}).`);
   }
@@ -829,10 +860,13 @@ export async function deleteDropItem(id: string): Promise<DityaDropItem[]> {
     method: 'DELETE',
     cache: 'no-store',
   });
+  const data = await parseJsonResponseSafe<{ items?: DityaDropItem[]; error?: string }>(
+    res,
+    'Gagal menghapus item'
+  );
   if (!res.ok) {
-    throw new Error(`Gagal menghapus item (${res.status}).`);
+    throw new Error(data?.error || `Gagal menghapus item (${res.status}).`);
   }
-  const data = (await res.json()) as { items?: DityaDropItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
 
@@ -841,10 +875,13 @@ export async function clearTemporaryDropItems(): Promise<DityaDropItem[]> {
     method: 'DELETE',
     cache: 'no-store',
   });
+  const data = await parseJsonResponseSafe<{ items?: DityaDropItem[]; error?: string }>(
+    res,
+    'Gagal membersihkan file sementara'
+  );
   if (!res.ok) {
-    throw new Error(`Gagal membersihkan file sementara (${res.status}).`);
+    throw new Error(data?.error || `Gagal membersihkan file sementara (${res.status}).`);
   }
-  const data = (await res.json()) as { items?: DityaDropItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
 
@@ -853,10 +890,13 @@ export async function clearAllDropItems(): Promise<DityaDropItem[]> {
     method: 'DELETE',
     cache: 'no-store',
   });
+  const data = await parseJsonResponseSafe<{ items?: DityaDropItem[]; error?: string }>(
+    res,
+    'Gagal membersihkan Ditya Drop'
+  );
   if (!res.ok) {
-    throw new Error(`Gagal membersihkan Ditya Drop (${res.status}).`);
+    throw new Error(data?.error || `Gagal membersihkan Ditya Drop (${res.status}).`);
   }
-  const data = (await res.json()) as { items?: DityaDropItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
 
@@ -877,10 +917,13 @@ export async function fetchQuickLinks(): Promise<QuickLinkItem[]> {
     method: 'GET',
     cache: 'no-store',
   });
+  const data = await parseJsonResponseSafe<{ items?: QuickLinkItem[]; error?: string }>(
+    res,
+    'Gagal memuat pintasan'
+  );
   if (!res.ok) {
-    throw new Error(`Gagal memuat pintasan (${res.status}).`);
+    throw new Error(data?.error || `Gagal memuat pintasan (${res.status}).`);
   }
-  const data = (await res.json()) as { items?: QuickLinkItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
 
@@ -895,7 +938,10 @@ export async function createQuickLink(input: {
     cache: 'no-store',
     body: JSON.stringify(input),
   });
-  const data = (await res.json()) as { items?: QuickLinkItem[]; error?: string };
+  const data = await parseJsonResponseSafe<{ items?: QuickLinkItem[]; error?: string }>(
+    res,
+    'Gagal menyimpan pintasan'
+  );
   if (!res.ok) {
     throw new Error(data?.error || `Gagal menyimpan pintasan (${res.status}).`);
   }
@@ -907,10 +953,13 @@ export async function deleteQuickLink(id: string): Promise<QuickLinkItem[]> {
     method: 'DELETE',
     cache: 'no-store',
   });
+  const data = await parseJsonResponseSafe<{ items?: QuickLinkItem[]; error?: string }>(
+    res,
+    'Gagal menghapus pintasan'
+  );
   if (!res.ok) {
-    throw new Error(`Gagal menghapus pintasan (${res.status}).`);
+    throw new Error(data?.error || `Gagal menghapus pintasan (${res.status}).`);
   }
-  const data = (await res.json()) as { items?: QuickLinkItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
 
@@ -923,12 +972,12 @@ export async function triggerTelegramBriefing(
     cache: 'no-store',
     body: JSON.stringify({ mode }),
   });
-  const data = (await res.json()) as {
+  const data = await parseJsonResponseSafe<{
     ok?: boolean;
     mode?: string;
     preview?: string;
     error?: string;
-  };
+  }>(res, 'Gagal mengirim briefing Telegram');
   if (!res.ok || !data?.ok) {
     throw new Error(data?.error || `Gagal mengirim briefing Telegram (${res.status}).`);
   }
@@ -967,10 +1016,13 @@ export async function fetchHandoffItems(): Promise<HandoffItem[]> {
     method: 'GET',
     cache: 'no-store',
   });
+  const data = await parseJsonResponseSafe<{ items?: HandoffItem[]; error?: string }>(
+    res,
+    'Gagal memuat antrean Handoff'
+  );
   if (!res.ok) {
-    throw new Error(`Gagal memuat antrean Handoff (${res.status}).`);
+    throw new Error(data?.error || `Gagal memuat antrean Handoff (${res.status}).`);
   }
-  const data = (await res.json()) as { items?: HandoffItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
 
@@ -986,7 +1038,10 @@ export async function createHandoffItem(input: {
     cache: 'no-store',
     body: JSON.stringify(input),
   });
-  const data = (await res.json()) as { items?: HandoffItem[]; error?: string };
+  const data = await parseJsonResponseSafe<{ items?: HandoffItem[]; error?: string }>(
+    res,
+    'Gagal mengirim ke antrean Handoff'
+  );
   if (!res.ok) {
     throw new Error(data?.error || `Gagal mengirim ke antrean Handoff (${res.status}).`);
   }
@@ -1003,10 +1058,13 @@ export async function toggleHandoffItemStatus(
     cache: 'no-store',
     body: JSON.stringify({ id, status }),
   });
+  const data = await parseJsonResponseSafe<{ items?: HandoffItem[]; error?: string }>(
+    res,
+    'Gagal memperbarui status Handoff'
+  );
   if (!res.ok) {
-    throw new Error(`Gagal memperbarui status Handoff (${res.status}).`);
+    throw new Error(data?.error || `Gagal memperbarui status Handoff (${res.status}).`);
   }
-  const data = (await res.json()) as { items?: HandoffItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
 
@@ -1015,10 +1073,13 @@ export async function deleteHandoffItem(id: string): Promise<HandoffItem[]> {
     method: 'DELETE',
     cache: 'no-store',
   });
+  const data = await parseJsonResponseSafe<{ items?: HandoffItem[]; error?: string }>(
+    res,
+    'Gagal menghapus item Handoff'
+  );
   if (!res.ok) {
-    throw new Error(`Gagal menghapus item Handoff (${res.status}).`);
+    throw new Error(data?.error || `Gagal menghapus item Handoff (${res.status}).`);
   }
-  const data = (await res.json()) as { items?: HandoffItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
 
@@ -1027,10 +1088,13 @@ export async function clearDoneHandoffItems(): Promise<HandoffItem[]> {
     method: 'DELETE',
     cache: 'no-store',
   });
+  const data = await parseJsonResponseSafe<{ items?: HandoffItem[]; error?: string }>(
+    res,
+    'Gagal membersihkan antrean selesai'
+  );
   if (!res.ok) {
-    throw new Error(`Gagal membersihkan antrean selesai (${res.status}).`);
+    throw new Error(data?.error || `Gagal membersihkan antrean selesai (${res.status}).`);
   }
-  const data = (await res.json()) as { items?: HandoffItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
 
@@ -1062,13 +1126,14 @@ export async function fetchUptimeStatus(): Promise<{
     method: 'GET',
     cache: 'no-store',
   });
-  if (!res.ok) {
-    throw new Error(`Gagal memuat status monitor web (${res.status}).`);
-  }
-  const data = (await res.json()) as {
+  const data = await parseJsonResponseSafe<{
     items?: UptimeMonitorItem[];
     lastCheckedAt?: string;
-  };
+    error?: string;
+  }>(res, 'Gagal memuat status monitor web');
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal memuat status monitor web (${res.status}).`);
+  }
   return {
     items: Array.isArray(data?.items) ? data.items : [],
     lastCheckedAt: typeof data?.lastCheckedAt === 'string' ? data.lastCheckedAt : '',
@@ -1085,13 +1150,14 @@ export async function triggerUptimeCheck(): Promise<{
     cache: 'no-store',
     body: JSON.stringify({ action: 'check' }),
   });
-  if (!res.ok) {
-    throw new Error(`Gagal menjalankan cek website (${res.status}).`);
-  }
-  const data = (await res.json()) as {
+  const data = await parseJsonResponseSafe<{
     items?: UptimeMonitorItem[];
     lastCheckedAt?: string;
-  };
+    error?: string;
+  }>(res, 'Gagal menjalankan cek website');
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal menjalankan cek website (${res.status}).`);
+  }
   return {
     items: Array.isArray(data?.items) ? data.items : [],
     lastCheckedAt: typeof data?.lastCheckedAt === 'string' ? data.lastCheckedAt : '',
@@ -1108,11 +1174,11 @@ export async function addUptimeTarget(input: {
     cache: 'no-store',
     body: JSON.stringify(input),
   });
-  const data = (await res.json()) as {
+  const data = await parseJsonResponseSafe<{
     items?: UptimeMonitorItem[];
     lastCheckedAt?: string;
     error?: string;
-  };
+  }>(res, 'Gagal menambah monitor website');
   if (!res.ok) {
     throw new Error(data?.error || `Gagal menambah monitor website (${res.status}).`);
   }
@@ -1127,10 +1193,13 @@ export async function deleteUptimeTarget(id: string): Promise<UptimeMonitorItem[
     method: 'DELETE',
     cache: 'no-store',
   });
+  const data = await parseJsonResponseSafe<{ items?: UptimeMonitorItem[]; error?: string }>(
+    res,
+    'Gagal menghapus monitor website'
+  );
   if (!res.ok) {
-    throw new Error(`Gagal menghapus monitor website (${res.status}).`);
+    throw new Error(data?.error || `Gagal menghapus monitor website (${res.status}).`);
   }
-  const data = (await res.json()) as { items?: UptimeMonitorItem[] };
   return Array.isArray(data?.items) ? data.items : [];
 }
 

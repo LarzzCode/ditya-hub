@@ -274,7 +274,7 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
   if (/(cuaca|hujan|angin|pilangsari|jas hujan|suhu|mendung)/.test(q)) {
     addUnique(results, seen, {
       id: 'sys-weather-radar',
-      title: 'Radar Cuaca Pilangsari - WH-A',
+      title: 'Prakiraan Cuaca 12 Jam Pilangsari - WH-A',
       subtitle: 'Lihat animasi kondisi terkini, prakiraan 12 jam, dan panduan berkendara',
       badge: 'Cuaca',
       action: { type: 'open_weather_radar' },

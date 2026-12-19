@@ -130,6 +130,8 @@ export const AirDropRadarPanel: React.FC<AirDropRadarPanelProps> = ({ active }) 
 
   const pendingSendFileRef = useRef<File | null>(null);
   const pendingSendTransferIdRef = useRef<string | null>(null);
+  const pendingQueueRef = useRef<Array<{ peer: P2pPeerInfo; file: File }>>([]);
+  const triggerSendRef = useRef<((peer: P2pPeerInfo, file: File) => Promise<void>) | null>(null);
   const cancelSendRef = useRef(false);
 
   const recvMetaRef = useRef<IncomingOfferState | null>(null);
@@ -273,9 +275,20 @@ export const AirDropRadarPanel: React.FC<AirDropRadarPanelProps> = ({ active }) 
 
       dc.send(JSON.stringify({ type: 'file_complete', transferId }));
       triggerTaptic('success');
-      setRadarNotice(`Terkirim ke ${peer.name}: ${file.name} (${formatFileSize(file.size)})`);
       pendingSendFileRef.current = null;
       pendingSendTransferIdRef.current = null;
+
+      const nextQueued = pendingQueueRef.current.shift();
+      if (nextQueued && triggerSendRef.current) {
+        setRadarNotice(
+          `Terkirim: ${file.name}. Melanjutkan ${nextQueued.file.name} (${pendingQueueRef.current.length + 1} antrean)...`
+        );
+        window.setTimeout(() => {
+          void triggerSendRef.current?.(nextQueued.peer, nextQueued.file);
+        }, 120);
+      } else {
+        setRadarNotice(`Terkirim ke ${peer.name}: ${file.name} (${formatFileSize(file.size)})`);
+      }
     } catch (err) {
       setTransfer({
         transferId,
@@ -597,10 +610,24 @@ export const AirDropRadarPanel: React.FC<AirDropRadarPanelProps> = ({ active }) 
       cancelled = true;
       window.clearInterval(pollTimer);
       window.clearInterval(heartbeatTimer);
-      void leaveP2pRoom(roomCodeRef.current, myPeerId);
+      void leaveP2pRoom(roomCode, myPeerId);
       closePeerConnection();
     };
-  }, [active, closePeerConnection, handleIncomingSignals, localProfile.deviceType]);
+  }, [active, closePeerConnection, handleIncomingSignals, localProfile.deviceType, roomCode]);
+
+  // Debounced re-announce so editing device name updates nearby peers within ~1s.
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setTimeout(() => {
+      void announceP2pPeer({
+        room: roomCodeRef.current,
+        peerId: peerIdRef.current,
+        name: deviceName.trim() || localProfile.defaultName,
+        deviceType: localProfile.deviceType,
+      });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [active, deviceName, localProfile.defaultName, localProfile.deviceType]);
 
   useEffect(() => {
     return () => {
@@ -719,17 +746,42 @@ export const AirDropRadarPanel: React.FC<AirDropRadarPanelProps> = ({ active }) 
     setIncomingOffer(null);
   };
 
+  useEffect(() => {
+    triggerSendRef.current = initiateSendToPeer;
+  }, [initiateSendToPeer]);
+
+  const enqueueFilesForPeer = useCallback(
+    (targetPeer: P2pPeerInfo, fileList: FileList | File[]) => {
+      const files = Array.from(fileList || []).filter((f) => f && f.size >= 0);
+      if (files.length === 0) return;
+      if (pendingSendFileRef.current) {
+        for (const f of files) {
+          pendingQueueRef.current.push({ peer: targetPeer, file: f });
+        }
+        setRadarNotice(`${files.length} file ditambahkan ke antrean kirim ke ${targetPeer.name}.`);
+        return;
+      }
+      const [first, ...rest] = files;
+      for (const f of rest) {
+        pendingQueueRef.current.push({ peer: targetPeer, file: f });
+      }
+      void initiateSendToPeer(targetPeer, first);
+    },
+    [initiateSendToPeer]
+  );
+
   const handleFileInputSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const fileList = e.target.files;
+    const files = fileList ? Array.from(fileList) : [];
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
     const targetPeer =
       peers.find((p) => p.id === selectedPeerId) || peers[0] || null;
     if (!targetPeer) {
       setRadarNotice('Belum ada perangkat tujuan terdeteksi di Radar.');
       return;
     }
-    void initiateSendToPeer(targetPeer, file);
+    enqueueFilesForPeer(targetPeer, files);
   };
 
   const radarPositions = useMemo(() => buildPeerRadarPositions(peers), [peers]);
@@ -810,10 +862,11 @@ export const AirDropRadarPanel: React.FC<AirDropRadarPanelProps> = ({ active }) 
         </div>
       </div>
 
-      {/* Hidden unlimited file picker */}
+      {/* Hidden unlimited multi-file picker */}
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         onChange={handleFileInputSelected}
         style={{ display: 'none' }}
       />
@@ -830,14 +883,14 @@ export const AirDropRadarPanel: React.FC<AirDropRadarPanelProps> = ({ active }) 
         onDrop={(e) => {
           e.preventDefault();
           setIsDragOverRadar(false);
-          const dropped = e.dataTransfer.files?.[0];
-          if (!dropped) return;
+          const droppedFiles = e.dataTransfer.files;
+          if (!droppedFiles || droppedFiles.length === 0) return;
           const targetPeer = peers[0];
           if (!targetPeer) {
             setRadarNotice('Buka Ditya Hub di HP atau laptop tujuan terlebih dahulu agar muncul di Radar.');
             return;
           }
-          void initiateSendToPeer(targetPeer, dropped);
+          enqueueFilesForPeer(targetPeer, droppedFiles);
         }}
         aria-label="Radar AirDrop P2P antar perangkat"
       >

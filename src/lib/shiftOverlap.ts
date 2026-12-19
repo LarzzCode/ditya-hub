@@ -58,7 +58,8 @@ export function computeShiftOverlap(
 export function buildOverlapShareText(
   selectedPeople: PersonSchedule[],
   matches: OverlapDayMatch[],
-  mode: OverlapMode
+  mode: OverlapMode,
+  footerText = 'Dikirim dari Ditya Hub (WH-A)'
 ): string {
   const names = selectedPeople.map((p) => p.name).join(', ');
   const modeLabel =
@@ -87,6 +88,6 @@ export function buildOverlapShareText(
   }
 
   lines.push('');
-  lines.push('Dikirim dari Ditya Hub (WH-A)');
+  lines.push(footerText);
   return lines.join('\n');
 }

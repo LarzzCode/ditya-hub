@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { DEFAULT_SCHEDULE_CSV, DEFAULT_SCHEDULE_LABEL } from './data/defaultScheduleCsv';
 import { parseDelimitedSchedule } from './lib/scheduleParser';
@@ -89,24 +89,51 @@ import {
   type QuranRoutineItem,
   type UptimeMonitorItem,
 } from './lib/ecosystemData';
-import { ScheduleImportDialog } from './components/ScheduleImportDialog';
-import { FinanceConnectDialog } from './components/FinanceConnectDialog';
 import { PersonDetailDialog } from './components/PersonDetailDialog';
-import { QuranQuickReaderDialog } from './components/QuranQuickReaderDialog';
-import { ScheduleShareDialog } from './components/ScheduleShareDialog';
-import { ShiftOverlapDialog } from './components/ShiftOverlapDialog';
 import {
   WorkspaceUtilityDeck,
   type UtilityDeckTab,
   type WeekShiftPulseItem,
 } from './components/WorkspaceUtilityDeck';
-import { StandByModeOverlay } from './components/StandByModeOverlay';
-import { TelegramBotDialog } from './components/TelegramBotDialog';
 import { LiveSkyAtmosphere } from './components/LiveSkyAtmosphere';
-import { PrivacyLockDialog } from './components/PrivacyLockDialog';
 import { PrivacyLockScreen } from './components/PrivacyLockScreen';
-import { SpotlightDialog } from './components/SpotlightDialog';
-import { TapticFocusDialog } from './components/TapticFocusDialog';
+
+const ScheduleImportDialog = lazy(() =>
+  import('./components/ScheduleImportDialog').then((m) => ({ default: m.ScheduleImportDialog }))
+);
+const FinanceConnectDialog = lazy(() =>
+  import('./components/FinanceConnectDialog').then((m) => ({ default: m.FinanceConnectDialog }))
+);
+const QuranQuickReaderDialog = lazy(() =>
+  import('./components/QuranQuickReaderDialog').then((m) => ({ default: m.QuranQuickReaderDialog }))
+);
+const ScheduleShareDialog = lazy(() =>
+  import('./components/ScheduleShareDialog').then((m) => ({ default: m.ScheduleShareDialog }))
+);
+const ShiftOverlapDialog = lazy(() =>
+  import('./components/ShiftOverlapDialog').then((m) => ({ default: m.ShiftOverlapDialog }))
+);
+const StandByModeOverlay = lazy(() =>
+  import('./components/StandByModeOverlay').then((m) => ({ default: m.StandByModeOverlay }))
+);
+const TelegramBotDialog = lazy(() =>
+  import('./components/TelegramBotDialog').then((m) => ({ default: m.TelegramBotDialog }))
+);
+const PrivacyLockDialog = lazy(() =>
+  import('./components/PrivacyLockDialog').then((m) => ({ default: m.PrivacyLockDialog }))
+);
+const SpotlightDialog = lazy(() =>
+  import('./components/SpotlightDialog').then((m) => ({ default: m.SpotlightDialog }))
+);
+const TapticFocusDialog = lazy(() =>
+  import('./components/TapticFocusDialog').then((m) => ({ default: m.TapticFocusDialog }))
+);
+const DityaDropDialog = lazy(() =>
+  import('./components/DityaDropDialog').then((m) => ({ default: m.DityaDropDialog }))
+);
+const WeatherRadarDialog = lazy(() =>
+  import('./components/WeatherRadarDialog').then((m) => ({ default: m.WeatherRadarDialog }))
+);
 import {
   SKY_ATMOSPHERE_STORAGE_KEY,
   SKY_MODE_OPTIONS,
@@ -159,9 +186,7 @@ import { EcosystemSingleWidget } from './components/EcosystemWebWidgets';
 import { SpatialTiltCard } from './components/SpatialTiltCard';
 import { ShiftHeroWidget } from './components/ShiftHeroWidget';
 import { IosShiftMonthCalendar } from './components/IosShiftMonthCalendar';
-import { DityaDropDialog } from './components/DityaDropDialog';
 import { WeatherIcon } from './components/WeatherIcon';
-import { WeatherRadarDialog } from './components/WeatherRadarDialog';
 import {
   clearPilangsariWeatherCache,
   fetchPilangsariWeather,
@@ -1492,6 +1517,28 @@ export const App: React.FC = () => {
     return typeof devOri.requestPermission === 'function' ? 'needs_permission' : 'idle';
   });
   const homeLayoutCloudSyncedRef = useRef(false);
+  const homeLayoutSaveTimerRef = useRef<number | null>(null);
+  const pendingCloudHomeLayoutRef = useRef<HomeLayoutConfig | null>(null);
+
+  const flushCloudHomeLayout = useCallback(() => {
+    if (homeLayoutSaveTimerRef.current) {
+      window.clearTimeout(homeLayoutSaveTimerRef.current);
+      homeLayoutSaveTimerRef.current = null;
+    }
+    const pending = pendingCloudHomeLayoutRef.current;
+    if (pending) {
+      pendingCloudHomeLayoutRef.current = null;
+      void saveCloudHomeLayout(pending);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (homeLayoutSaveTimerRef.current) {
+        window.clearTimeout(homeLayoutSaveTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (homeLayoutCloudSyncedRef.current) return;
@@ -1530,7 +1577,16 @@ export const App: React.FC = () => {
       applyUpdate();
     }
     saveLocalHomeLayout(nextLayout);
-    void saveCloudHomeLayout(nextLayout);
+    pendingCloudHomeLayoutRef.current = nextLayout;
+    if (homeLayoutSaveTimerRef.current) {
+      window.clearTimeout(homeLayoutSaveTimerRef.current);
+    }
+    homeLayoutSaveTimerRef.current = window.setTimeout(() => {
+      homeLayoutSaveTimerRef.current = null;
+      const pending = pendingCloudHomeLayoutRef.current;
+      pendingCloudHomeLayoutRef.current = null;
+      if (pending) void saveCloudHomeLayout(pending);
+    }, 500);
   }, []);
 
   const requestIosGyroscopePermission = useCallback(async () => {
@@ -2975,6 +3031,7 @@ export const App: React.FC = () => {
                           className="dh-btn dh-btn-primary"
                           onClick={() => {
                             fireTaptic('success');
+                            flushCloudHomeLayout();
                             setIsJiggleMode(false);
                             setShowHiddenWidgetsTray(false);
                           }}
@@ -4210,65 +4267,182 @@ export const App: React.FC = () => {
         })}
       </nav>
 
-      {/* Modals */}
-      <ScheduleImportDialog
-        open={importDialogOpen}
-        onClose={() => setImportDialogOpen(false)}
-        currentLabel={dataset.label}
-        activeDataset={dataset}
-        isCustomSchedule={Boolean(customDataset)}
-        onImportSuccess={(nextDataset) => {
-          setCustomDataset(nextDataset);
-          try {
-            localStorage.setItem(CUSTOM_SCHEDULE_STORAGE_KEY, JSON.stringify(nextDataset));
-          } catch {
-            // Ignore quota errors
-          }
-          if (!nextDataset.dates.includes(selectedDate) && nextDataset.dates.length > 0) {
-            handleSelectDate(nextDataset.dates[0]);
-          }
-        }}
-        onResetDefault={() => {
-          setCustomDataset(null);
-          try {
-            localStorage.removeItem(CUSTOM_SCHEDULE_STORAGE_KEY);
-          } catch {
-            // Ignore storage errors
-          }
-        }}
-      />
+      {/* Modals (lazy-loaded on demand for lean initial bundle) */}
+      <Suspense fallback={null}>
+        {importDialogOpen ? (
+          <ScheduleImportDialog
+            open={importDialogOpen}
+            onClose={() => setImportDialogOpen(false)}
+            currentLabel={dataset.label}
+            activeDataset={dataset}
+            isCustomSchedule={Boolean(customDataset)}
+            onImportSuccess={(nextDataset) => {
+              setCustomDataset(nextDataset);
+              try {
+                localStorage.setItem(CUSTOM_SCHEDULE_STORAGE_KEY, JSON.stringify(nextDataset));
+              } catch {
+                // Ignore quota errors
+              }
+              if (!nextDataset.dates.includes(selectedDate) && nextDataset.dates.length > 0) {
+                handleSelectDate(nextDataset.dates[0]);
+              }
+            }}
+            onResetDefault={() => {
+              setCustomDataset(null);
+              try {
+                localStorage.removeItem(CUSTOM_SCHEDULE_STORAGE_KEY);
+              } catch {
+                // Ignore storage errors
+              }
+            }}
+          />
+        ) : null}
 
-      <FinanceConnectDialog
-        open={financeDialogOpen}
-        onClose={() => setFinanceDialogOpen(false)}
-        initialConfig={financeConfig}
-        hasBuiltInEnvConfig={Boolean(builtInEnvConfig)}
-        connectedEmail={financeSummary?.userEmail || null}
-        onConnected={(cfg) => {
-          setFinanceConfig(cfg);
-          setFinanceNeedsLogin(false);
-          try {
-            localStorage.setItem(FINANCE_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
-          } catch {
-            // Ignore storage errors
-          }
-          void refreshFinanceSummary(cfg);
-        }}
-        onDisconnect={() => {
-          cloudHydratedRef.current = false;
-          setCloudSyncStatus('needs_login');
-          setCloudSyncAt('');
-          setFinanceConfig(builtInEnvConfig);
-          setFinanceSummary(null);
-          setFinanceNeedsLogin(Boolean(builtInEnvConfig));
-          setFinanceError(null);
-          try {
-            localStorage.removeItem(FINANCE_CONFIG_STORAGE_KEY);
-          } catch {
-            // Ignore storage errors
-          }
-        }}
-      />
+        {financeDialogOpen ? (
+          <FinanceConnectDialog
+            open={financeDialogOpen}
+            onClose={() => setFinanceDialogOpen(false)}
+            initialConfig={financeConfig}
+            hasBuiltInEnvConfig={Boolean(builtInEnvConfig)}
+            connectedEmail={financeSummary?.userEmail || null}
+            onConnected={(cfg) => {
+              setFinanceConfig(cfg);
+              setFinanceNeedsLogin(false);
+              try {
+                localStorage.setItem(FINANCE_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
+              } catch {
+                // Ignore storage errors
+              }
+              void refreshFinanceSummary(cfg);
+            }}
+            onDisconnect={() => {
+              cloudHydratedRef.current = false;
+              setCloudSyncStatus('needs_login');
+              setCloudSyncAt('');
+              setFinanceConfig(builtInEnvConfig);
+              setFinanceSummary(null);
+              setFinanceNeedsLogin(Boolean(builtInEnvConfig));
+              setFinanceError(null);
+              try {
+                localStorage.removeItem(FINANCE_CONFIG_STORAGE_KEY);
+              } catch {
+                // Ignore storage errors
+              }
+            }}
+          />
+        ) : null}
+
+        {activeReaderRoutine ? (
+          <QuranQuickReaderDialog
+            routine={activeReaderRoutine}
+            externalQuranUrl={externalQuranUrl}
+            isCheckedToday={Boolean(todayQuranRecord[activeReaderRoutine.id])}
+            onToggleCheckedToday={() => {
+              if (activeReaderRoutine) toggleQuranRoutine(activeReaderRoutine.id, jakartaNow.isoDate);
+            }}
+            onClose={() => setActiveReaderRoutine(null)}
+          />
+        ) : null}
+
+        {shareDialogOpen ? (
+          <ScheduleShareDialog
+            open={shareDialogOpen}
+            onClose={() => setShareDialogOpen(false)}
+            dataset={dataset}
+            startDate={selectedDate}
+          />
+        ) : null}
+
+        {overlapDialogOpen ? (
+          <ShiftOverlapDialog
+            open={overlapDialogOpen}
+            onClose={() => setOverlapDialogOpen(false)}
+            dataset={dataset}
+            todayIso={jakartaNow.isoDate}
+          />
+        ) : null}
+
+        {weatherDialogOpen ? (
+          <WeatherRadarDialog
+            open={weatherDialogOpen}
+            onClose={() => setWeatherDialogOpen(false)}
+            weather={commuteWeather}
+            shiftTitle={todayMeta.title}
+            loading={weatherLoading}
+            onRefresh={() => void loadWeatherSummary(true)}
+          />
+        ) : null}
+
+        {spotlightOpen ? (
+          <SpotlightDialog
+            open={spotlightOpen}
+            onClose={() => setSpotlightOpen(false)}
+            context={spotlightContext}
+            onExecuteAction={handleExecuteSpotlightAction}
+          />
+        ) : null}
+
+        {dropDialogOpen ? (
+          <DityaDropDialog
+            open={dropDialogOpen}
+            onClose={() => {
+              setDropDialogOpen(false);
+              void loadDropCount();
+            }}
+          />
+        ) : null}
+
+        {tapticFocusDialogOpen ? (
+          <TapticFocusDialog
+            open={tapticFocusDialogOpen}
+            onClose={() => setTapticFocusDialogOpen(false)}
+            tapticMode={tapticMode}
+            onChangeTapticMode={handleChangeTapticMode}
+            focusTimer={focusTimer}
+            onSelectFocusPreset={handleSelectFocusPreset}
+            onSelectFocusLabel={handleSelectFocusLabel}
+            onToggleFocusRunning={handleToggleFocusRunning}
+            onResetFocusTimer={handleResetFocusTimer}
+            onTriggerTaptic={fireTaptic}
+          />
+        ) : null}
+
+        {telegramDialogOpen ? (
+          <TelegramBotDialog
+            open={telegramDialogOpen}
+            onClose={() => setTelegramDialogOpen(false)}
+            onSendBriefing={handleSendTelegramBriefing}
+            briefingSending={telegramSending}
+            briefingNotice={telegramNotice}
+          />
+        ) : null}
+
+        {standbyOpen ? (
+          <StandByModeOverlay
+            open={standbyOpen}
+            onClose={() => setStandbyOpen(false)}
+            shiftCode={todayShiftInfo.code}
+            shiftTitle={todayMeta.title}
+            shiftHours={todayMeta.hours}
+            nextUp={nextUp}
+            commuteWeather={commuteWeather}
+            quranDoneCount={completedQuranTodayCount}
+            quranTotalCount={QURAN_ROUTINES.length}
+            todayLabel={formatDateIdLong(jakartaNow.isoDate)}
+          />
+        ) : null}
+
+        {privacyLockDialogOpen ? (
+          <PrivacyLockDialog
+            open={privacyLockDialogOpen}
+            onClose={() => setPrivacyLockDialogOpen(false)}
+            config={privacyLockConfig}
+            onSaveConfig={handleSavePrivacyConfig}
+            onLockNow={handleLockAppNow}
+            onTriggerTaptic={fireTaptic}
+          />
+        ) : null}
+      </Suspense>
 
       <PersonDetailDialog
         person={selectedPerson}
@@ -4276,99 +4450,6 @@ export const App: React.FC = () => {
         selectedDate={selectedDate}
         onSelectDate={handleSelectDate}
         onClose={() => setSelectedPerson(null)}
-      />
-
-      <QuranQuickReaderDialog
-        routine={activeReaderRoutine}
-        externalQuranUrl={externalQuranUrl}
-        isCheckedToday={
-          activeReaderRoutine ? Boolean(todayQuranRecord[activeReaderRoutine.id]) : false
-        }
-        onToggleCheckedToday={() => {
-          if (activeReaderRoutine) toggleQuranRoutine(activeReaderRoutine.id, jakartaNow.isoDate);
-        }}
-        onClose={() => setActiveReaderRoutine(null)}
-      />
-
-      <ScheduleShareDialog
-        open={shareDialogOpen}
-        onClose={() => setShareDialogOpen(false)}
-        dataset={dataset}
-        startDate={selectedDate}
-      />
-
-      <ShiftOverlapDialog
-        open={overlapDialogOpen}
-        onClose={() => setOverlapDialogOpen(false)}
-        dataset={dataset}
-        todayIso={jakartaNow.isoDate}
-      />
-
-      <WeatherRadarDialog
-        open={weatherDialogOpen}
-        onClose={() => setWeatherDialogOpen(false)}
-        weather={commuteWeather}
-        shiftTitle={todayMeta.title}
-        loading={weatherLoading}
-        onRefresh={() => void loadWeatherSummary(true)}
-      />
-
-      <SpotlightDialog
-        open={spotlightOpen}
-        onClose={() => setSpotlightOpen(false)}
-        context={spotlightContext}
-        onExecuteAction={handleExecuteSpotlightAction}
-      />
-
-      <DityaDropDialog
-        open={dropDialogOpen}
-        onClose={() => {
-          setDropDialogOpen(false);
-          void loadDropCount();
-        }}
-      />
-
-      <TapticFocusDialog
-        open={tapticFocusDialogOpen}
-        onClose={() => setTapticFocusDialogOpen(false)}
-        tapticMode={tapticMode}
-        onChangeTapticMode={handleChangeTapticMode}
-        focusTimer={focusTimer}
-        onSelectFocusPreset={handleSelectFocusPreset}
-        onSelectFocusLabel={handleSelectFocusLabel}
-        onToggleFocusRunning={handleToggleFocusRunning}
-        onResetFocusTimer={handleResetFocusTimer}
-        onTriggerTaptic={fireTaptic}
-      />
-
-      <TelegramBotDialog
-        open={telegramDialogOpen}
-        onClose={() => setTelegramDialogOpen(false)}
-        onSendBriefing={handleSendTelegramBriefing}
-        briefingSending={telegramSending}
-        briefingNotice={telegramNotice}
-      />
-
-      <StandByModeOverlay
-        open={standbyOpen}
-        onClose={() => setStandbyOpen(false)}
-        shiftCode={todayShiftInfo.code}
-        shiftTitle={todayMeta.title}
-        shiftHours={todayMeta.hours}
-        nextUp={nextUp}
-        commuteWeather={commuteWeather}
-        quranDoneCount={completedQuranTodayCount}
-        quranTotalCount={QURAN_ROUTINES.length}
-        todayLabel={formatDateIdLong(jakartaNow.isoDate)}
-      />
-
-      <PrivacyLockDialog
-        open={privacyLockDialogOpen}
-        onClose={() => setPrivacyLockDialogOpen(false)}
-        config={privacyLockConfig}
-        onSaveConfig={handleSavePrivacyConfig}
-        onLockNow={handleLockAppNow}
-        onTriggerTaptic={fireTaptic}
       />
         </>
       ) : privacyLockConfig ? (

@@ -1,16 +1,44 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import ReactDOM from 'react-dom/client';
 import 'webauthn-polyfills';
-import App from './App';
-import { PublicWarehousePortal } from './components/PublicWarehousePortal';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { isPublicWarehouseRoute } from './lib/publicWarehouseEngine';
 import './index.css';
+
+const LazyPrivateApp = lazy(() => import('./App'));
+const LazyPublicWarehousePortal = lazy(() =>
+  import('./components/PublicWarehousePortal').then((mod) => ({
+    default: mod.PublicWarehousePortal,
+  }))
+);
 
 const isPublicPortal = isPublicWarehouseRoute(window.location.pathname);
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    {isPublicPortal ? <PublicWarehousePortal /> : <App />}
+    <AppErrorBoundary>
+      <Suspense
+        fallback={
+          <div
+            style={{
+              minBlockSize: '100dvh',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'var(--text-secondary)',
+              fontSize: '0.9rem',
+              fontWeight: 680,
+            }}
+            role="status"
+            aria-live="polite"
+          >
+            {isPublicPortal ? 'Memuat Portal Jadwal WH...' : 'Memuat Ditya Hub...'}
+          </div>
+        }
+      >
+        {isPublicPortal ? <LazyPublicWarehousePortal /> : <LazyPrivateApp />}
+      </Suspense>
+    </AppErrorBoundary>
   </React.StrictMode>
 );
 
