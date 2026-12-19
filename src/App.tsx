@@ -28,6 +28,7 @@ import {
   buildOwnerHeadline,
   buildSleepTransitionProtocol,
   computeOwnerStreakAndNextOff,
+  formatDateChip,
   formatDateIdLong,
   formatDateIdShort,
   formatDurationId,
@@ -1656,6 +1657,39 @@ export const App: React.FC = () => {
   const [telegramDialogOpen, setTelegramDialogOpen] = useState(false);
   const [overlapDialogOpen, setOverlapDialogOpen] = useState(false);
   const [portalLinkCopied, setPortalLinkCopied] = useState(false);
+  const [shiftActionsMenuOpen, setShiftActionsMenuOpen] = useState(false);
+
+  const rhythmWeekStrip = useMemo(() => {
+    const list: Array<{
+      isoDate: string;
+      dow: string;
+      dayNum: string;
+      monthShort: string;
+      code: ShiftCode;
+      isToday: boolean;
+      isSelected: boolean;
+    }> = [];
+    for (let offset = -1; offset <= 5; offset += 1) {
+      const isoDate = addDaysIso(selectedDate, offset);
+      const chip = formatDateChip(isoDate);
+      list.push({
+        isoDate,
+        dow: chip.dow,
+        dayNum: chip.dayNum,
+        monthShort: chip.monthShort,
+        code: resolveOwnerShiftForDate(dataset, isoDate).code,
+        isToday: isoDate === jakartaNow.isoDate,
+        isSelected: isoDate === selectedDate,
+      });
+    }
+    return list;
+  }, [dataset, jakartaNow.isoDate, selectedDate]);
+
+  useEffect(() => {
+    if (activeView !== 'shift' && shiftActionsMenuOpen) {
+      setShiftActionsMenuOpen(false);
+    }
+  }, [activeView, shiftActionsMenuOpen]);
   const [standbyOpen, setStandbyOpen] = useState(false);
   const [quickLinks, setQuickLinks] = useState<QuickLinkItem[]>([]);
   const [quickLinksLoading, setQuickLinksLoading] = useState(false);
@@ -3226,7 +3260,7 @@ export const App: React.FC = () => {
                     <span>Beranda</span>
                   </button>
 
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
                     {!isViewingToday ? (
                       <button
                         type="button"
@@ -3238,22 +3272,89 @@ export const App: React.FC = () => {
                     ) : null}
                     <button
                       type="button"
-                      onClick={() => setOverlapDialogOpen(true)}
+                      onClick={() => {
+                        fireTaptic('tap');
+                        setShareDialogOpen(true);
+                      }}
                       className="dh-btn"
                     >
-                      Cek Libur Bareng
+                      Bagikan
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fireTaptic('tap');
+                        setShiftActionsMenuOpen((prev) => !prev);
+                      }}
+                      aria-expanded={shiftActionsMenuOpen}
+                      className={`dh-btn ${shiftActionsMenuOpen ? 'dh-btn-primary' : ''}`}
+                    >
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <circle cx="4.5" cy="10" r="1.6" fill="currentColor" />
+                        <circle cx="10" cy="10" r="1.6" fill="currentColor" />
+                        <circle cx="15.5" cy="10" r="1.6" fill="currentColor" />
+                      </svg>
+                      <span>{shiftActionsMenuOpen ? 'Tutup' : 'Menu'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="ios-disclosure" hidden={!shiftActionsMenuOpen}>
+                  <div className="ios-shift-action-tray" role="group" aria-label="Menu aksi jadwal kerja">
+                    <button
+                      type="button"
+                      className="ios-shift-action-tile"
+                      onClick={() => {
+                        fireTaptic('tap');
+                        setShiftActionsMenuOpen(false);
+                        setOverlapDialogOpen(true);
+                      }}
+                    >
+                      <span className="ios-shift-action-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                          <circle cx="7" cy="7.5" r="2.7" stroke="currentColor" strokeWidth="1.6" />
+                          <circle cx="13.5" cy="7.5" r="2.4" stroke="currentColor" strokeWidth="1.6" />
+                          <path d="M2.8 15.8C3.5 13 5.2 11.8 7 11.8C8.8 11.8 10.5 13 11.2 15.8M11.6 12.2C13.5 11.9 15.8 12.8 16.8 15.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                        </svg>
+                      </span>
+                      <span className="ios-shift-action-label">Cek Libur Bareng</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="ios-shift-action-tile"
+                      onClick={() => {
+                        fireTaptic('tap');
+                        setShiftActionsMenuOpen(false);
+                        setImportDialogOpen(true);
+                      }}
+                    >
+                      <span className="ios-shift-action-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                          <path d="M10 13V4M10 4L6.5 7.5M10 4L13.5 7.5M3.5 13.5V15.2C3.5 16 4.2 16.7 5 16.7H15C15.8 16.7 16.5 16 16.5 15.2V13.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </span>
+                      <span className="ios-shift-action-label">Unggah Excel Baru</span>
+                    </button>
+
                     <a
                       href={PUBLIC_PORTAL_PATH}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="dh-btn"
-                      style={{ textDecoration: 'none' }}
+                      className="ios-shift-action-tile"
+                      onClick={() => setShiftActionsMenuOpen(false)}
                     >
-                      Portal /jadwal-wh
+                      <span className="ios-shift-action-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                          <path d="M11.5 4.2H15.8V8.5M15.8 4.2L9.4 10.6M8.2 5.4H5.6C4.7 5.4 4 6.1 4 7V14.4C4 15.3 4.7 16 5.6 16H13C13.9 16 14.6 15.3 14.6 14.4V11.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </span>
+                      <span className="ios-shift-action-label">Buka Portal /jadwal-wh</span>
                     </a>
+
                     <button
                       type="button"
+                      className="ios-shift-action-tile"
                       onClick={() => {
                         fireTaptic('success');
                         const target = `${window.location.origin}${PUBLIC_PORTAL_PATH}`;
@@ -3261,23 +3362,16 @@ export const App: React.FC = () => {
                         setPortalLinkCopied(true);
                         window.setTimeout(() => setPortalLinkCopied(false), 2000);
                       }}
-                      className="dh-btn"
                     >
-                      {portalLinkCopied ? 'Link WH Disalin' : 'Salin Link WH'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShareDialogOpen(true)}
-                      className="dh-btn"
-                    >
-                      Bagikan Jadwal
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setImportDialogOpen(true)}
-                      className="dh-btn dh-btn-primary"
-                    >
-                      Unggah Excel Baru
+                      <span className="ios-shift-action-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                          <rect x="6.5" y="6.5" width="9" height="10" rx="2" stroke="currentColor" strokeWidth="1.6" />
+                          <path d="M13.5 6.5V5.2C13.5 4.3 12.8 3.6 11.9 3.6H6.1C5.2 3.6 4.5 4.3 4.5 5.2V12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                        </svg>
+                      </span>
+                      <span className="ios-shift-action-label">
+                        {portalLinkCopied ? 'Link WH Disalin' : 'Salin Link Portal WH'}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -3318,23 +3412,84 @@ export const App: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Full-Month iOS Shift Calendar Grid + Strip Toggle & Pinned Agendas */}
-                <IosShiftMonthCalendar
-                  dataset={dataset}
-                  todayIso={jakartaNow.isoDate}
-                  selectedDate={selectedDate}
-                  agendas={calendarAgendas}
-                  agendasLoading={agendasLoading}
-                  onSelectDate={handleSelectDate}
-                  onCreateAgenda={handleCreateAgenda}
-                  onDeleteAgenda={handleDeleteAgenda}
-                  chipScrollerRef={chipScrollerRef}
-                  dateInputId={dateInputId}
-                  onTriggerTaptic={fireTaptic}
-                />
-
                 {shiftSubTab === 'my_rhythm' ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                    <div className="ios-rhythm-week-card stagger-in" style={{ '--i': 3 } as React.CSSProperties}>
+                      <div className="ios-rhythm-week-head">
+                        <div>
+                          <strong style={{ fontSize: '0.94rem', color: 'var(--text-primary)' }}>
+                            Ritme 7 Hari Anda
+                          </strong>
+                          <span style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                            Ketuk hari untuk pindah jadwal; kalender bulanan penuh ada di tab Personel Gudang.
+                          </span>
+                        </div>
+                        <div style={{ display: 'inline-flex', gap: '0.35rem', flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="dh-btn"
+                            style={{ minBlockSize: '36px', minInlineSize: '36px', paddingInline: '0.45rem' }}
+                            aria-label="Geser mundur 7 hari"
+                            onClick={() => {
+                              fireTaptic('tap');
+                              handleSelectDate(addDaysIso(selectedDate, -7));
+                            }}
+                          >
+                            &lt;
+                          </button>
+                          <button
+                            type="button"
+                            className="dh-btn"
+                            style={{ minBlockSize: '36px', minInlineSize: '36px', paddingInline: '0.45rem' }}
+                            aria-label="Geser maju 7 hari"
+                            onClick={() => {
+                              fireTaptic('tap');
+                              handleSelectDate(addDaysIso(selectedDate, 7));
+                            }}
+                          >
+                            &gt;
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="ios-rhythm-week-strip" role="group" aria-label="Pilih tanggal 7 hari">
+                        {rhythmWeekStrip.map((slot) => {
+                          const slotMeta = getShiftMeta(slot.code);
+                          const badgeTone =
+                            slot.code === '1'
+                              ? 'badge-cobalt'
+                              : slot.code === '2'
+                              ? 'badge-indigo'
+                              : slot.code === '3'
+                              ? 'badge-violet'
+                              : slot.code === 'OFF'
+                              ? 'badge-emerald'
+                              : slot.code === 'MID' || slot.code === 'BACKUP'
+                              ? 'badge-amber'
+                              : 'badge-neutral';
+                          return (
+                            <button
+                              key={slot.isoDate}
+                              type="button"
+                              aria-pressed={slot.isSelected}
+                              className="ios-rhythm-day-pill"
+                              onClick={() => {
+                                fireTaptic('tap');
+                                handleSelectDate(slot.isoDate);
+                              }}
+                            >
+                              <span className="ios-rhythm-day-dow">{slot.dow}</span>
+                              <span className="ios-rhythm-day-num tabular">{slot.dayNum}</span>
+                              <span className={`dh-shift-mini ${badgeTone}`} style={{ fontSize: '0.68rem', padding: '0.1rem 0.42rem' }}>
+                                {slotMeta.shortLabel || '-'}
+                              </span>
+                              {slot.isToday ? <span className="ios-rhythm-today-dot" aria-label="Hari ini" /> : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div className="dh-card stagger-in" style={{ '--i': 4 } as React.CSSProperties}>
                       <div className="dh-finance-grid">
                         <div className="dh-stat-cell">
@@ -3507,7 +3662,22 @@ export const App: React.FC = () => {
                     </div>
                   </div>
                 ) : (
-                  <div className="dh-card stagger-in" style={{ '--i': 4 } as React.CSSProperties}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                    <IosShiftMonthCalendar
+                      dataset={dataset}
+                      todayIso={jakartaNow.isoDate}
+                      selectedDate={selectedDate}
+                      agendas={calendarAgendas}
+                      agendasLoading={agendasLoading}
+                      onSelectDate={handleSelectDate}
+                      onCreateAgenda={handleCreateAgenda}
+                      onDeleteAgenda={handleDeleteAgenda}
+                      chipScrollerRef={chipScrollerRef}
+                      dateInputId={dateInputId}
+                      onTriggerTaptic={fireTaptic}
+                    />
+
+                    <div className="dh-card stagger-in" style={{ '--i': 4 } as React.CSSProperties}>
                     <div
                       style={{
                         display: 'flex',
@@ -3713,6 +3883,7 @@ export const App: React.FC = () => {
                         ))}
                       </div>
                     )}
+                  </div>
                   </div>
                 )}
               </section>

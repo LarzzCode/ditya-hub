@@ -7363,3 +7363,162 @@ html.jwh-vt-cards {
     animation: none !important;
   }
 }
+
+/* =========================================================
+   Decluttered Jadwal Action Tray & 7-Day Ritme Strip
+   (Zero backdrop-filter; crisp iOS 27 controls)
+   ========================================================= */
+.ios-shift-action-tray {
+  margin-block-end: 0.9rem;
+  padding: 0.65rem;
+  border-radius: 20px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-control);
+  box-shadow: inset 0 1px 0 var(--specular-edge), 0 10px 24px rgba(4, 8, 22, 0.12);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+@media (min-width: 640px) {
+  .ios-shift-action-tray {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.ios-shift-action-tile {
+  min-block-size: 56px;
+  padding: 0.62rem 0.72rem;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-family: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.52rem;
+  text-align: left;
+  transition: transform 180ms var(--spring-bouncy), border-color 180ms ease, background-color 180ms ease;
+}
+
+.ios-shift-action-tile:hover {
+  border-color: var(--cobalt-tint-border);
+}
+
+.ios-shift-action-tile:active {
+  transform: scale(0.96);
+}
+
+.ios-shift-action-icon {
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 10px;
+  background: var(--cobalt-tint-bg);
+  color: var(--cobalt-tint-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ios-shift-action-label {
+  font-size: 0.8rem;
+  font-weight: 720;
+  line-height: 1.25;
+}
+
+.ios-rhythm-week-card {
+  padding: 0.9rem 1rem;
+  border-radius: 22px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--specular-edge), 0 8px 20px rgba(4, 8, 22, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
+}
+
+.ios-rhythm-week-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.ios-rhythm-week-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scroll-snap-type: inline proximity;
+  gap: 0.45rem;
+  padding-block: 0.14rem;
+  scrollbar-width: none;
+}
+
+.ios-rhythm-week-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.ios-rhythm-day-pill {
+  position: relative;
+  flex: 1 0 64px;
+  min-block-size: 74px;
+  padding: 0.45rem 0.36rem;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-family: inherit;
+  cursor: pointer;
+  scroll-snap-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.18rem;
+  transition: transform 180ms var(--spring-bouncy), border-color 180ms ease, background-color 180ms ease;
+}
+
+.ios-rhythm-day-pill:active {
+  transform: scale(0.95);
+}
+
+.ios-rhythm-day-pill[aria-pressed="true"] {
+  background: var(--cobalt-solid);
+  border: 2px solid #FFFFFF;
+  outline: 2px solid var(--cobalt-solid);
+  color: #FFFFFF;
+  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.28);
+}
+
+.ios-rhythm-day-dow {
+  font-size: 0.68rem;
+  font-weight: 700;
+  opacity: 0.84;
+}
+
+.ios-rhythm-day-num {
+  font-size: 1rem;
+  font-weight: 820;
+  line-height: 1.1;
+}
+
+.ios-rhythm-today-dot {
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: var(--emerald-tint-border);
+}
+
+.ios-rhythm-day-pill[aria-pressed="true"] .ios-rhythm-today-dot {
+  background: #FFFFFF;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ios-shift-action-tile,
+  .ios-rhythm-day-pill {
+    transition-duration: 1ms !important;
+  }
+}
