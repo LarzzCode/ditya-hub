@@ -3713,3 +3713,114 @@ test('Worker /api/productivity persists and sanitizes checklist data in KV', asy
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('continuityEngine validates all WebRTC Continuity messages, formats battery honestly, and defines 10 Stream Deck actions', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-cont-'));
+  try {
+    await transpileTsToTempDir(['src/lib/continuityEngine.ts'], tmpDir);
+    const cont = await import(pathToFileURL(path.join(tmpDir, 'continuityEngine.mjs')).href);
+
+    assert.equal(cont.CONTINUITY_DECK_BUTTONS.length, 10);
+    assert.equal(cont.describeRemoteAction({ action: 'navigate_tab', tab: 'shift' }), 'Pindah ke tab Jadwal');
+    assert.equal(cont.describeRemoteAction({ action: 'lock_screen' }), 'Layar dikunci');
+
+    // Valid command & ack messages
+    const cmd = cont.parseContinuityMessage(
+      JSON.stringify({ type: 'continuity_cmd', cmdId: 'c1', command: { action: 'toggle_stealth' } })
+    );
+    assert.equal(cmd?.type, 'continuity_cmd');
+    assert.equal(cmd?.command.action, 'toggle_stealth');
+
+    const badCmd = cont.parseContinuityMessage(
+      JSON.stringify({ type: 'continuity_cmd', cmdId: 'c1', command: { action: 'hack_pc' } })
+    );
+    assert.equal(badCmd, null);
+
+    const ack = cont.parseContinuityMessage(
+      JSON.stringify({ type: 'continuity_cmd_ack', cmdId: 'c1', ok: true, label: 'Selesai' })
+    );
+    assert.equal(ack?.type, 'continuity_cmd_ack');
+    assert.equal(ack?.ok, true);
+
+    // Telemetry validation & clamping
+    const tel = cont.parseContinuityMessage(
+      JSON.stringify({
+        type: 'continuity_telemetry',
+        telemetry: {
+          deviceName: 'Laptop Gilar',
+          deviceType: 'windows',
+          batteryLevel: 142,
+          charging: true,
+          batterySupported: true,
+          activeView: 'finance',
+          isStealth: true,
+        },
+      })
+    );
+    assert.equal(tel?.type, 'continuity_telemetry');
+    assert.equal(tel?.telemetry.batteryLevel, 100);
+
+    // Honest battery formatting
+    assert.equal(cont.formatBatteryTelemetry(null).label, 'Menunggu koneksi');
+    assert.equal(
+      cont.formatBatteryTelemetry({
+        deviceName: 'iPhone',
+        deviceType: 'iphone',
+        batteryLevel: null,
+        charging: null,
+        batterySupported: false,
+        activeView: 'home',
+        isStealth: false,
+        online: true,
+        connectionType: '4G',
+        updatedAt: 1,
+      }).label,
+      'Dibatasi browser'
+    );
+    const lowBat = cont.formatBatteryTelemetry({
+      deviceName: 'Laptop',
+      deviceType: 'windows',
+      batteryLevel: 15,
+      charging: false,
+      batterySupported: true,
+      activeView: 'home',
+      isStealth: false,
+      online: true,
+      connectionType: 'WIFI',
+      updatedAt: 1,
+    });
+    assert.equal(lowBat.label, '15%');
+    assert.equal(lowBat.tone, 'danger');
+
+    // Camera request & photo metadata
+    const camReq = cont.parseContinuityMessage(
+      JSON.stringify({ type: 'continuity_camera_request', requestId: 'r1', enhanceMode: 'document' })
+    );
+    assert.equal(camReq?.type, 'continuity_camera_request');
+    assert.equal(camReq?.enhanceMode, 'document');
+
+    const meta = cont.parseContinuityMessage(
+      JSON.stringify({
+        type: 'continuity_photo_meta',
+        photoId: 'p1',
+        name: 'surat-jalan.jpg',
+        mime: 'image/jpeg',
+        size: 12345,
+        width: 1280,
+        height: 960,
+        enhanced: true,
+        capturedAt: 1700000000,
+      })
+    );
+    assert.equal(meta?.type, 'continuity_photo_meta');
+    assert.equal(meta?.enhanced, true);
+
+    const done = cont.parseContinuityMessage(
+      JSON.stringify({ type: 'continuity_photo_done', photoId: 'p1' })
+    );
+    assert.equal(done?.type, 'continuity_photo_done');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

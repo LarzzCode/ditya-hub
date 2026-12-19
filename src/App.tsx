@@ -112,6 +112,7 @@ import {
   type ProductivityStore,
 } from './lib/productivityEngine';
 import { LiveSkyAtmosphere } from './components/LiveSkyAtmosphere';
+import type { ContinuityRemoteAction } from './lib/continuityEngine';
 import { PrivacyLockScreen } from './components/PrivacyLockScreen';
 
 const ScheduleImportDialog = lazy(() =>
@@ -2515,6 +2516,34 @@ export const App: React.FC = () => {
     resetSwipeTransforms(true);
   }, [pullPx, resetSwipeTransforms]);
 
+  const handleContinuityRemoteCommand = useCallback(
+    (command: ContinuityRemoteAction): { ok: boolean; label: string } => {
+      switch (command.action) {
+        case 'navigate_tab':
+          navigateToView(command.tab);
+          return { ok: true, label: `Tab pindah ke ${command.tab}` };
+        case 'toggle_stealth':
+          toggleStealth();
+          return { ok: true, label: 'Stealth Mode diubah' };
+        case 'lock_screen':
+          handleLockAppNow();
+          return { ok: true, label: 'Layar dikunci' };
+        case 'toggle_standby':
+          setStandbyOpen((prev) => !prev);
+          return { ok: true, label: 'Mode StandBy diubah' };
+        case 'open_spotlight':
+          setSpotlightOpen(true);
+          return { ok: true, label: 'Spotlight dibuka' };
+        case 'refresh_all':
+          void handleRefreshAllData();
+          return { ok: true, label: 'Menyegarkan data' };
+        default:
+          return { ok: false, label: 'Perintah tidak dikenali' };
+      }
+    },
+    [handleLockAppNow, handleRefreshAllData, navigateToView, toggleStealth]
+  );
+
   return (
     <>
       <LiveSkyAtmosphere atmosphere={skyAtmosphere} />
@@ -4659,6 +4688,10 @@ export const App: React.FC = () => {
         {dropDialogOpen ? (
           <DityaDropDialog
             open={dropDialogOpen}
+            activeView={activeView}
+            isStealth={isStealth}
+            onRemoteCommand={handleContinuityRemoteCommand}
+            onTriggerTaptic={fireTaptic}
             onClose={() => {
               setDropDialogOpen(false);
               void loadDropCount();

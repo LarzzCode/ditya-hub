@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AirDropRadarPanel } from './AirDropRadarPanel';
+import { ContinuityHubPanel } from './ContinuityHubPanel';
 import { IosSwitch } from './IosSwitch';
 import { NativeDialog } from './NativeDialog';
+import type { ContinuityRemoteAction } from '../lib/continuityEngine';
+import type { TapticKind } from '../lib/tapticEngine';
 import {
   clearAllDropItems,
   clearTemporaryDropItems,
@@ -28,7 +31,11 @@ import {
 interface DityaDropDialogProps {
   open: boolean;
   onClose: () => void;
-  initialTab?: 'radar' | 'cloud';
+  initialTab?: 'radar' | 'continuity' | 'cloud';
+  activeView?: string;
+  isStealth?: boolean;
+  onRemoteCommand?: (command: ContinuityRemoteAction) => { ok: boolean; label: string };
+  onTriggerTaptic?: (kind: TapticKind) => void;
 }
 
 interface QueuedDropFile {
@@ -79,8 +86,12 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({
   open,
   onClose,
   initialTab = 'radar',
+  activeView = 'home',
+  isStealth = false,
+  onRemoteCommand,
+  onTriggerTaptic,
 }) => {
-  const [dialogTab, setDialogTab] = useState<'radar' | 'cloud'>(initialTab);
+  const [dialogTab, setDialogTab] = useState<'radar' | 'continuity' | 'cloud'>(initialTab);
   const labelId = useId();
   const contentId = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -474,19 +485,26 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({
     <NativeDialog
       open={open}
       onClose={onClose}
-      title="Ditya AirDrop Pro"
+      title="Ditya AirDrop & Continuity"
       subtitle={
         dialogTab === 'radar'
           ? 'Kirim file langsung HP <-> Laptop via WebRTC P2P tanpa batas ukuran dan tanpa simpan di server.'
+          : dialogTab === 'continuity'
+          ? 'Continuity Camera, Stream Deck jarak jauh, dan radar baterai langsung HP <-> Laptop (P2P).'
           : 'Kirim file PDF, Excel, Word, ZIP, foto, atau teks lintas iPhone, laptop, dan @DityaHub_Bot (maks. 10 MB/file).'
       }
     >
       <div className="dh-dialog-body">
         <div
           role="tablist"
-          aria-label="Pilih mode Ditya AirDrop"
+          aria-label="Pilih mode Ditya AirDrop dan Continuity"
           className="p2p-seg-shell"
-          style={{ '--p2p-seg-idx': dialogTab === 'radar' ? 0 : 1 } as React.CSSProperties}
+          style={
+            {
+              '--p2p-seg-count': 3,
+              '--p2p-seg-idx': dialogTab === 'radar' ? 0 : dialogTab === 'continuity' ? 1 : 2,
+            } as React.CSSProperties
+          }
         >
           <span className="p2p-seg-thumb" aria-hidden="true" />
           <button
@@ -501,16 +519,33 @@ export const DityaDropDialog: React.FC<DityaDropDialogProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={dialogTab === 'continuity'}
+            className="p2p-seg-btn"
+            onClick={() => setDialogTab('continuity')}
+          >
+            Continuity
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={dialogTab === 'cloud'}
             className="p2p-seg-btn"
             onClick={() => setDialogTab('cloud')}
           >
-            Cloud Drop ({items.length})
+            Cloud ({items.length})
           </button>
         </div>
 
         {dialogTab === 'radar' ? (
           <AirDropRadarPanel active={open && dialogTab === 'radar'} />
+        ) : dialogTab === 'continuity' ? (
+          <ContinuityHubPanel
+            active={open && dialogTab === 'continuity'}
+            activeView={activeView}
+            isStealth={isStealth}
+            onRemoteCommand={onRemoteCommand}
+            onTriggerTaptic={onTriggerTaptic}
+          />
         ) : (
         <>
         <form onSubmit={handleSubmit} onPaste={handleFormPaste} className="dh-dialog-body">
