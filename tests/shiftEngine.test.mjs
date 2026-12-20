@@ -3907,3 +3907,94 @@ test('gravityPhysicsEngine simulates gravity fall, collisions, shake, gyro remap
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('privacyLock detects device profiles so desktop opens PIN and mobile/iOS auto-prompts Face ID', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-lockdev-'));
+  try {
+    await transpileTsToTempDir(['src/lib/privacyLock.ts'], tmpDir);
+    const mod = await import(pathToFileURL(path.join(tmpDir, 'privacyLock.mjs')).href);
+
+    const cfgWithPasskey = {
+      autoPromptBiometric: true,
+      biometricCredentialId: null,
+      passkeys: [
+        {
+          id: 'pk-iphone',
+          label: 'iPhone (Face ID)',
+          deviceType: 'singleDevice',
+          backedUp: false,
+          transports: ['internal'],
+          createdAt: '2026-12-20T00:00:00Z',
+        },
+      ],
+    };
+
+    const iphone = mod.detectLockDeviceProfile({
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+    });
+    assert.equal(iphone.kind, 'ios');
+    assert.equal(iphone.isMobile, true);
+    assert.equal(iphone.prefersBiometricPrimary, true);
+    assert.equal(iphone.biometricMethodLabel, 'Face ID');
+    assert.equal(mod.shouldAutoPromptBiometricForDevice(cfgWithPasskey, iphone), true);
+
+    const ipadDesktopMode = mod.detectLockDeviceProfile({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 5,
+    });
+    assert.equal(ipadDesktopMode.kind, 'ios');
+    assert.equal(ipadDesktopMode.prefersBiometricPrimary, true);
+    assert.equal(ipadDesktopMode.deviceTag, 'iPad');
+    assert.equal(mod.shouldAutoPromptBiometricForDevice(cfgWithPasskey, ipadDesktopMode), true);
+
+    const android = mod.detectLockDeviceProfile({
+      userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      userAgentDataMobile: true,
+    });
+    assert.equal(android.kind, 'android');
+    assert.equal(android.prefersBiometricPrimary, true);
+    assert.equal(mod.shouldAutoPromptBiometricForDevice(cfgWithPasskey, android), true);
+
+    const winDesktop = mod.detectLockDeviceProfile({
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
+      platform: 'Win32',
+      maxTouchPoints: 0,
+      userAgentDataMobile: false,
+    });
+    assert.equal(winDesktop.kind, 'desktop');
+    assert.equal(winDesktop.isMobile, false);
+    assert.equal(winDesktop.prefersBiometricPrimary, false);
+    assert.equal(mod.shouldAutoPromptBiometricForDevice(cfgWithPasskey, winDesktop), false);
+
+    const macDesktop = mod.detectLockDeviceProfile({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 Safari/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      userAgentDataMobile: false,
+    });
+    assert.equal(macDesktop.kind, 'desktop');
+    assert.equal(macDesktop.prefersBiometricPrimary, false);
+    assert.equal(mod.shouldAutoPromptBiometricForDevice(cfgWithPasskey, macDesktop), false);
+
+    // Disabled toggle or empty credentials still suppresses auto-prompt on mobile
+    assert.equal(
+      mod.shouldAutoPromptBiometricForDevice({ ...cfgWithPasskey, autoPromptBiometric: false }, iphone),
+      false
+    );
+    assert.equal(
+      mod.shouldAutoPromptBiometricForDevice(
+        { autoPromptBiometric: true, biometricCredentialId: null, passkeys: [] },
+        iphone
+      ),
+      false
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -352,6 +352,85 @@ export async function isBiometricHardwareAvailable(): Promise<boolean> {
   }
 }
 
+export type LockDeviceKind = 'ios' | 'android' | 'desktop';
+
+export interface LockDeviceProfile {
+  kind: LockDeviceKind;
+  isMobile: boolean;
+  prefersBiometricPrimary: boolean;
+  biometricMethodLabel: string;
+  deviceTag: string;
+}
+
+export function detectLockDeviceProfile(input?: {
+  userAgent?: string;
+  platform?: string;
+  maxTouchPoints?: number;
+  userAgentDataMobile?: boolean;
+}): LockDeviceProfile {
+  const nav =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { userAgentData?: { mobile?: boolean } })
+      : undefined;
+  const ua = typeof input?.userAgent === 'string' ? input.userAgent : nav?.userAgent || '';
+  const platform = typeof input?.platform === 'string' ? input.platform : nav?.platform || '';
+  const maxTouchPoints =
+    typeof input?.maxTouchPoints === 'number'
+      ? input.maxTouchPoints
+      : typeof nav?.maxTouchPoints === 'number'
+        ? nav.maxTouchPoints
+        : 0;
+  const uaDataMobile =
+    typeof input?.userAgentDataMobile === 'boolean'
+      ? input.userAgentDataMobile
+      : Boolean(nav?.userAgentData?.mobile);
+
+  const isExplicitIpad = /iPad/i.test(ua);
+  const isIpadDesktopSpoof =
+    (/Macintosh|MacIntel/i.test(ua) || /MacIntel/i.test(platform)) && maxTouchPoints > 1;
+  const isIpad = isExplicitIpad || isIpadDesktopSpoof;
+  const isIphoneOrIpod = /iPhone|iPod/i.test(ua);
+
+  if (isIphoneOrIpod || isIpad) {
+    return {
+      kind: 'ios',
+      isMobile: true,
+      prefersBiometricPrimary: true,
+      biometricMethodLabel: isIpad ? 'Face ID / Touch ID' : 'Face ID',
+      deviceTag: isIpad ? 'iPad' : 'iPhone',
+    };
+  }
+
+  const isAndroid = /Android/i.test(ua);
+  if (isAndroid || uaDataMobile || /Mobile|Phone|Mobi/i.test(ua)) {
+    return {
+      kind: 'android',
+      isMobile: true,
+      prefersBiometricPrimary: true,
+      biometricMethodLabel: 'Biometrik HP',
+      deviceTag: isAndroid ? 'Android' : 'Ponsel',
+    };
+  }
+
+  return {
+    kind: 'desktop',
+    isMobile: false,
+    prefersBiometricPrimary: false,
+    biometricMethodLabel: 'Passkey / Windows Hello',
+    deviceTag: /Macintosh|Mac OS X/i.test(ua) ? 'Mac Desktop' : 'Desktop',
+  };
+}
+
+export function shouldAutoPromptBiometricForDevice(
+  config: Pick<PrivacyLockConfig, 'autoPromptBiometric' | 'passkeys' | 'biometricCredentialId'>,
+  profile: LockDeviceProfile
+): boolean {
+  if (!profile.prefersBiometricPrimary) return false;
+  if (config.autoPromptBiometric === false) return false;
+  const hasCloudPasskeys = Array.isArray(config.passkeys) && config.passkeys.length > 0;
+  return hasCloudPasskeys || Boolean(config.biometricCredentialId);
+}
+
 export function detectDefaultDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'Perangkat Ini';
   const ua = navigator.userAgent || '';

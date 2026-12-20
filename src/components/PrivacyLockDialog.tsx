@@ -587,8 +587,8 @@ export const PrivacyLockDialog: React.FC<PrivacyLockDialogProps> = ({
             />
 
             <IosSwitch
-              label="Langsung Pindai Face ID / Passkey"
-              description="Munculkan pemindai biometrik otomatis sebelum papan tombol PIN"
+              label="Langsung Pindai Face ID di HP / iOS"
+              description="Otomatis memindai Face ID saat dibuka di HP atau iOS, sedangkan desktop langsung menampilkan papan PIN"
               checked={config.autoPromptBiometric !== false}
               onChange={() => void handleToggleAutoBiometric()}
             />
