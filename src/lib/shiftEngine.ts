@@ -150,7 +150,7 @@ export function normalizeShiftCode(raw: string | undefined | null): ShiftCode {
   if (cleaned === '1' || cleaned === 'S1' || cleaned === 'SHIFT 1') return '1';
   if (cleaned === '2' || cleaned === 'S2' || cleaned === 'SHIFT 2') return '2';
   if (cleaned === '3' || cleaned === 'S3' || cleaned === 'SHIFT 3') return '3';
-  if (cleaned === 'OFF' || cleaned === 'LIBUR' || cleaned === 'L') return 'OFF';
+  if (cleaned === 'OFF' || cleaned === 'LIBUR' || cleaned === 'L' || cleaned === 'CT' || cleaned === 'CUTI') return 'OFF';
   if (cleaned === 'MID' || cleaned === 'MIDDLE') return 'MID';
   if (cleaned === 'BACKUP' || cleaned === 'BKP') return 'BACKUP';
   return '';

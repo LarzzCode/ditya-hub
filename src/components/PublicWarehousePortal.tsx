@@ -1004,7 +1004,7 @@ export const PublicWarehousePortal: React.FC = () => {
                 [
                   { id: 'SEMUA' as PublicWarehouseTab, label: 'Semua Area' },
                   { id: 'WH-A' as PublicWarehouseTab, label: 'WH-A (Group A-D)' },
-                  { id: 'WH-CE' as PublicWarehouseTab, label: 'WH-CE (Group E-H)' },
+                  { id: 'WH-CE' as PublicWarehouseTab, label: 'WH-CE (Group A-D)' },
                   { id: 'MANAJEMEN' as PublicWarehouseTab, label: 'SPV & Leader' },
                 ] as const
               ).map((tab) => (
@@ -1204,7 +1204,7 @@ export const PublicWarehousePortal: React.FC = () => {
             {(
               [
                 { title: 'Gudang WH-A (Group A - D)', warehouse: 'WH-A' as const, rows: groupMatrix.whA },
-                { title: 'Gudang WH-CE (Group E - H)', warehouse: 'WH-CE' as const, rows: groupMatrix.whCe },
+                { title: 'Gudang WH-CE (Group A - D)', warehouse: 'WH-CE' as const, rows: groupMatrix.whCe },
               ] as const
             ).map((section) => (
               <div key={section.warehouse} style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>

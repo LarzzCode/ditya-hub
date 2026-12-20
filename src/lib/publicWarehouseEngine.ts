@@ -270,7 +270,7 @@ export function filterPublicPersonnel(
 }
 
 const WH_A_GROUPS = ['Group A', 'Group B', 'Group C', 'Group D'] as const;
-const WH_CE_GROUPS = ['Group E', 'Group F', 'Group G', 'Group H'] as const;
+const WH_CE_LEGACY_GROUPS = ['Group E', 'Group F', 'Group G', 'Group H'] as const;
 
 function buildGroupRows(
   dataset: ScheduleDataset,
@@ -346,10 +346,19 @@ export function buildWarehouseGroupMatrix(
   }
 
   const dates = allDates.slice(startIdx, startIdx + safeDayCount);
+  const hasLegacyCeGroups = dataset.people.some(
+    (person) =>
+      person.warehouse === 'WH-CE' &&
+      (person.group === 'Group E' ||
+        person.group === 'Group F' ||
+        person.group === 'Group G' ||
+        person.group === 'Group H')
+  );
+  const whCeGroups = hasLegacyCeGroups ? WH_CE_LEGACY_GROUPS : WH_A_GROUPS;
   return {
     dates,
     whA: buildGroupRows(dataset, WH_A_GROUPS, 'WH-A', dates),
-    whCe: buildGroupRows(dataset, WH_CE_GROUPS, 'WH-CE', dates),
+    whCe: buildGroupRows(dataset, whCeGroups, 'WH-CE', dates),
   };
 }
 
