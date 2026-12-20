@@ -1,43 +1,43 @@
 export const DEFAULT_SCHEDULE_LABEL = 'Jadwal Linc Group WH (Update 20 Des - 31 Des 2026)';
 
 export const DEFAULT_SCHEDULE_CSV = `No,Position,Name,Source,Company,Warehouse,Group,2026-11-29,2026-11-30,2026-12-01,2026-12-02,2026-12-03,2026-12-04,2026-12-05,2026-12-06,2026-12-07,2026-12-08,2026-12-09,2026-12-10,2026-12-11,2026-12-12,2026-12-13,2026-12-14,2026-12-15,2026-12-16,2026-12-17,2026-12-18,2026-12-19,2026-12-20,2026-12-21,2026-12-22,2026-12-23,2026-12-24,2026-12-25,2026-12-26,2026-12-27,2026-12-28,2026-12-29,2026-12-30,2026-12-31
-1,Supervisor,Burhan Habibi,External (new hiring),Linc Contract,All,Group A,3,OFF,2,2,2,2,OFF,1,1,1,1,1,1,2,2,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-2,Leader,Teguh Pribadi Juliana,Existing (ex Nabati),Linc Contract,All,Group A,1,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-3,Admin WH,Erlan,Existing (ex Nabati),Linc Contract,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-4,Admin WH,Ibnu Faldia Galih,External (new hiring),Linc Contract,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-5,Admin WH,Irwin Maulana,LINC JKT,JKT,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-6,Admin WH,Arif Wijayakusuma,External (new hiring),Linc Contract,WH-CE,Group A,1,OFF,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-7,Admin WH,Muhammad Yudhis Pratama,External (new hiring),Linc Contract,WH-CE,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-8,Checker,Muhammad Fatchi Ashari,Existing (ex Nabati),OS - Indopsiko,WH-A,Group A,2,OFF,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-9,Checker,Hamdani,LINC JKT,JKT,WH-A,Group A,3,3,OFF,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-10,Checker,Rifki Riskika Pratama,External (new hiring),OS - Indopsiko,WH-A,Group A,1,OFF,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-11,Checker,Maulana Ishaq,Existing (ex Nabati),OS - Indopsiko,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-12,Checker,Ridwan Nurfauz,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group A,2,OFF,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-13,Checker,Muhammad fikri hakim aly akbar fathurrohman,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group A,2,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-14,Checker,Ibnu Aroby,LINC JKT,JKT,WH-CE,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-15,Picker,Aan Mardiansyah,Existing (ex Nabati),OS - Indopsiko,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-16,Picker,Nandang Kurniawan,External (new hiring),OS - Indopsiko,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-17,Picker,Adrian,Existing (ex Nabati),OS - Indopsiko,WH-A,Group A,2,OFF,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-18,Picker,Entis Sutisna,LINC JKT,JKT,WH-CE,Group A,1,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-19,Picker,Akbar Saefulloh,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group A,1,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,OFF,1,1,1,1,OFF,OFF
-33,Leader,Firmansyah,External (new hiring),Linc Contract,All,Group B,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,2,2,2,OFF,2,2,OFF,OFF,1,1
-39,Supervisor,Sigit Heryanto,External (new hiring),Linc Contract,All,Group B,2,1,1,1,1,OFF,3,3,3,3,3,2,2,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-21,Admin WH,Yoga Saefulloh Immamudin,External (new hiring),Linc Contract,WH-A,Group B,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-22,Admin WH,Iqbal Agung Pangestu,External (new hiring),Linc Contract,WH-A,Group B,OFF,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-25,Admin WH,M. Ilyas,LINC JKT,JKT,WH-A,Group B,OFF,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-26,Checker,Asep Jajang,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,OFF,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-27,Checker,Rayhan Suhandu,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,1,1,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-28,Checker,Muhamad Iyan Fauzian,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,3,OFF,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-29,Checker,Doni Muhamad Fatah,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,OFF,OFF,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-35,Picker,Tegar,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-36,Picker,Akbar Pratama Septiawan,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,3,OFF,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-23,Admin WH,Aditya Alam Cahya,External (new hiring),Linc Contract,WH-CE,Group B,1,1,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-24,Admin WH,Faezal Yanuar Johni Amanah,External (new hiring),Linc Contract,WH-CE,Group B,1,1,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-30,Checker,Ma'ruf Arifudin,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group B,3,OFF,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-31,Checker,Eggy Firmansyah,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group B,3,3,OFF,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-32,Checker,Hafidz Alghifari,LINC JKT,JKT,WH-CE,Group B,OFF,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-34,Picker,Dimas Fahlevi,LINC JKT,JKT,WH-CE,Group B,OFF,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
-38,Picker,Iffat Al Faqiih,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group B,2,OFF,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,OFF,2,2,OFF,OFF,1,1
+1,Supervisor,Burhan Habibi,External (new hiring),Linc Contract,All,Group A,3,OFF,2,2,2,2,OFF,1,1,1,1,1,1,2,2,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+2,Leader,Teguh Pribadi Juliana,Existing (ex Nabati),Linc Contract,All,Group A,1,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+3,Admin WH,Erlan,Existing (ex Nabati),Linc Contract,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+4,Admin WH,Ibnu Faldia Galih,External (new hiring),Linc Contract,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+5,Admin WH,Irwin Maulana,LINC JKT,JKT,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+6,Admin WH,Arif Wijayakusuma,External (new hiring),Linc Contract,WH-CE,Group A,1,OFF,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+7,Admin WH,Muhammad Yudhis Pratama,External (new hiring),Linc Contract,WH-CE,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+8,Checker,Muhammad Fatchi Ashari,Existing (ex Nabati),OS - Indopsiko,WH-A,Group A,2,OFF,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+9,Checker,Hamdani,LINC JKT,JKT,WH-A,Group A,3,3,OFF,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+10,Checker,Rifki Riskika Pratama,External (new hiring),OS - Indopsiko,WH-A,Group A,1,OFF,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+11,Checker,Maulana Ishaq,Existing (ex Nabati),OS - Indopsiko,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+12,Checker,Ridwan Nurfauz,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group A,2,OFF,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+13,Checker,Muhammad fikri hakim aly akbar fathurrohman,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group A,2,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+14,Checker,Ibnu Aroby,LINC JKT,JKT,WH-CE,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+15,Picker,Aan Mardiansyah,Existing (ex Nabati),OS - Indopsiko,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+16,Picker,Nandang Kurniawan,External (new hiring),OS - Indopsiko,WH-A,Group A,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+17,Picker,Adrian,Existing (ex Nabati),OS - Indopsiko,WH-A,Group A,2,OFF,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+18,Picker,Entis Sutisna,LINC JKT,JKT,WH-CE,Group A,1,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+19,Picker,Akbar Saefulloh,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group A,1,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF
+33,Leader,Firmansyah,External (new hiring),Linc Contract,All,Group B,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,2,2,2,2,2,2,OFF,OFF,1,1
+39,Supervisor,Sigit Heryanto,External (new hiring),Linc Contract,All,Group B,2,1,1,1,1,OFF,3,3,3,3,3,2,2,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+21,Admin WH,Yoga Saefulloh Immamudin,External (new hiring),Linc Contract,WH-A,Group B,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+22,Admin WH,Iqbal Agung Pangestu,External (new hiring),Linc Contract,WH-A,Group B,OFF,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+25,Admin WH,M. Ilyas,LINC JKT,JKT,WH-A,Group B,OFF,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+26,Checker,Asep Jajang,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,OFF,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+27,Checker,Rayhan Suhandu,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,1,1,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+28,Checker,Muhamad Iyan Fauzian,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,3,OFF,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+29,Checker,Doni Muhamad Fatah,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,OFF,OFF,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+35,Picker,Tegar,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+36,Picker,Akbar Pratama Septiawan,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B,3,OFF,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+23,Admin WH,Aditya Alam Cahya,External (new hiring),Linc Contract,WH-CE,Group B,1,1,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+24,Admin WH,Faezal Yanuar Johni Amanah,External (new hiring),Linc Contract,WH-CE,Group B,1,1,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+30,Checker,Ma'ruf Arifudin,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group B,3,OFF,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+31,Checker,Eggy Firmansyah,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group B,3,3,OFF,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+32,Checker,Hafidz Alghifari,LINC JKT,JKT,WH-CE,Group B,OFF,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+34,Picker,Dimas Fahlevi,LINC JKT,JKT,WH-CE,Group B,OFF,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
+38,Picker,Iffat Al Faqiih,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group B,2,OFF,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1
 40,Supervisor,Reka,External (new hiring),Linc Contract,All,Group C,2,3,3,OFF,1,1,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2
 41,Leader,De Akbar Nurdiansyah,External (new hiring),Linc Contract,All,Group C,2,2,2,2,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,3,3,3,3,3,OFF,OFF,2,2,2,2
 42,Admin WH,Gilar Wahiditya Eka Putra,External (new hiring),Linc Contract,WH-A,Group C,3,3,3,OFF,OFF,2,2,2,2,2,2,OFF,OFF,1,1,1,1,1,1,OFF,OFF,3,3,3,3,3,3,OFF,OFF,2,2,2,2

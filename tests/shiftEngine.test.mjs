@@ -33,11 +33,11 @@ test('Default schedule CSV embeds all 119 active warehouse personnel and Dec 202
   assert.equal(gilar[colOf('2026-12-25')], '3');
 
   const erlan = byName('Erlan');
-  assert.equal(erlan[colOf('2026-12-25')], 'OFF');
+  assert.equal(erlan[colOf('2026-12-25')], '1');
 
   const yoga = byName('Yoga Saefulloh Immamudin');
   assert.equal(yoga[colOf('2026-12-05')], 'OFF');
-  assert.equal(yoga[colOf('2026-12-25')], 'OFF');
+  assert.equal(yoga[colOf('2026-12-25')], '2');
 
   const daniel = byName('Daniel Fernanda');
   assert.equal(daniel[colOf('2026-12-04')], '3');
