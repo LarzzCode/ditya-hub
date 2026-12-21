@@ -24,9 +24,9 @@ import {
   triggerTaptic,
 } from '../lib/tapticEngine';
 import {
-  PUBLIC_MY_PERSON_STORAGE_KEY,
   PUBLIC_PORTAL_PATH,
   PUBLIC_THEME_STORAGE_KEY,
+  buildDailyGroupSummary,
   buildPersonSpotlightModel,
   buildWarehouseGroupMatrix,
   clampPublicDatasetDate,
@@ -43,9 +43,19 @@ import {
 
 type PortalTab = 'daftar' | 'matriks' | 'bareng';
 type PortalTheme = 'dark' | 'light';
+type TabDirection = 'forward' | 'backward' | 'none';
 
 interface ViewTransitionDoc {
   startViewTransition?: (cb: () => void) => { finished?: Promise<unknown> };
+}
+
+const CREATOR_NAME = 'Gilar Wahiditya Eka Putra';
+const CREATOR_PORTFOLIO_URL = 'https://portogilar.vercel.app/';
+
+function getTabOrder(tab: PortalTab): number {
+  if (tab === 'daftar') return 0;
+  if (tab === 'matriks') return 1;
+  return 2;
 }
 
 function getBadgeClassForShift(code: ShiftCode): string {
@@ -129,22 +139,6 @@ export const PublicWarehousePortal: React.FC = () => {
     };
   }, []);
 
-  const [pinnedPersonId, setPinnedPersonId] = useState<string | null>(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const fromUrl = params.get('person');
-      if (fromUrl) return fromUrl;
-      return localStorage.getItem(PUBLIC_MY_PERSON_STORAGE_KEY);
-    } catch {
-      return null;
-    }
-  });
-
-  const pinnedPerson = useMemo(
-    () => (pinnedPersonId ? dataset.people.find((p) => p.id === pinnedPersonId) ?? null : null),
-    [dataset.people, pinnedPersonId]
-  );
-
   const [selectedDate, setSelectedDate] = useState<string>(() =>
     clampPublicDatasetDate(defaultDataset, getJakartaNow().isoDate)
   );
@@ -154,12 +148,11 @@ export const PublicWarehousePortal: React.FC = () => {
   }, [dataset]);
 
   const [activeTab, setActiveTab] = useState<PortalTab>('daftar');
+  const [tabDirection, setTabDirection] = useState<TabDirection>('none');
   const [warehouseTab, setWarehouseTab] = useState<PublicWarehouseTab>('SEMUA');
   const [groupFilter, setGroupFilter] = useState<string>('ALL');
   const [shiftFilter, setShiftFilter] = useState<PublicShiftFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [showPinPicker, setShowPinPicker] = useState<boolean>(false);
-  const [pinPickerQuery, setPinPickerQuery] = useState<string>('');
 
   const [detailPerson, setDetailPerson] = useState<PersonSchedule | null>(null);
   const [detailPng, setDetailPng] = useState<{
@@ -206,6 +199,26 @@ export const PublicWarehousePortal: React.FC = () => {
     }
   }, []);
 
+  const switchTab = useCallback(
+    (nextTab: PortalTab, extraUpdate?: () => void) => {
+      if (nextTab === activeTab) {
+        if (extraUpdate) {
+          runPortalViewTransition(extraUpdate);
+        }
+        return;
+      }
+      const nextDir: TabDirection =
+        getTabOrder(nextTab) > getTabOrder(activeTab) ? 'forward' : 'backward';
+      firePortalTaptic('tap');
+      setTabDirection(nextDir);
+      runPortalViewTransition(() => {
+        if (extraUpdate) extraUpdate();
+        setActiveTab(nextTab);
+      });
+    },
+    [activeTab, firePortalTaptic, runPortalViewTransition]
+  );
+
   // Open detail dialog if ?person=<id> is supplied on first load.
   const urlPersonHandledRef = useRef(false);
   useEffect(() => {
@@ -224,23 +237,6 @@ export const PublicWarehousePortal: React.FC = () => {
     }
   }, [dataset.people]);
 
-  const handleTogglePinPerson = useCallback(
-    (person: PersonSchedule) => {
-      firePortalTaptic('toggle');
-      const nextId = pinnedPersonId === person.id ? null : person.id;
-      setPinnedPersonId(nextId);
-      setShowPinPicker(false);
-      try {
-        if (nextId) localStorage.setItem(PUBLIC_MY_PERSON_STORAGE_KEY, nextId);
-        else localStorage.removeItem(PUBLIC_MY_PERSON_STORAGE_KEY);
-      } catch {
-        // Ignore storage error
-      }
-      showToast(nextId ? `${person.name} disematkan ke Jadwal Saya` : 'Pin Jadwal Saya dilepas');
-    },
-    [firePortalTaptic, pinnedPersonId, showToast]
-  );
-
   // Live Duty Shift Hero model
   const activeDuty = useMemo(
     () => getActiveDutyShiftInfo(jakartaNow.minuteOfDay),
@@ -252,16 +248,9 @@ export const PublicWarehousePortal: React.FC = () => {
     [dataset, selectedDate, warehouseTab]
   );
 
-  const spotlightModel = useMemo(
-    () =>
-      pinnedPerson
-        ? buildPersonSpotlightModel(
-            dataset,
-            pinnedPerson,
-            clampPublicDatasetDate(dataset, jakartaNow.isoDate)
-          )
-        : null,
-    [dataset, pinnedPerson, jakartaNow.isoDate]
+  const dailyGroups = useMemo(
+    () => buildDailyGroupSummary(dataset, selectedDate),
+    [dataset, selectedDate]
   );
 
   const filteredRoster = useMemo(
@@ -272,20 +261,10 @@ export const PublicWarehousePortal: React.FC = () => {
         warehouseTab,
         groupFilter,
         shiftFilter,
-        pinnedPersonId,
+        pinnedPersonId: null,
       }),
-    [dataset, selectedDate, searchQuery, warehouseTab, groupFilter, shiftFilter, pinnedPersonId]
+    [dataset, selectedDate, searchQuery, warehouseTab, groupFilter, shiftFilter]
   );
-
-  const pinCandidates = useMemo(() => {
-    const q = pinPickerQuery.trim().toLowerCase();
-    const list = q
-      ? dataset.people.filter((p) =>
-          `${p.name} ${p.group} ${p.position} ${p.warehouse}`.toLowerCase().includes(q)
-        )
-      : dataset.people;
-    return list.slice(0, 12);
-  }, [dataset.people, pinPickerQuery]);
 
   // Matrix window state
   const [matrixStartIso, setMatrixStartIso] = useState<string>(() =>
@@ -313,10 +292,8 @@ export const PublicWarehousePortal: React.FC = () => {
     [dataset.dates, firePortalTaptic, groupMatrix.dates, matrixStartIso]
   );
 
-  // Cek Bareng Overlap state (never hardcodes private owner unless visitor pinned themselves)
-  const [overlapIds, setOverlapIds] = useState<string[]>(() =>
-    pinnedPersonId ? [pinnedPersonId] : []
-  );
+  // Cek Bareng Overlap state (universal, starts empty for every visitor)
+  const [overlapIds, setOverlapIds] = useState<string[]>([]);
   const [overlapMode, setOverlapMode] = useState<OverlapMode>('same_off');
   const [overlapSearch, setOverlapSearch] = useState<string>('');
 
@@ -342,7 +319,7 @@ export const PublicWarehousePortal: React.FC = () => {
           ? `${p.name} ${p.position} ${p.group} ${p.warehouse}`.toLowerCase().includes(q)
           : true
       )
-      .slice(0, 10);
+      .slice(0, 12);
   }, [dataset.people, overlapIds, overlapSearch]);
 
   // Date ribbon auto-scroll when date or tab becomes active
@@ -432,7 +409,7 @@ export const PublicWarehousePortal: React.FC = () => {
     showToast('Gambar jadwal PNG diunduh');
   }, [detailPng, firePortalTaptic, showToast]);
 
-  const activeTabIndex = activeTab === 'daftar' ? 0 : activeTab === 'matriks' ? 1 : 2;
+  const activeTabIndex = getTabOrder(activeTab);
   const activeDutyMeta = getShiftMeta(activeDuty.activeShift);
   const clampedTodayIso = clampPublicDatasetDate(dataset, jakartaNow.isoDate);
   const isViewingToday = selectedDate === clampedTodayIso;
@@ -447,20 +424,39 @@ export const PublicWarehousePortal: React.FC = () => {
     [firePortalTaptic]
   );
 
+  const handleSelectGroupTile = useCallback(
+    (groupName: string) => {
+      const nextGroup = groupFilter === groupName ? 'ALL' : groupName;
+      firePortalTaptic('tap');
+      if (activeTab !== 'daftar') {
+        switchTab('daftar', () => {
+          setGroupFilter(nextGroup);
+          setShiftFilter('ALL');
+        });
+      } else {
+        runPortalViewTransition(() => {
+          setGroupFilter(nextGroup);
+          setShiftFilter('ALL');
+        });
+      }
+    },
+    [activeTab, firePortalTaptic, groupFilter, runPortalViewTransition, switchTab]
+  );
+
   return (
-    <div className="ios-shell jwh-portal-shell">
+    <div className="jwh-portal-shell">
       {/* Liquid Glass Topbar */}
       <header className="ios-topbar" aria-label="Header Portal Jadwal Warehouse">
-        <div className="ios-topbar-row">
-          <div className="ios-brand" style={{ flex: '1 1 auto', minInlineSize: 0 }}>
-            <span className="ios-monogram" aria-hidden="true">
+        <div className="ios-topbar-row jwh-topbar-row">
+          <div className="ios-brand jwh-brand-wrap">
+            <span className="ios-monogram jwh-monogram" aria-hidden="true">
               WH
             </span>
             <div className="ios-brand-meta">
               <strong className="jwh-brand-title">Portal Jadwal WH</strong>
               <span className="jwh-brand-sub">
                 Linc Group · {dataset.people.length} Personel
-                {cloudDataset?.updatedAt ? ' · Cloud Aktif' : ''}
+                {cloudDataset?.updatedAt ? ' · Tersinkron' : ''}
               </span>
             </div>
           </div>
@@ -475,7 +471,7 @@ export const PublicWarehousePortal: React.FC = () => {
 
             <button
               type="button"
-              className="ios-round-btn"
+              className="ios-round-btn jwh-icon-btn"
               onClick={() => {
                 const next = !tapticOn;
                 setTapticOn(next);
@@ -509,7 +505,7 @@ export const PublicWarehousePortal: React.FC = () => {
 
             <button
               type="button"
-              className="ios-round-btn"
+              className="ios-round-btn jwh-icon-btn"
               onClick={() => {
                 firePortalTaptic('toggle');
                 setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
@@ -541,43 +537,41 @@ export const PublicWarehousePortal: React.FC = () => {
 
             <button
               type="button"
-              className="dh-btn dh-btn-primary"
-              onClick={() => void handleCopyLink(pinnedPersonId)}
-              style={{ minBlockSize: '40px', paddingInline: '0.85rem' }}
+              className="dh-btn dh-btn-primary jwh-share-btn"
+              aria-label="Salin Link Portal Jadwal WH"
+              onClick={() => void handleCopyLink(null)}
             >
-              Salin Link
+              <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path
+                  d="M11.8 8.2L8.2 11.8M7.1 10.6L5.8 11.9a2.8 2.8 0 0 0 4 4l1.3-1.3M12.9 9.4l1.3-1.3a2.8 2.8 0 0 0-4-4L8.9 5.4"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span className="jwh-share-btn-label">Salin Link</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Hero Split: Live Shift Bertugas Sekarang + Pin Jadwal Saya */}
-      <section className="jwh-hero-grid" aria-label="Ringkasan shift gudang saat ini">
+      {/* Hero Split: Live Shift Gudang + Ringkasan Grup Universal (A-D) */}
+      <section className="jwh-hero-grid" aria-label="Ringkasan shift dan grup gudang">
         {/* Card A: Live Shift Bertugas Sekarang */}
-        <article className="jwh-live-hero">
-          <div>
-            <div className="jwh-live-head">
-              <div>
-                <span className="jwh-live-kicker">
-                  <span className="jwh-live-dot" aria-hidden="true" />
-                  <span>Berlangsung Saat Ini (WIB)</span>
-                </span>
-                <h1 className="jwh-live-title">{activeDutyMeta.title}</h1>
-                <p className="jwh-live-sub">
-                  {activeDuty.timeRange} · {formatDateIdLong(selectedDate)}
-                </p>
-              </div>
-              <span
-                className="jwh-shift-badge badge-neutral"
-                style={{
-                  background: 'rgba(9, 13, 26, 0.45)',
-                  color: '#FFFFFF',
-                  borderColor: 'rgba(255, 255, 255, 0.35)',
-                }}
-              >
-                {dataset.label}
+        <article className="jwh-live-hero jwh-hero-enter" style={{ '--enter-idx': 0 } as React.CSSProperties}>
+          <div className="jwh-live-head">
+            <div style={{ minInlineSize: 0 }}>
+              <span className="jwh-live-kicker">
+                <span className="jwh-live-dot" aria-hidden="true" />
+                <span>Shift Gudang Aktif (WIB)</span>
               </span>
+              <h1 className="jwh-live-title">{activeDutyMeta.title}</h1>
+              <p className="jwh-live-sub">
+                {activeDuty.timeRange} · {formatDateIdLong(selectedDate)}
+              </p>
             </div>
+            <span className="jwh-period-pill">{dataset.label}</span>
           </div>
 
           <div className="jwh-progress-wrap">
@@ -613,8 +607,7 @@ export const PublicWarehousePortal: React.FC = () => {
                   aria-pressed={selected}
                   onClick={() => {
                     firePortalTaptic('tap');
-                    runPortalViewTransition(() => {
-                      setActiveTab('daftar');
+                    switchTab('daftar', () => {
                       setShiftFilter((prev) => (prev === tile.filter ? 'ALL' : tile.filter));
                     });
                   }}
@@ -627,213 +620,76 @@ export const PublicWarehousePortal: React.FC = () => {
           </div>
         </article>
 
-        {/* Card B: Jadwal Saya Personal Pin */}
-        <article className="jwh-my-card" aria-label="Kartu Jadwal Saya">
-          {spotlightModel ? (
-            <>
-              <div className="jwh-my-head">
-                <div style={{ minInlineSize: 0 }}>
-                  <span
-                    style={{
-                      fontSize: '0.74rem',
-                      fontWeight: 760,
-                      color: 'var(--cobalt-tint-text)',
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.04em',
-                    }}
-                  >
-                    Jadwal Saya Tersemat
-                  </span>
-                  <h2
-                    style={{
-                      margin: '0.18rem 0 0',
-                      fontSize: '1.16rem',
-                      fontWeight: 820,
-                      lineHeight: 1.24,
-                    }}
-                  >
-                    {spotlightModel.person.name}
-                  </h2>
-                  <p style={{ margin: '0.16rem 0 0', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                    {spotlightModel.person.position} · {spotlightModel.person.warehouse} ·{' '}
-                    {spotlightModel.person.group}
-                  </p>
-                </div>
-
-                <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0 }}>
-                  <button
-                    type="button"
-                    className="dh-btn"
-                    style={{ minBlockSize: '38px', paddingInline: '0.72rem', fontSize: '0.78rem' }}
-                    onClick={() => {
-                      firePortalTaptic('tap');
-                      setShowPinPicker((v) => !v);
-                    }}
-                  >
-                    Ganti
-                  </button>
-                </div>
-              </div>
-
-              <div className="jwh-my-metrics">
-                <div className="jwh-my-metric-box">
-                  <span className="jwh-my-metric-label">Hari Ini</span>
-                  <span className="jwh-my-metric-val">
-                    {getShiftMeta(spotlightModel.todayCode).title}
-                  </span>
-                </div>
-                <div className="jwh-my-metric-box">
-                  <span className="jwh-my-metric-label">Besok</span>
-                  <span className="jwh-my-metric-val">
-                    {getShiftMeta(spotlightModel.tomorrowCode).title}
-                  </span>
-                </div>
-                <div className="jwh-my-metric-box">
-                  <span className="jwh-my-metric-label">Libur Berikutnya</span>
-                  <span className="jwh-my-metric-val">
-                    {spotlightModel.daysUntilOff === 0
-                      ? 'Hari Ini (OFF)'
-                      : spotlightModel.daysUntilOff !== null && spotlightModel.nextOffIso
-                        ? `${spotlightModel.daysUntilOff} hari (${formatDateIdShort(spotlightModel.nextOffIso)})`
-                        : 'Tidak tercatat'}
-                  </span>
-                </div>
-              </div>
-
-              <div>
-                <div className="jwh-mini-strip" aria-label="Pratinjau 7 hari jadwal tersemat">
-                  {spotlightModel.sevenDayStrip.map((slot) => (
-                    <button
-                      key={slot.dateIso}
-                      type="button"
-                      className="jwh-mini-slot"
-                      aria-current={selectedDate === slot.dateIso ? 'date' : undefined}
-                      onClick={() => {
-                        firePortalTaptic('tap');
-                        runPortalViewTransition(() => {
-                          setActiveTab('daftar');
-                          setSelectedDate(clampPublicDatasetDate(dataset, slot.dateIso));
-                        });
-                      }}
-                    >
-                      <span className="jwh-mini-slot-day">{slot.dow}</span>
-                      <span className="jwh-mini-slot-num">{slot.dayNum}</span>
-                      <span
-                        className={`jwh-shift-badge ${getBadgeClassForShift(slot.code)}`}
-                        style={{ padding: '0.1rem 0.36rem', fontSize: '0.68rem' }}
-                      >
-                        {formatCompactShiftTag(slot.code)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
-                <button
-                  type="button"
-                  className="dh-btn dh-btn-primary"
-                  disabled={pngGenerating}
-                  onClick={() =>
-                    void handleGeneratePng(spotlightModel.person, spotlightModel.focusIso, true)
-                  }
-                >
-                  {pngGenerating ? 'Membuat PNG...' : 'Unduh Kartu 7 Hari (PNG)'}
-                </button>
-                <button
-                  type="button"
-                  className="dh-btn"
-                  onClick={() => openDetailForPerson(spotlightModel.person)}
-                >
-                  Lihat Detail Lengkap
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <div>
-                <span
-                  style={{
-                    fontSize: '0.74rem',
-                    fontWeight: 760,
-                    color: 'var(--cobalt-tint-text)',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.04em',
-                  }}
-                >
-                  Pin Nama Pribadi
-                </span>
-                <h2 style={{ margin: '0.22rem 0 0', fontSize: '1.15rem', fontWeight: 820 }}>
-                  Pantau Jadwal Anda Sekali Buka
-                </h2>
-                <p style={{ margin: '0.32rem 0 0', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-                  Sematkan nama Anda agar shift hari ini, besok, hitung mundur hari libur, dan unduh kartu PNG 7 hari langsung tampil di sini tanpa login.
-                </p>
-              </div>
-
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.48rem' }}>
-                <button
-                  type="button"
-                  className="dh-btn dh-btn-primary"
-                  onClick={() => {
-                    firePortalTaptic('tap');
-                    setShowPinPicker((v) => !v);
-                  }}
-                >
-                  {showPinPicker ? 'Tutup Pemilih Nama' : 'Pilih Nama Saya'}
-                </button>
-              </div>
-            </>
-          )}
-
-          {showPinPicker ? (
-            <div
-              style={{
-                paddingTop: '0.65rem',
-                borderTop: '1px solid var(--border-subtle)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '0.5rem',
-              }}
-            >
-              <input
-                type="search"
-                value={pinPickerQuery}
-                onChange={(e) => setPinPickerQuery(e.target.value)}
-                placeholder="Ketik nama atau grup Anda (contoh: Group C)..."
-                aria-label="Cari nama untuk disematkan"
-                className="dh-input"
-              />
-              <div
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  gap: '0.38rem',
-                  maxBlockSize: '150px',
-                  overflowY: 'auto',
+        {/* Card B: Universal Group A-D Daily Summary */}
+        <article
+          className="jwh-group-overview-card jwh-hero-enter"
+          style={{ '--enter-idx': 1 } as React.CSSProperties}
+          aria-label="Ringkasan jadwal Group A sampai D"
+        >
+          <div className="jwh-group-overview-head">
+            <div style={{ minInlineSize: 0 }}>
+              <span className="jwh-overview-kicker">Ringkasan Grup · Universal</span>
+              <h2 className="jwh-overview-title">Pola Group A - D</h2>
+              <p className="jwh-overview-sub">
+                Ketuk kartu grup untuk menyaring daftar {formatDateIdShort(selectedDate)}.
+              </p>
+            </div>
+            {groupFilter !== 'ALL' ? (
+              <button
+                type="button"
+                className="jwh-filter-pill jwh-reset-group-btn"
+                onClick={() => {
+                  firePortalTaptic('tap');
+                  runPortalViewTransition(() => setGroupFilter('ALL'));
                 }}
               >
-                {pinCandidates.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="jwh-filter-pill"
-                    aria-pressed={pinnedPersonId === p.id}
-                    onClick={() => handleTogglePinPerson(p)}
-                    style={{ minBlockSize: '36px', fontSize: '0.76rem' }}
-                  >
-                    <span>{p.name}</span>
-                    <span style={{ opacity: 0.72 }}>{p.group}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
+                Reset Grup
+              </button>
+            ) : null}
+          </div>
+
+          <div className="jwh-group-grid" role="group" aria-label="Pilih grup untuk memfilter jadwal">
+            {dailyGroups.map((item, idx) => {
+              const isSelected = groupFilter === item.group;
+              return (
+                <button
+                  key={item.group}
+                  type="button"
+                  className="jwh-group-tile"
+                  aria-pressed={isSelected}
+                  style={{ '--tile-idx': idx } as React.CSSProperties}
+                  onClick={() => handleSelectGroupTile(item.group)}
+                >
+                  <div className="jwh-group-tile-top">
+                    <span className="jwh-group-tile-name">{item.group}</span>
+                    <span className="jwh-group-tile-count">{item.memberCount} org</span>
+                  </div>
+                  <div className="jwh-group-tile-body">
+                    <span className={`jwh-shift-badge ${getBadgeClassForShift(item.todayCode)}`}>
+                      {formatCompactShiftTag(item.todayCode)}
+                    </span>
+                    <span className="jwh-group-tile-next">
+                      Besok: {formatCompactShiftTag(item.tomorrowCode)}
+                    </span>
+                  </div>
+                  {item.overrideCount > 0 ? (
+                    <span className="jwh-group-override-note">
+                      {item.overrideCount} penyesuaian
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
         </article>
       </section>
 
       {/* iOS 27 Sliding Segmented Control */}
-      <nav aria-label="Mode tampilan portal jadwal warehouse">
+      <nav
+        aria-label="Mode tampilan portal jadwal warehouse"
+        className="jwh-hero-enter"
+        style={{ '--enter-idx': 2 } as React.CSSProperties}
+      >
         <div
           role="tablist"
           aria-label="Pilih mode tampilan jadwal warehouse"
@@ -841,71 +697,94 @@ export const PublicWarehousePortal: React.FC = () => {
           style={{ '--seg-idx': activeTabIndex } as React.CSSProperties}
         >
           <span className="jwh-seg-thumb" aria-hidden="true" />
-          {(
-            [
-              { id: 'daftar' as PortalTab, label: 'Daftar Harian' },
-              { id: 'matriks' as PortalTab, label: 'Matriks Grup' },
-              { id: 'bareng' as PortalTab, label: 'Cek Bareng' },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === tab.id}
-              className="jwh-seg-btn"
-              onClick={() => {
-                firePortalTaptic('tap');
-                runPortalViewTransition(() => setActiveTab(tab.id));
-              }}
-            >
-              <span>{tab.label}</span>
-            </button>
-          ))}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'daftar'}
+            className="jwh-seg-btn"
+            onClick={() => switchTab('daftar')}
+          >
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path
+                d="M6.5 5.5H16M6.5 10H16M6.5 14.5H16M3.5 5.5H3.6M3.5 10H3.6M3.5 14.5H3.6"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+              />
+            </svg>
+            <span>Daftar Harian</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'matriks'}
+            className="jwh-seg-btn"
+            onClick={() => switchTab('matriks')}
+          >
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <rect x="3" y="3.5" width="14" height="13" rx="2.5" stroke="currentColor" strokeWidth="1.7" />
+              <path d="M3 8H17M8.5 8V16.5M13 8V16.5" stroke="currentColor" strokeWidth="1.5" />
+            </svg>
+            <span>Matriks Grup</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'bareng'}
+            className="jwh-seg-btn"
+            onClick={() => switchTab('bareng')}
+          >
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="7.5" cy="7" r="2.6" stroke="currentColor" strokeWidth="1.7" />
+              <circle cx="13.2" cy="7.8" r="2.1" stroke="currentColor" strokeWidth="1.6" />
+              <path
+                d="M3.2 15.8C3.6 13.2 5.3 11.7 7.5 11.7C9.7 11.7 11.4 13.2 11.8 15.8M12.2 12.3C14.1 12.3 15.7 13.4 16.5 15.4"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+              />
+            </svg>
+            <span>Cek Bareng</span>
+          </button>
         </div>
       </nav>
 
       {/* TAB 1: DAFTAR HARIAN */}
       {activeTab === 'daftar' ? (
-        <section role="tabpanel" aria-label="Daftar Shift Harian Personel" className="jwh-panel">
+        <section
+          role="tabpanel"
+          aria-label="Daftar Shift Harian Personel"
+          className="jwh-panel"
+          data-dir={tabDirection}
+        >
           <div className="jwh-surface-card">
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '0.6rem',
-                flexWrap: 'wrap',
-              }}
-            >
-              <div>
-                <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 800 }}>
-                  {formatDateIdLong(selectedDate)}
-                </h2>
-                <p style={{ margin: '0.12rem 0 0', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+            <div className="jwh-section-head">
+              <div style={{ minInlineSize: 0 }}>
+                <h2 className="jwh-section-title">{formatDateIdLong(selectedDate)}</h2>
+                <p className="jwh-section-sub">
                   Menampilkan {filteredRoster.length} dari {dataset.people.length} personel gudang
                   {groupFilter !== 'ALL' ? ` · ${groupFilter}` : ''}
                 </p>
               </div>
-              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <div className="jwh-head-actions">
                 {groupFilter !== 'ALL' ? (
                   <button
                     type="button"
-                    className="dh-btn"
-                    style={{ minBlockSize: '38px', fontSize: '0.78rem' }}
+                    className="dh-btn jwh-compact-btn"
                     onClick={() => {
                       firePortalTaptic('tap');
                       runPortalViewTransition(() => setGroupFilter('ALL'));
                     }}
                   >
-                    Semua Grup ({groupFilter}) ×
+                    Semua Grup ({groupFilter})
                   </button>
                 ) : null}
                 {!isViewingToday ? (
                   <button
                     type="button"
-                    className="dh-btn dh-btn-primary"
-                    style={{ minBlockSize: '38px', fontSize: '0.78rem' }}
+                    className="dh-btn dh-btn-primary jwh-compact-btn"
                     onClick={() => {
                       firePortalTaptic('tap');
                       runPortalViewTransition(() => setSelectedDate(clampedTodayIso));
@@ -928,7 +807,6 @@ export const PublicWarehousePortal: React.FC = () => {
                 const chip = formatDateChip(iso);
                 const selected = iso === selectedDate;
                 const isToday = iso === clampedTodayIso;
-                const myCode = pinnedPerson ? resolvePublicPersonShift(pinnedPerson, iso) : '';
                 return (
                   <button
                     key={iso}
@@ -936,7 +814,7 @@ export const PublicWarehousePortal: React.FC = () => {
                     data-date={iso}
                     className="jwh-date-chip"
                     aria-pressed={selected}
-                    aria-label={`${formatDateIdLong(iso)}${myCode ? `, jadwal tersemat Shift ${myCode}` : ''}`}
+                    aria-label={formatDateIdLong(iso)}
                     onClick={() => {
                       firePortalTaptic('tap');
                       runPortalViewTransition(() => setSelectedDate(iso));
@@ -944,9 +822,7 @@ export const PublicWarehousePortal: React.FC = () => {
                   >
                     <span className="jwh-date-chip-dow">{chip.dow}</span>
                     <span className="jwh-date-chip-day">{chip.dayNum}</span>
-                    <span className="jwh-date-chip-month">
-                      {myCode ? formatCompactShiftTag(myCode) : chip.monthShort}
-                    </span>
+                    <span className="jwh-date-chip-month">{chip.monthShort}</span>
                     {isToday ? <span className="jwh-date-chip-dot" aria-hidden="true" /> : null}
                   </button>
                 );
@@ -975,7 +851,7 @@ export const PublicWarehousePortal: React.FC = () => {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nama rekan, Group A-H, Admin WH, Checker, atau Picker..."
+                placeholder="Cari nama, Group A-D, atau posisi..."
                 aria-label="Cari personel gudang"
                 className="jwh-search-input"
               />
@@ -1058,7 +934,7 @@ export const PublicWarehousePortal: React.FC = () => {
           {filteredRoster.length === 0 ? (
             <div className="jwh-surface-card" role="status">
               <strong>Tidak ada personel yang cocok</strong>
-              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+              <p className="jwh-section-sub">
                 Coba ubah kata kunci pencarian atau pilih filter shift lain.
               </p>
               <div>
@@ -1066,6 +942,7 @@ export const PublicWarehousePortal: React.FC = () => {
                   type="button"
                   className="dh-btn dh-btn-primary"
                   onClick={() => {
+                    firePortalTaptic('tap');
                     setSearchQuery('');
                     setGroupFilter('ALL');
                     setWarehouseTab('SEMUA');
@@ -1079,14 +956,13 @@ export const PublicWarehousePortal: React.FC = () => {
           ) : (
             <div className="jwh-roster-grid">
               {filteredRoster.map((entry, idx) => {
-                const { person, code, tomorrowCode, isPinned } = entry;
+                const { person, code, tomorrowCode } = entry;
                 const meta = getShiftMeta(code);
                 const tMeta = getShiftMeta(tomorrowCode);
                 return (
                   <article
                     key={person.id}
                     className="jwh-person-card"
-                    data-pinned={isPinned ? 'true' : undefined}
                     data-stagger={idx < 24 ? 'true' : undefined}
                     style={
                       {
@@ -1097,50 +973,40 @@ export const PublicWarehousePortal: React.FC = () => {
                       } as React.CSSProperties
                     }
                   >
-                    <div className="jwh-person-top">
-                      <button
-                        type="button"
-                        className="jwh-person-trigger"
-                        onClick={() => openDetailForPerson(person)}
-                      >
-                        <span className="jwh-person-name">{person.name}</span>
-                        <span className="jwh-person-meta">
-                          {person.position} · {person.warehouse} · {person.group}
+                    <button
+                      type="button"
+                      className="jwh-person-trigger"
+                      onClick={() => openDetailForPerson(person)}
+                    >
+                      <div className="jwh-person-top">
+                        <div className="jwh-person-copy">
+                          <span className="jwh-person-name">{person.name}</span>
+                          <span className="jwh-person-meta">
+                            {person.position} · {person.warehouse} · {person.group}
+                          </span>
+                        </div>
+                        <span className="jwh-person-chevron" aria-hidden="true">
+                          <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                            <path
+                              d="M7.5 5L12.5 10L7.5 15"
+                              stroke="currentColor"
+                              strokeWidth="1.9"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
                         </span>
-                      </button>
+                      </div>
 
-                      <button
-                        type="button"
-                        className="jwh-pin-btn"
-                        aria-pressed={isPinned}
-                        aria-label={
-                          isPinned
-                            ? `Lepas pin ${person.name}`
-                            : `Pin ${person.name} sebagai Jadwal Saya`
-                        }
-                        title={isPinned ? 'Tersemat sebagai Jadwal Saya' : 'Pin Jadwal Saya'}
-                        onClick={() => handleTogglePinPerson(person)}
-                      >
-                        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                          <path
-                            d="M10 2.5L12.3 7.2L17.5 7.9L13.7 11.6L14.6 16.8L10 14.3L5.4 16.8L6.3 11.6L2.5 7.9L7.7 7.2L10 2.5Z"
-                            fill={isPinned ? 'currentColor' : 'none'}
-                            stroke="currentColor"
-                            strokeWidth="1.6"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </button>
-                    </div>
-
-                    <div className="jwh-person-bottom">
-                      <span className={`jwh-shift-badge ${getBadgeClassForShift(code)}`}>
-                        {code === 'OFF' || !meta.shortLabel || meta.title.includes(`(${meta.shortLabel})`)
-                          ? meta.title
-                          : `${meta.title} (${meta.shortLabel})`}
-                      </span>
-                      <span className="jwh-tomorrow-note">Besok: {tMeta.shortLabel || '-'}</span>
-                    </div>
+                      <div className="jwh-person-bottom">
+                        <span className={`jwh-shift-badge ${getBadgeClassForShift(code)}`}>
+                          {code === 'OFF' || !meta.shortLabel || meta.title.includes(`(${meta.shortLabel})`)
+                            ? meta.title
+                            : `${meta.title} (${meta.shortLabel})`}
+                        </span>
+                        <span className="jwh-tomorrow-note">Besok: {tMeta.shortLabel || '-'}</span>
+                      </div>
+                    </button>
                   </article>
                 );
               })}
@@ -1151,38 +1017,31 @@ export const PublicWarehousePortal: React.FC = () => {
 
       {/* TAB 2: MATRIKS GRUP 10 HARI */}
       {activeTab === 'matriks' ? (
-        <section role="tabpanel" aria-label="Matriks Grup 10 Hari WH-A dan WH-CE" className="jwh-panel">
+        <section
+          role="tabpanel"
+          aria-label="Matriks Grup 10 Hari WH-A dan WH-CE"
+          className="jwh-panel"
+          data-dir={tabDirection}
+        >
           <div className="jwh-surface-card">
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '0.6rem',
-                flexWrap: 'wrap',
-              }}
-            >
-              <div>
-                <h2 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 800 }}>
-                  Matriks Pola Grup 10 Hari
-                </h2>
-                <p style={{ margin: '0.14rem 0 0', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                  Ketuk baris grup untuk melihat daftar anggotanya. Titik kuning menandakan ada penyesuaian shift individu.
+            <div className="jwh-section-head">
+              <div style={{ minInlineSize: 0 }}>
+                <h2 className="jwh-section-title">Matriks Pola Grup 10 Hari</h2>
+                <p className="jwh-section-sub">
+                  Ketuk baris atau sel grup untuk melihat anggotanya. Titik kuning menandakan ada penyesuaian shift individu.
                 </p>
               </div>
-              <div style={{ display: 'flex', gap: '0.42rem', flexWrap: 'wrap' }}>
+              <div className="jwh-head-actions">
                 <button
                   type="button"
-                  className="dh-btn"
-                  style={{ minBlockSize: '38px', fontSize: '0.78rem' }}
+                  className="dh-btn jwh-compact-btn"
                   onClick={() => stepMatrixWindow(-5)}
                 >
                   &lt; Sebelumnya
                 </button>
                 <button
                   type="button"
-                  className="dh-btn"
-                  style={{ minBlockSize: '38px', fontSize: '0.78rem' }}
+                  className="dh-btn jwh-compact-btn"
                   onClick={() => {
                     firePortalTaptic('tap');
                     setMatrixStartIso(clampedTodayIso);
@@ -1192,8 +1051,7 @@ export const PublicWarehousePortal: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  className="dh-btn"
-                  style={{ minBlockSize: '38px', fontSize: '0.78rem' }}
+                  className="dh-btn jwh-compact-btn"
                   onClick={() => stepMatrixWindow(5)}
                 >
                   Berikutnya &gt;
@@ -1207,10 +1065,8 @@ export const PublicWarehousePortal: React.FC = () => {
                 { title: 'Gudang WH-CE (Group A - D)', warehouse: 'WH-CE' as const, rows: groupMatrix.whCe },
               ] as const
             ).map((section) => (
-              <div key={section.warehouse} style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                <h3 style={{ margin: '0.2rem 0 0', fontSize: '0.9rem', fontWeight: 780 }}>
-                  {section.title}
-                </h3>
+              <div key={section.warehouse} className="jwh-matrix-section">
+                <h3 className="jwh-matrix-heading">{section.title}</h3>
                 <div className="jwh-matrix-wrap">
                   <table className="jwh-matrix-table">
                     <thead>
@@ -1239,17 +1095,15 @@ export const PublicWarehousePortal: React.FC = () => {
                               type="button"
                               className="jwh-matrix-row-btn"
                               onClick={() => {
-                                firePortalTaptic('tap');
-                                runPortalViewTransition(() => {
+                                switchTab('daftar', () => {
                                   setWarehouseTab(section.warehouse);
                                   setGroupFilter(row.group);
                                   setShiftFilter('ALL');
-                                  setActiveTab('daftar');
                                 });
                               }}
                             >
-                              <strong style={{ fontSize: '0.82rem' }}>{row.group}</strong>
-                              <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                              <strong className="jwh-matrix-row-name">{row.group}</strong>
+                              <span className="jwh-matrix-row-count">
                                 {row.memberCount} personel
                               </span>
                             </button>
@@ -1259,16 +1113,13 @@ export const PublicWarehousePortal: React.FC = () => {
                               <button
                                 type="button"
                                 className={`jwh-matrix-cell-badge ${getBadgeClassForShift(cell.dominantCode)}`}
-                                style={{ borderStyle: 'solid', cursor: 'pointer' }}
                                 aria-label={`${row.group} tanggal ${formatDateIdShort(cell.dateIso)}: ${getShiftMeta(cell.dominantCode).title}${cell.overrideCount > 0 ? `, ${cell.overrideCount} penyesuaian individu` : ''}`}
                                 onClick={() => {
-                                  firePortalTaptic('tap');
-                                  runPortalViewTransition(() => {
+                                  switchTab('daftar', () => {
                                     setSelectedDate(cell.dateIso);
                                     setWarehouseTab(section.warehouse);
                                     setGroupFilter(row.group);
                                     setShiftFilter('ALL');
-                                    setActiveTab('daftar');
                                   });
                                 }}
                               >
@@ -1295,21 +1146,24 @@ export const PublicWarehousePortal: React.FC = () => {
 
       {/* TAB 3: CEK LIBUR & SHIFT BARENG */}
       {activeTab === 'bareng' ? (
-        <section role="tabpanel" aria-label="Cek Libur dan Shift Bareng" className="jwh-panel">
+        <section
+          role="tabpanel"
+          aria-label="Cek Libur dan Shift Bareng"
+          className="jwh-panel"
+          data-dir={tabDirection}
+        >
           <div className="jwh-overlap-grid">
             <div className="jwh-surface-card">
               <div>
-                <h2 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 800 }}>
-                  Pilih 2 sampai 4 Rekan Gudang
-                </h2>
-                <p style={{ margin: '0.14rem 0 0', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                <h2 className="jwh-section-title">Pilih 2 sampai 4 Rekan Gudang</h2>
+                <p className="jwh-section-sub">
                   Temukan tanggal libur bersama atau jadwal satu shift yang cocok di antara tim WH-A, WH-CE, maupun SPV.
                 </p>
               </div>
 
               <div className="jwh-selected-chips" aria-label="Personel terpilih">
                 {overlapPeople.length === 0 ? (
-                  <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                  <span className="jwh-section-sub">
                     Belum ada personel dipilih. Ketuk nama di bawah untuk menambahkan.
                   </span>
                 ) : (
@@ -1335,12 +1189,12 @@ export const PublicWarehousePortal: React.FC = () => {
                 type="search"
                 value={overlapSearch}
                 onChange={(e) => setOverlapSearch(e.target.value)}
-                placeholder="Tambah personel (ketik nama atau Group A-H)..."
+                placeholder="Cari nama atau Group A-D..."
                 aria-label="Cari personel untuk dicocokkan"
                 className="dh-input"
               />
 
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.38rem' }}>
+              <div className="jwh-candidate-wrap">
                 {overlapSearchCandidates.map((p) => (
                   <button
                     key={p.id}
@@ -1360,19 +1214,9 @@ export const PublicWarehousePortal: React.FC = () => {
             </div>
 
             <div className="jwh-surface-card">
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '0.5rem',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <h2 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 800 }}>
-                  Hasil Kecocokan Tanggal
-                </h2>
-                <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+              <div className="jwh-section-head">
+                <h2 className="jwh-section-title">Hasil Kecocokan Tanggal</h2>
+                <div className="jwh-head-actions">
                   {(
                     [
                       { id: 'same_off' as OverlapMode, label: 'Libur Bareng (OFF)' },
@@ -1396,27 +1240,24 @@ export const PublicWarehousePortal: React.FC = () => {
               </div>
 
               {overlapIds.length < 2 ? (
-                <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                <p className="jwh-section-sub">
                   Pilih minimal 2 personel untuk menghitung kecocokan tanggal pada periode aktif.
                 </p>
               ) : overlapMatches.length === 0 ? (
-                <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
+                <p className="jwh-section-sub">
                   Belum ditemukan tanggal yang sama pada periode {dataset.label}.
                 </p>
               ) : (
                 <>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                  <div className="jwh-candidate-wrap">
                     {overlapMatches.map((match) => (
                       <button
                         key={match.isoDate}
                         type="button"
-                        className={`jwh-shift-badge ${getBadgeClassForShift(match.code)}`}
-                        style={{ cursor: 'pointer', minBlockSize: '36px' }}
+                        className={`jwh-shift-badge jwh-overlap-badge ${getBadgeClassForShift(match.code)}`}
                         onClick={() => {
-                          firePortalTaptic('tap');
-                          runPortalViewTransition(() => {
+                          switchTab('daftar', () => {
                             setSelectedDate(match.isoDate);
-                            setActiveTab('daftar');
                           });
                         }}
                       >
@@ -1454,25 +1295,44 @@ export const PublicWarehousePortal: React.FC = () => {
         </section>
       ) : null}
 
-      {/* Editorial Footer */}
-      <footer className="jwh-footer-bar">
-        <div>
-          <div className="jwh-footer-sig">
-            Portal Jadwal WH Linc Group · Dirancang &amp; Dibangun oleh Ditya
+      {/* Universal Creator Footer */}
+      <footer
+        className="jwh-footer-bar jwh-hero-enter"
+        style={{ '--enter-idx': 3 } as React.CSSProperties}
+      >
+        <div className="jwh-footer-meta">
+          <div className="jwh-footer-sig">Portal Jadwal WH · Linc Group</div>
+          <div className="jwh-footer-note">
+            Jadwal universal untuk seluruh personel WH-A, WH-CE, SPV, dan Leader.
           </div>
-          <div>
-            Data baca-saja untuk seluruh personel WH-A, WH-CE, SPV, dan Leader.
+          <div className="jwh-footer-creator">
+            Dibuat oleh <strong>{CREATOR_NAME}</strong>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-          <a
-            href="/"
-            className="dh-btn"
-            style={{ minBlockSize: '38px', fontSize: '0.78rem', textDecoration: 'none' }}
+        <a
+          href={CREATOR_PORTFOLIO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="jwh-porto-link"
+        >
+          <span>Portofolio · portogilar.vercel.app</span>
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 20 20"
+            fill="none"
+            className="jwh-porto-arrow"
+            aria-hidden="true"
           >
-            Ditya Hub
-          </a>
-        </div>
+            <path
+              d="M6 14L14 6M14 6H7.5M14 6V12.5"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </a>
       </footer>
 
       {/* Public Person Detail Dialog */}
@@ -1487,23 +1347,14 @@ export const PublicWarehousePortal: React.FC = () => {
         }
       >
         {detailPerson ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+          <div className="jwh-detail-stack">
+            <div className="jwh-head-actions">
               <button
                 type="button"
-                className={`dh-btn ${pinnedPersonId === detailPerson.id ? 'dh-btn-primary' : ''}`}
-                onClick={() => handleTogglePinPerson(detailPerson)}
-              >
-                {pinnedPersonId === detailPerson.id
-                  ? 'Tersemat di Jadwal Saya'
-                  : 'Pin sebagai Jadwal Saya'}
-              </button>
-              <button
-                type="button"
-                className="dh-btn"
+                className="dh-btn dh-btn-primary"
                 onClick={() => void handleCopyLink(detailPerson.id)}
               >
-                Salin Link Jadwal
+                Salin Link Personel
               </button>
               <button
                 type="button"
@@ -1516,23 +1367,13 @@ export const PublicWarehousePortal: React.FC = () => {
             </div>
 
             {detailPng ? (
-              <div
-                style={{
-                  padding: '0.7rem',
-                  borderRadius: '16px',
-                  background: 'var(--bg-raised)',
-                  border: '1px solid var(--border-subtle)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '0.55rem',
-                }}
-              >
+              <div className="jwh-png-preview-box">
                 <img
                   src={detailPng.dataUrl}
                   alt={`Kartu jadwal 7 hari ${detailPerson.name}`}
-                  style={{ borderRadius: '12px', maxBlockSize: '300px', objectFit: 'contain' }}
+                  className="jwh-png-preview-img"
                 />
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                <div className="jwh-head-actions">
                   <button
                     type="button"
                     className="dh-btn dh-btn-primary"
@@ -1547,74 +1388,44 @@ export const PublicWarehousePortal: React.FC = () => {
             {(() => {
               const summary = buildPersonSpotlightModel(dataset, detailPerson, selectedDate).periodStats;
               return (
-                <div className="jwh-my-metrics">
-                  <div className="jwh-my-metric-box">
-                    <span className="jwh-my-metric-label">Total Shift 1 / 2 / 3</span>
-                    <span className="jwh-my-metric-val">
+                <div className="jwh-detail-metrics">
+                  <div className="jwh-detail-metric-box">
+                    <span className="jwh-detail-metric-label">Shift 1 / 2 / 3</span>
+                    <span className="jwh-detail-metric-val">
                       {summary.s1} · {summary.s2} · {summary.s3}
                     </span>
                   </div>
-                  <div className="jwh-my-metric-box">
-                    <span className="jwh-my-metric-label">Hari Masuk</span>
-                    <span className="jwh-my-metric-val">{summary.workDays} hari</span>
+                  <div className="jwh-detail-metric-box">
+                    <span className="jwh-detail-metric-label">Hari Masuk</span>
+                    <span className="jwh-detail-metric-val">{summary.workDays} hari</span>
                   </div>
-                  <div className="jwh-my-metric-box">
-                    <span className="jwh-my-metric-label">Total Libur OFF</span>
-                    <span className="jwh-my-metric-val">{summary.offDays} hari</span>
+                  <div className="jwh-detail-metric-box">
+                    <span className="jwh-detail-metric-label">Total Libur OFF</span>
+                    <span className="jwh-detail-metric-val">{summary.offDays} hari</span>
                   </div>
                 </div>
               );
             })()}
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))',
-                gap: '0.42rem',
-              }}
-            >
+            <div className="jwh-detail-cal-grid">
               {dataset.dates.map((iso) => {
                 const code = resolvePublicPersonShift(detailPerson, iso);
-                const myCode =
-                  pinnedPerson && pinnedPerson.id !== detailPerson.id
-                    ? resolvePublicPersonShift(pinnedPerson, iso)
-                    : '';
                 const isSelected = iso === selectedDate;
                 return (
                   <button
                     key={iso}
                     type="button"
+                    className="jwh-detail-cal-cell"
+                    aria-pressed={isSelected}
                     onClick={() => {
                       firePortalTaptic('tap');
                       setSelectedDate(iso);
                     }}
-                    style={{
-                      padding: '0.45rem 0.55rem',
-                      borderRadius: '12px',
-                      border: isSelected
-                        ? '2px solid var(--cobalt-solid)'
-                        : '1px solid var(--border-subtle)',
-                      background: isSelected ? 'var(--cobalt-tint-bg)' : 'var(--bg-raised)',
-                      color: 'var(--text-primary)',
-                      fontFamily: 'inherit',
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '0.2rem',
-                    }}
                   >
-                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
-                      {formatDateIdShort(iso)}
-                    </span>
+                    <span className="jwh-detail-cal-date">{formatDateIdShort(iso)}</span>
                     <span className={`jwh-shift-badge ${getBadgeClassForShift(code)}`}>
                       {formatCompactShiftTag(code)}
                     </span>
-                    {myCode ? (
-                      <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
-                        Saya: {formatCompactShiftTag(myCode)}
-                      </span>
-                    ) : null}
                   </button>
                 );
               })}

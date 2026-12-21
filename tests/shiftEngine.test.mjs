@@ -2914,15 +2914,27 @@ test('Public Warehouse Portal engine and route isolation protect private modules
     assert.equal(spotlight.nextOffIso, '2026-12-06');
     assert.equal(spotlight.daysUntilOff, 2);
 
-    // Static isolation checks: /jadwal-wh never touches private endpoints or private branding, and R-10 <= 2
+    const groupSummaryDec25 = engine.buildDailyGroupSummary(ds, '2026-12-25');
+    assert.equal(groupSummaryDec25.length, 4);
+    assert.equal(groupSummaryDec25.find((g) => g.group === 'Group A')?.todayCode, '1');
+    assert.equal(groupSummaryDec25.find((g) => g.group === 'Group B')?.todayCode, '2');
+    assert.equal(groupSummaryDec25.find((g) => g.group === 'Group C')?.todayCode, '3');
+    assert.equal(groupSummaryDec25.find((g) => g.group === 'Group D')?.todayCode, 'OFF');
+
+    // Static isolation checks: /jadwal-wh is universal, shows creator credit & portfolio, never leaks private modules, and R-10 <= 2
     const mainSrc = fs.readFileSync(path.join(root, 'src/main.tsx'), 'utf8');
     const portalSrc = fs.readFileSync(path.join(root, 'src/components/PublicWarehousePortal.tsx'), 'utf8');
     const cssSrc = fs.readFileSync(path.join(root, 'src/index.css'), 'utf8');
 
     assert.ok(mainSrc.includes('isPublicWarehouseRoute'));
     assert.ok(mainSrc.includes('PublicWarehousePortal'));
-    assert.ok(portalSrc.includes('Dirancang &amp; Dibangun oleh Ditya'));
-    for (const privateToken of [
+    assert.ok(portalSrc.includes('Gilar Wahiditya Eka Putra'));
+    assert.ok(portalSrc.includes('https://portogilar.vercel.app/'));
+    for (const forbiddenUniversalToken of [
+      'Jadwal Saya',
+      'Pilih Nama Saya',
+      'Pin Nama Pribadi',
+      'href="/"',
       '/api/privacy-lock',
       '/api/quran-sync',
       '/api/drop',
@@ -2930,7 +2942,11 @@ test('Public Warehouse Portal engine and route isolation protect private modules
       '/api/uptime',
       'lar-finance',
     ]) {
-      assert.equal(portalSrc.includes(privateToken), false, `Portal leaked private token: ${privateToken}`);
+      assert.equal(
+        portalSrc.includes(forbiddenUniversalToken),
+        false,
+        `Portal leaked private or personal token: ${forbiddenUniversalToken}`
+      );
     }
     const backdropMatches = cssSrc.match(/backdrop-filter\s*:/g) || [];
     // Total includes standard + -webkit- properties; ensure max 4 lines (2 rules) matching baseline

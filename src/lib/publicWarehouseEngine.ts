@@ -328,6 +328,63 @@ function buildGroupRows(
   });
 }
 
+export interface DailyGroupSummaryItem {
+  group: string;
+  memberCount: number;
+  todayCode: ShiftCode;
+  tomorrowCode: ShiftCode;
+  overrideCount: number;
+}
+
+function resolveDominantCode(members: PersonSchedule[], dateIso: string): {
+  dominantCode: ShiftCode;
+  overrideCount: number;
+} {
+  if (members.length === 0) {
+    return { dominantCode: '', overrideCount: 0 };
+  }
+  const tally = new Map<ShiftCode, number>();
+  for (const m of members) {
+    const c = resolvePublicPersonShift(m, dateIso);
+    tally.set(c, (tally.get(c) || 0) + 1);
+  }
+  let dominantCode: ShiftCode = '';
+  let maxCount = -1;
+  for (const [c, cnt] of tally.entries()) {
+    if (cnt > maxCount || (cnt === maxCount && c !== '' && dominantCode === '')) {
+      dominantCode = c;
+      maxCount = cnt;
+    }
+  }
+  let overrideCount = 0;
+  for (const m of members) {
+    const c = resolvePublicPersonShift(m, dateIso);
+    if (c && dominantCode && c !== dominantCode) {
+      overrideCount += 1;
+    }
+  }
+  return { dominantCode, overrideCount };
+}
+
+export function buildDailyGroupSummary(
+  dataset: ScheduleDataset,
+  dateIso: string
+): DailyGroupSummaryItem[] {
+  const tomorrowIso = addDaysIso(dateIso, 1);
+  return WH_A_GROUPS.map((group) => {
+    const members = dataset.people.filter((person) => person.group === group);
+    const today = resolveDominantCode(members, dateIso);
+    const tomorrow = resolveDominantCode(members, tomorrowIso);
+    return {
+      group,
+      memberCount: members.length,
+      todayCode: today.dominantCode,
+      tomorrowCode: tomorrow.dominantCode,
+      overrideCount: today.overrideCount,
+    };
+  });
+}
+
 export function buildWarehouseGroupMatrix(
   dataset: ScheduleDataset,
   startIso: string,
@@ -616,7 +673,7 @@ export async function renderPersonSevenDayPng(
   ctx.font = '600 21px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(
-    'Portal Jadwal WH Linc Group · ditya-hub.wahidityagilar6.workers.dev/jadwal-wh · Dirancang oleh Ditya',
+    'Portal Jadwal WH Linc Group · Dibuat oleh Gilar Wahiditya · portogilar.vercel.app',
     width / 2,
     height - 46
   );
