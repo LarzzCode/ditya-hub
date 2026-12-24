@@ -1026,6 +1026,12 @@ function addDaysUtcIso(isoDate, delta) {
   return dt.toISOString().slice(0, 10);
 }
 
+function getWibDayOfWeek(isoDate) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || ''))) return -1;
+  const [y, m, d] = String(isoDate).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
 export function getJakartaBriefingClock(nowMs = Date.now()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Jakarta',
@@ -1236,6 +1242,16 @@ export function determineDueTelegramNotifications({
   if (totalMinutes === 21 * 60) {
     due.push({
       type: 'finance_recap',
+      shiftCode: todayCode,
+      focusIso: todayIso,
+      weatherKind: null,
+    });
+  }
+
+  // 8. Sunday Wrapped Weekly Recap (Sunday 20:00 WIB)
+  if (getWibDayOfWeek(todayIso) === 0 && totalMinutes === 20 * 60) {
+    due.push({
+      type: 'weekly_wrapped',
       shiftCode: todayCode,
       focusIso: todayIso,
       weatherKind: null,
@@ -1558,6 +1574,24 @@ export function buildTelegramInlineKeyboard(kind, context = {}) {
     };
   }
 
+  if (kind === 'weekly_wrapped') {
+    const targetIso =
+      typeof context.dateIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(context.dateIso)
+        ? context.dateIso
+        : '';
+    const topRow = [
+      { text: 'Buka Ditya Hub', url: 'https://ditya-hub.wahidityagilar6.workers.dev' },
+      { text: 'Lar Finance', url: 'https://lar-finance.wahidityagilar6.workers.dev' },
+    ];
+    const rows = [topRow];
+    if (targetIso) {
+      rows.push([{ text: 'Refresh Wrapped', callback_data: `wrap:refresh:${targetIso}` }]);
+    }
+    return {
+      inline_keyboard: rows,
+    };
+  }
+
   return null;
 }
 
@@ -1569,6 +1603,7 @@ function getInlineMarkupForScheduledType(type, quranToday = {}, context = {}) {
   if (type === 'quran_morning') return buildTelegramInlineKeyboard('quran_morning');
   if (type === 'quran_night') return buildTelegramInlineKeyboard('quran_night', { quranToday });
   if (type === 'finance_recap') return buildTelegramInlineKeyboard('finance_recap', context);
+  if (type === 'weekly_wrapped') return buildTelegramInlineKeyboard('weekly_wrapped', context);
   return null;
 }
 
@@ -2073,6 +2108,290 @@ export function buildFinanceRecapTelegramHtml({
   return lines.join('\n');
 }
 
+export async function fetchWeeklyWrappedData(env, endIso, fetchImpl = fetch) {
+  const safeEndIso = /^\d{4}-\d{2}-\d{2}$/.test(String(endIso || ''))
+    ? String(endIso)
+    : getJakartaBriefingClock().todayIso;
+  const startIso = addDaysUtcIso(safeEndIso, -6);
+  const dates = [];
+  for (let i = -6; i <= 0; i += 1) {
+    dates.push(addDaysUtcIso(safeEndIso, i));
+  }
+
+  // 1. Finance 7-day rollup (Live Supabase REST preferred, KV snapshots fallback)
+  let financeSource = 'unconfigured';
+  let totalIncome = 0;
+  let totalExpense = 0;
+  let txCount = 0;
+  let latestBalance = null;
+  const categoryTotals = new Map();
+
+  if (env?.DITYA_SYNC_KV) {
+    try {
+      const balRec = await env.DITYA_SYNC_KV.get(FINANCE_DAILY_LATEST_BAL_KV_KEY, 'json');
+      if (balRec && typeof balRec.totalBalance === 'number' && Number.isFinite(balRec.totalBalance)) {
+        latestBalance = balRec.totalBalance;
+      }
+    } catch {
+      latestBalance = null;
+    }
+  }
+
+  const supabaseUrl = String(env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = String(env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const anonKey = String(env?.SUPABASE_ANON_KEY || '').trim();
+  const email = String(env?.SUPABASE_EMAIL || '').trim();
+  const password = String(env?.SUPABASE_PASSWORD || '').trim();
+  const userIdFilter = String(env?.SUPABASE_USER_ID || '').trim();
+
+  if (supabaseUrl.startsWith('https://') && (serviceKey || (anonKey && email && password))) {
+    try {
+      let apiKey = serviceKey;
+      let bearer = serviceKey;
+      if (!bearer) {
+        const authRes = await fetchImpl(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
+          method: 'POST',
+          headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password }),
+        });
+        if (!authRes.ok) throw new Error(`auth ${authRes.status}`);
+        const authJson = await authRes.json();
+        if (!authJson?.access_token) throw new Error('missing token');
+        apiKey = anonKey;
+        bearer = authJson.access_token;
+      }
+      const params = [
+        'select=id,amount,transaction_date,categories(name,type)',
+        `transaction_date=gte.${encodeURIComponent(startIso)}`,
+        `transaction_date=lte.${encodeURIComponent(safeEndIso)}`,
+      ];
+      if (userIdFilter) params.push(`user_id=eq.${encodeURIComponent(userIdFilter)}`);
+      const res = await fetchImpl(`${supabaseUrl}/rest/v1/transactions?${params.join('&')}`, {
+        method: 'GET',
+        headers: { apikey: apiKey, Authorization: `Bearer ${bearer}`, Accept: 'application/json' },
+      });
+      if (!res.ok) throw new Error(`rest ${res.status}`);
+      const rows = await res.json();
+      if (Array.isArray(rows)) {
+        financeSource = 'supabase_live';
+        for (const row of rows) {
+          const amount = Number(row?.amount || 0);
+          if (!Number.isFinite(amount) || amount <= 0) continue;
+          const catRel = Array.isArray(row?.categories) ? row.categories[0] : row?.categories;
+          const type = catRel?.type === 'income' ? 'income' : 'expense';
+          txCount += 1;
+          if (type === 'income') {
+            totalIncome += Math.round(amount);
+          } else {
+            const rounded = Math.round(amount);
+            totalExpense += rounded;
+            const catName = String(catRel?.name || '').trim() || 'Lainnya';
+            categoryTotals.set(catName, (categoryTotals.get(catName) || 0) + rounded);
+          }
+        }
+      }
+    } catch {
+      financeSource = 'unconfigured';
+    }
+  }
+
+  if (financeSource === 'unconfigured' && env?.DITYA_SYNC_KV) {
+    let foundAnySnapshot = false;
+    for (const dIso of dates) {
+      try {
+        const snap = await env.DITYA_SYNC_KV.get(`${FINANCE_DAILY_KV_PREFIX}${dIso}`, 'json');
+        if (!snap || typeof snap !== 'object') continue;
+        foundAnySnapshot = true;
+        if (typeof snap.totalBalance === 'number' && Number.isFinite(snap.totalBalance)) {
+          latestBalance = snap.totalBalance;
+        }
+        const snapItems = Array.isArray(snap.items) ? snap.items : [];
+        if (snapItems.length > 0) {
+          for (const it of snapItems) {
+            const amount = Math.round(Number(it?.amount || 0));
+            if (!Number.isFinite(amount) || amount <= 0) continue;
+            txCount += 1;
+            if (it.type === 'income') {
+              totalIncome += amount;
+            } else {
+              totalExpense += amount;
+              const catName = String(it?.category || '').trim() || 'Lainnya';
+              categoryTotals.set(catName, (categoryTotals.get(catName) || 0) + amount);
+            }
+          }
+        } else {
+          totalIncome += Math.max(0, Math.round(Number(snap.totalIncome || 0)));
+          totalExpense += Math.max(0, Math.round(Number(snap.totalExpense || 0)));
+        }
+      } catch {
+        // Ignore single day snapshot read failure
+      }
+    }
+    if (foundAnySnapshot) {
+      financeSource = 'kv_snapshot';
+    }
+  }
+
+  let topExpenseCategory = null;
+  for (const [name, amount] of categoryTotals.entries()) {
+    if (!topExpenseCategory || amount > topExpenseCategory.amount) {
+      topExpenseCategory = { name, amount };
+    }
+  }
+
+  // 2. Productivity 7-day rollup
+  let prodTotalChecks = 0;
+  let prodActiveDays = 0;
+  let prodTopHabit = null;
+  if (env?.DITYA_SYNC_KV) {
+    try {
+      const prodRaw = await env.DITYA_SYNC_KV.get(PRODUCTIVITY_KV_KEY, 'json');
+      const habits = Array.isArray(prodRaw?.habits)
+        ? prodRaw.habits
+        : DEFAULT_PRODUCTIVITY_HABITS_WORKER;
+      const habitTitleById = new Map(habits.map((h) => [String(h.id), String(h.title || h.id)]));
+      const completions =
+        prodRaw && typeof prodRaw.completions === 'object' ? prodRaw.completions : {};
+      const habitCounts = new Map();
+      for (const dIso of dates) {
+        const list = Array.isArray(completions[dIso]) ? completions[dIso] : [];
+        if (list.length > 0) prodActiveDays += 1;
+        for (const hId of list) {
+          const key = String(hId);
+          prodTotalChecks += 1;
+          habitCounts.set(key, (habitCounts.get(key) || 0) + 1);
+        }
+      }
+      for (const [hId, count] of habitCounts.entries()) {
+        if (!prodTopHabit || count > prodTopHabit.count) {
+          prodTopHabit = {
+            title: habitTitleById.get(hId) || hId,
+            count,
+          };
+        }
+      }
+    } catch {
+      // Leave productivity zeros if unreadable
+    }
+  }
+
+  // 3. AlQuran Wirid 7-day rollup (7 * 3 = 21 target checks)
+  let quranDone = 0;
+  let quranActiveDays = 0;
+  const quranTarget = 21;
+  if (env?.DITYA_SYNC_KV) {
+    try {
+      const quranState = await env.DITYA_SYNC_KV.get(KV_KEY, 'json');
+      const checks = quranState && typeof quranState.checks === 'object' ? quranState.checks : {};
+      for (const dIso of dates) {
+        const day = checks[dIso];
+        if (!day || typeof day !== 'object') continue;
+        let dayCount = 0;
+        for (const rId of VALID_ROUTINES) {
+          if (day[rId]) dayCount += 1;
+        }
+        quranDone += dayCount;
+        if (dayCount > 0) quranActiveDays += 1;
+      }
+    } catch {
+      // Leave quran zeros if unreadable
+    }
+  }
+
+  return {
+    startIso,
+    endIso: safeEndIso,
+    finance: {
+      source: financeSource,
+      totalIncome,
+      totalExpense,
+      netFlow: totalIncome - totalExpense,
+      txCount,
+      topExpenseCategory,
+      latestBalance,
+    },
+    productivity: {
+      totalChecks: prodTotalChecks,
+      activeDays: prodActiveDays,
+      topHabit: prodTopHabit,
+    },
+    quran: {
+      done: quranDone,
+      target: quranTarget,
+      percent: Math.round((quranDone / quranTarget) * 100),
+      activeDays: quranActiveDays,
+    },
+  };
+}
+
+export function buildWeeklyWrappedTelegramHtml({ startIso, endIso, data }) {
+  const safeRange = `${escapeTgHtml(formatShortWibDate(startIso))} s/d ${escapeTgHtml(
+    formatShortWibDate(endIso)
+  )}`;
+  const fin = data?.finance || {};
+  const prod = data?.productivity || {};
+  const quran = data?.quran || {};
+
+  const lines = [
+    `<b>Ditya Hub · Sunday Wrapped (Rapor 7 Hari)</b>`,
+    `<i>${safeRange}</i>`,
+  ];
+
+  // Finance Block
+  lines.push('');
+  if (fin.source === 'unconfigured') {
+    lines.push(
+      `<blockquote><b>Keuangan (Lar Finance)</b>\n<i>Belum ada snapshot transaksi minggu ini. Buka Ditya Hub atau pasang secret Supabase agar rekap 7 hari terisi otomatis.</i></blockquote>`
+    );
+  } else {
+    const net = Number(fin.netFlow || 0);
+    const netSign = net > 0 ? '+' : net < 0 ? '-' : '';
+    const finRows = [
+      `<b>Keuangan (Lar Finance)</b>`,
+      `• Pemasukan: <code>+${formatRupiahWorker(fin.totalIncome)}</code>`,
+      `• Pengeluaran: <code>-${formatRupiahWorker(fin.totalExpense)}</code>`,
+      `• Arus Kas Bersih: <code>${netSign}${formatRupiahWorker(net)}</code>`,
+    ];
+    if (fin.txCount > 0) {
+      finRows.push(`• Volume: <code>${fin.txCount} transaksi</code>`);
+    }
+    if (fin.topExpenseCategory) {
+      finRows.push(
+        `• Pengeluaran Terbesar: <b>${escapeTgHtml(fin.topExpenseCategory.name)}</b> (<code>${formatRupiahWorker(fin.topExpenseCategory.amount)}</code>)`
+      );
+    }
+    if (typeof fin.latestBalance === 'number' && Number.isFinite(fin.latestBalance)) {
+      finRows.push(`• Estimasi Saldo: <code>${formatRupiahWorker(fin.latestBalance)}</code>`);
+    }
+    lines.push(`<blockquote>${finRows.join('\n')}</blockquote>`);
+  }
+
+  // Productivity & Wirid Block
+  const habitRows = [
+    `<b>Produktivitas &amp; Wirid Harian</b>`,
+    `• Checklist Selesai: <code>${prod.totalChecks || 0} aktivitas</code> (${prod.activeDays || 0}/7 hari aktif)`,
+  ];
+  if (prod.topHabit) {
+    habitRows.push(
+      `• Kebiasaan Konsisten: <b>${escapeTgHtml(prod.topHabit.title)}</b> (${prod.topHabit.count}x)`
+    );
+  }
+  habitRows.push(
+    `• Wirid Quran: <code>${quran.done || 0}/${quran.target || 21}</code> (<b>${quran.percent || 0}%</b> · ${quran.activeDays || 0}/7 hari)`
+  );
+  lines.push('');
+  lines.push(`<blockquote>${habitRows.join('\n')}</blockquote>`);
+
+  lines.push('');
+  lines.push(
+    '<i>Evaluasi singkat malam ini, lalu masuk minggu baru dengan ritme lebih rapi dan fokus modal usaha.</i>'
+  );
+  lines.push(
+    `${formatTelegramLink('https://ditya-hub.wahidityagilar6.workers.dev', 'Buka Ditya Hub')} · ${formatTelegramLink('https://lar-finance.wahidityagilar6.workers.dev', 'Lar Finance')}`
+  );
+  return lines.join('\n');
+}
+
 async function buildPayloadForNotificationItem(
   item,
   todayLabel,
@@ -2086,6 +2405,15 @@ async function buildPayloadForNotificationItem(
       dateLabel: todayLabel,
       recap,
       timeLabel: '21:00 WIB',
+    });
+  }
+
+  if (item.type === 'weekly_wrapped') {
+    const data = await fetchWeeklyWrappedData(env, item.focusIso, fetchImpl);
+    return buildWeeklyWrappedTelegramHtml({
+      startIso: data.startIso,
+      endIso: data.endIso,
+      data,
     });
   }
 
@@ -2236,6 +2564,7 @@ async function sendTelegramBriefing(env, requestedType = 'auto', fetchImpl = fet
     'quran_night',
     'finance_daily',
     'finance_recap',
+    'weekly_wrapped',
   ]);
 
   if (explicitTypes.has(requestedType)) {
@@ -2328,6 +2657,7 @@ export async function handleTelegramBriefingRequest(request, env, fetchImpl = fe
           '06:00 & 20:30 WIB: Pengingat AlQuran PWA (Al-Waqiah, Al-Mulk, Al-Baqarah 284-286)',
           '20:30 WIB: Pengingat catat transaksi harian Lar Finance',
           '21:00 WIB: Detail transaksi harian Lar Finance (pemasukan, pengeluaran & rincian item)',
+          'Minggu 20:00 WIB: Sunday Wrapped (rapor 7 hari keuangan, produktivitas & wirid)',
         ],
       },
       200,
@@ -2769,6 +3099,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: 'quran', description: 'Progres wirid Al-Waqiah, Al-Mulk, dan Al-Baqarah' },
   { command: 'ceklis', description: 'Centang wirid harian (/ceklis waqiah)' },
   { command: 'transaksi', description: 'Detail transaksi harian Lar Finance (/transaksi 24)' },
+  { command: 'wrapped', description: 'Rapor mingguan 7 hari (keuangan, produktivitas & wirid)' },
   { command: 'lock', description: 'Kunci paksa semua sesi Ditya Hub dari jarak jauh' },
   { command: 'help', description: 'Tampilkan daftar perintah asisten Ditya Hub' },
 ];
@@ -4368,6 +4699,20 @@ export async function executeTelegramBotCommandWithMarkup(
     };
   }
 
+  if (cmd === 'wrapped') {
+    const cleanArg = String(arg || '').trim();
+    const targetIso = /^\d{4}-\d{2}-\d{2}$/.test(cleanArg) ? cleanArg : clock.todayIso;
+    const data = await fetchWeeklyWrappedData(env, targetIso, fetchImpl);
+    return {
+      text: buildWeeklyWrappedTelegramHtml({
+        startIso: data.startIso,
+        endIso: data.endIso,
+        data,
+      }),
+      replyMarkup: buildTelegramInlineKeyboard('weekly_wrapped', { dateIso: targetIso }),
+    };
+  }
+
   return {
     text: `Perintah <code>/${escapeTgHtml(cmd)}</code> tidak dikenali. Ketik <code>/help</code> atau <code>/panel</code> untuk melihat daftar perintah.`,
     replyMarkup: null,
@@ -4582,6 +4927,23 @@ export async function handleTelegramCallbackQuery(
       await editTelegramMessage(token, chatId, messageId, html, markup, fetchImpl);
     }
     return { handled: true, action: 'fin_refresh', dateIso: targetIso };
+  }
+
+  if (data.startsWith('wrap:refresh:')) {
+    const rawDate = data.slice('wrap:refresh:'.length).trim();
+    const targetIso = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : clock.todayIso;
+    const wrappedData = await fetchWeeklyWrappedData(env, targetIso, fetchImpl);
+    const html = buildWeeklyWrappedTelegramHtml({
+      startIso: wrappedData.startIso,
+      endIso: wrappedData.endIso,
+      data: wrappedData,
+    });
+    const markup = buildTelegramInlineKeyboard('weekly_wrapped', { dateIso: targetIso });
+    await answerTelegramCallback(token, cbQuery.id, 'Rapor mingguan diperbarui', false, fetchImpl);
+    if (messageId) {
+      await editTelegramMessage(token, chatId, messageId, html, markup, fetchImpl);
+    }
+    return { handled: true, action: 'wrap_refresh', dateIso: targetIso };
   }
 
   await answerTelegramCallback(token, cbQuery.id, 'Aksi tidak dikenali.', false, fetchImpl);

@@ -2,6 +2,7 @@ import { formatFocusCountdown, type FocusTimerState } from './tapticEngine';
 import type { ShiftCalendarAgenda } from './shiftCalendar';
 
 export type LiveActivityKind =
+  | 'commute_tracker'
   | 'focus_timer'
   | 'ecosystem_sentinel'
   | 'cloud_inbox'
@@ -10,11 +11,18 @@ export type LiveActivityKind =
 export type LiveActivityTone = 'cobalt' | 'emerald' | 'amber' | 'danger' | 'focus';
 
 export type LiveActivityCtaTarget =
+  | 'open_commute_maps'
   | 'open_focus_timer'
   | 'open_monitor'
   | 'open_handoff'
   | 'open_drop'
   | 'open_jadwal';
+
+export interface LiveActivityStage {
+  label: string;
+  done: boolean;
+  active: boolean;
+}
 
 export interface LiveActivityItem {
   id: string;
@@ -27,6 +35,7 @@ export interface LiveActivityItem {
   expandedHeadline: string;
   expandedDetail: string;
   progressPercent?: number;
+  stages?: LiveActivityStage[];
   ctaLabel: string;
   ctaTarget: LiveActivityCtaTarget;
 }
@@ -38,8 +47,20 @@ export interface UptimeMonitorSummary {
   latencyMs: number | null;
 }
 
+export interface CommuteActivityInput {
+  shiftCode: string;
+  minuteOfDay: number;
+  departSlot?: {
+    tempC: number;
+    rainProb: number;
+    condition: string;
+    needsRaincoat: boolean;
+  } | null;
+}
+
 export interface BuildLiveActivitiesInput {
   nowMs?: number;
+  commute?: CommuteActivityInput | null;
   focusTimer?: FocusTimerState | null;
   uptimeMonitors?: ReadonlyArray<UptimeMonitorSummary>;
   unreadHandoffCount?: number;
@@ -48,11 +69,97 @@ export interface BuildLiveActivitiesInput {
   todayIso?: string;
 }
 
+const SHIFT_START_MINUTES: Record<string, { startMin: number; label: string }> = {
+  '1': { startMin: 6 * 60, label: 'Shift 1 (06:00)' },
+  '2': { startMin: 14 * 60, label: 'Shift 2 (14:00)' },
+  '3': { startMin: 22 * 60, label: 'Shift 3 (22:00)' },
+};
+
+export function buildLiveCommuteActivity(
+  input?: CommuteActivityInput | null
+): LiveActivityItem | null {
+  if (!input) return null;
+  const shiftMeta = SHIFT_START_MINUTES[input.shiftCode];
+  if (!shiftMeta) return null;
+
+  const safeMin = ((Math.floor(input.minuteOfDay) % 1440) + 1440) % 1440;
+  const deltaMin = shiftMeta.startMin - safeMin;
+  // Active window: H-120 min (2h before start) through +15 min after start
+  if (deltaMin > 120 || deltaMin < -15) return null;
+
+  const totalSpan = 135;
+  const elapsed = 120 - deltaMin;
+  const progressPercent = Math.max(0, Math.min(100, Math.round((elapsed / totalSpan) * 100)));
+
+  let activeIdx = 0;
+  let stageHeadline = 'Siap-siap Berangkat';
+  let countdownText = `Masuk ${deltaMin} mnt lagi`;
+  if (deltaMin <= -5) {
+    activeIdx = 3;
+    stageHeadline = 'Tiba Area WH-A';
+    countdownText = 'Waktunya absen & briefing';
+  } else if (deltaMin <= 5) {
+    activeIdx = 3;
+    stageHeadline = 'Mendekati Gerbang WH-A';
+    countdownText = deltaMin > 0 ? `${deltaMin} mnt menuju masuk` : 'Jam masuk sekarang';
+  } else if (deltaMin <= 55) {
+    activeIdx = 2;
+    stageHeadline = 'Perjalanan ke PT Nabati';
+    countdownText = `${deltaMin} mnt menuju masuk`;
+  } else if (deltaMin <= 70) {
+    activeIdx = 1;
+    stageHeadline = 'Waktunya Berangkat';
+    countdownText = `${deltaMin} mnt menuju masuk`;
+  }
+
+  const stageNames = ['Siap-siap', 'Berangkat', 'Di Jalan', 'Tiba WH-A'];
+  const stages: LiveActivityStage[] = stageNames.map((label, idx) => ({
+    label,
+    done: idx < activeIdx,
+    active: idx === activeIdx,
+  }));
+
+  const slot = input.departSlot;
+  const needsRaincoat = Boolean(slot?.needsRaincoat);
+  const weatherCompact = slot
+    ? needsRaincoat
+      ? `Hujan ${slot.rainProb}%`
+      : `${Math.round(slot.tempC)}°C ${slot.condition}`
+    : shiftMeta.label;
+  const weatherDetail = slot
+    ? needsRaincoat
+      ? `Peluang hujan ${slot.rainProb}% (${slot.condition}, ${Math.round(slot.tempC)}°C) di rute Pilangsari. Siapkan jas hujan sebelum jalan.`
+      : `Prakiraan rute Pilangsari ${Math.round(slot.tempC)}°C, ${slot.condition} (peluang hujan ${slot.rainProb}%).`
+    : 'Pantau estimasi waktu tempuh sekitar 60 menit dari Pilangsari menuju PT Kaldu Sari Nabati.';
+
+  return {
+    id: `commute-tracker-${input.shiftCode}`,
+    kind: 'commute_tracker',
+    priority: 1,
+    tone: needsRaincoat ? 'amber' : 'cobalt',
+    badge: needsRaincoat ? 'Jas Hujan' : 'Rute WH',
+    compactTitle: `${stageHeadline}`,
+    compactSubtitle: `${countdownText} · ${weatherCompact}`,
+    expandedHeadline: `${shiftMeta.label} · ${stageHeadline}`,
+    expandedDetail: weatherDetail,
+    progressPercent,
+    stages,
+    ctaLabel: 'Rute Maps',
+    ctaTarget: 'open_commute_maps',
+  };
+}
+
 export function buildLiveActivities(input: BuildLiveActivitiesInput): LiveActivityItem[] {
   const items: LiveActivityItem[] = [];
   const monitors = Array.isArray(input.uptimeMonitors) ? input.uptimeMonitors : [];
   const unreadHandoff = Math.max(0, Number(input.unreadHandoffCount || 0));
   const activeDrop = Math.max(0, Number(input.activeDropCount || 0));
+
+  // 0. Live Commute Tracker (Pilangsari -> PT Nabati, active H-2h before shift start)
+  const commuteActivity = buildLiveCommuteActivity(input.commute);
+  if (commuteActivity) {
+    items.push(commuteActivity);
+  }
 
   // 1. Live Focus Timer stream (always top priority when started or paused mid-session)
   if (input.focusTimer && input.focusTimer.active && input.focusTimer.durationSec > 0) {
@@ -179,23 +286,6 @@ export function buildLiveActivities(input: BuildLiveActivitiesInput): LiveActivi
       expandedDetail: ag.note ? ag.note : `Agenda terpin pada tanggal ${ag.dateIso} di kalender.`,
       ctaLabel: 'Jadwal',
       ctaTarget: 'open_jadwal',
-    });
-  }
-
-  // Fallback compact healthy sentinel if no other items were supplied
-  if (items.length === 0) {
-    items.push({
-      id: 'ecosystem-sentinel-idle',
-      kind: 'ecosystem_sentinel',
-      priority: 5,
-      tone: 'emerald',
-      badge: 'Ekosistem',
-      compactTitle: 'Ekosistem Sinkron',
-      compactSubtitle: 'Semua modul siap · Ketuk Timer atau Inbox',
-      expandedHeadline: 'Ruang Kendali Ditya Hub Siap',
-      expandedDetail: 'Dynamic Island menampilkan timer fokus, monitor 4 web, antrean Handoff/Drop, dan agenda kalender.',
-      ctaLabel: 'Timer',
-      ctaTarget: 'open_focus_timer',
     });
   }
 

@@ -13,6 +13,20 @@ interface DynamicIslandLiveActivityProps {
 }
 
 function renderKindIcon(kind: LiveActivityKind) {
+  if (kind === 'commute_tracker') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <circle cx="5" cy="14.5" r="2.2" stroke="currentColor" strokeWidth="1.6" />
+        <circle cx="15" cy="5.5" r="2.2" stroke="currentColor" strokeWidth="1.6" />
+        <path
+          d="M7.2 14.5H10.5C12.2 14.5 13 13.4 13 11.8V8.2C13 6.8 12.1 5.5 10.6 5.5H12.8"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
   if (kind === 'focus_timer') {
     return (
       <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -206,6 +220,22 @@ export const DynamicIslandLiveActivity: React.FC<DynamicIslandLiveActivityProps>
                       }}
                     />
                   </div>
+                ) : null}
+
+                {active.stages && active.stages.length > 0 ? (
+                  <ol className="dh-island-stepper" aria-label="Tahapan perjalanan menuju WH-A">
+                    {active.stages.map((stage) => (
+                      <li
+                        key={stage.label}
+                        className="dh-island-step"
+                        data-done={stage.done ? 'true' : 'false'}
+                        data-active={stage.active ? 'true' : 'false'}
+                      >
+                        <span className="dh-island-step-dot" aria-hidden="true" />
+                        <span className="dh-island-step-label">{stage.label}</span>
+                      </li>
+                    ))}
+                  </ol>
                 ) : null}
               </div>
 

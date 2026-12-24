@@ -105,6 +105,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/PrivacyLockDialog.tsx',
     'src/components/PrivacyLockScreen.tsx',
     'src/components/DynamicIslandLiveActivity.tsx',
+    'src/components/ControlCenterDrawer.tsx',
     'src/components/EcosystemWebWidgets.tsx',
     'src/components/ShiftHeroWidget.tsx',
     'src/components/IosShiftMonthCalendar.tsx',
@@ -167,6 +168,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/PrivacyLockDialog.tsx',
     'src/components/PrivacyLockScreen.tsx',
     'src/components/DynamicIslandLiveActivity.tsx',
+    'src/components/ControlCenterDrawer.tsx',
     'src/components/EcosystemWebWidgets.tsx',
     'src/components/ShiftHeroWidget.tsx',
     'src/components/IosShiftMonthCalendar.tsx',
@@ -1453,7 +1455,7 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   const setupJson = await resSetup.json();
   assert.equal(setupJson.active, true);
   assert.equal(setupJson.callbackEnabled, true);
-  assert.equal(setupJson.commandsCount, 15);
+  assert.equal(setupJson.commandsCount, 16);
   assert.equal(JSON.stringify(setupJson).includes(mockEnv.TELEGRAM_BOT_TOKEN), false);
 
   const setWhCall = tgRequests.find((r) => r.url.endsWith('/setWebhook'));
@@ -1462,7 +1464,7 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   assert.equal(setWhCall.body.secret_token, validSecret);
   assert.deepEqual(setWhCall.body.allowed_updates, ['message', 'callback_query']);
   assert.ok(setCmdCall);
-  assert.equal(setCmdCall.body.commands.length, 15);
+  assert.equal(setCmdCall.body.commands.length, 16);
   assert.ok(setCmdCall.body.commands.some((c) => c.command === 'lock'));
 
   // 4. Execute every command directly via executeTelegramBotCommand (fixed timestamp 2026-12-11 10:00 WIB)
@@ -4199,6 +4201,170 @@ test('Telegram 21:00 WIB daily Lar Finance transactions recap supports live Supa
     assert.ok(cmdOut.text.includes('Rp 2.450.000'));
     assert.ok(cmdOut.text.includes('Snapshot Ditya Hub'));
     assert.ok(cmdOut.replyMarkup?.inline_keyboard?.[0]?.some((btn) => btn.callback_data === 'fin:refresh:2026-12-25'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Sunday Wrapped weekly recap fires strictly on Sunday 20:00 WIB, aggregates 7 days, and supports /wrapped', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-wrapped-'));
+  try {
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    // 2026-12-27 is Sunday; 2026-12-26 is Saturday
+    const sun2000 = workerMod.determineDueTelegramNotifications({
+      todayIso: '2026-12-27',
+      yesterdayIso: '2026-12-26',
+      hourWib: 20,
+      minuteWib: 0,
+      todayCode: 'OFF',
+      yesterdayCode: 'OFF',
+      quranToday: {},
+    });
+    assert.equal(sun2000.some((d) => d.type === 'weekly_wrapped'), true);
+
+    const sat2000 = workerMod.determineDueTelegramNotifications({
+      todayIso: '2026-12-26',
+      yesterdayIso: '2026-12-25',
+      hourWib: 20,
+      minuteWib: 0,
+      todayCode: 'OFF',
+      yesterdayCode: 'OFF',
+      quranToday: {},
+    });
+    assert.equal(sat2000.some((d) => d.type === 'weekly_wrapped'), false);
+
+    const kvMap = new Map([
+      [
+        'ditya_finance_daily:2026-12-24',
+        JSON.stringify({
+          dateIso: '2026-12-24',
+          totalBalance: 5181512,
+          totalIncome: 1000000,
+          totalExpense: 30000,
+          items: [
+            { id: '1', type: 'expense', amount: 20000, category: 'Transport' },
+            { id: '2', type: 'expense', amount: 10000, category: 'Food' },
+            { id: '3', type: 'income', amount: 1000000, category: 'Gaji' },
+          ],
+        }),
+      ],
+      [
+        'ditya_finance_daily:2026-12-26',
+        JSON.stringify({
+          dateIso: '2026-12-26',
+          totalBalance: 5131512,
+          totalIncome: 0,
+          totalExpense: 50000,
+          items: [{ id: '4', type: 'expense', amount: 50000, category: 'Transport' }],
+        }),
+      ],
+      [
+        'ditya_productivity_v1',
+        JSON.stringify({
+          habits: [{ id: 'read-15m', title: 'Membaca 15 menit' }],
+          completions: {
+            '2026-12-24': ['read-15m', 'podcast-1'],
+            '2026-12-25': ['read-15m'],
+            '2026-12-27': ['read-15m'],
+          },
+        }),
+      ],
+      [
+        'quran_checks_v1',
+        JSON.stringify({
+          checks: {
+            '2026-12-24': { waqiah: true, mulk: true, baqarah_last3: true },
+            '2026-12-25': { waqiah: true, mulk: true, baqarah_last3: false },
+            '2026-12-27': { waqiah: true, mulk: false, baqarah_last3: false },
+          },
+        }),
+      ],
+    ]);
+    const mockEnv = {
+      TELEGRAM_BOT_TOKEN: '123456:TESTTOKEN',
+      TELEGRAM_CHAT_ID: '999888777',
+      DITYA_SYNC_KV: {
+        async get(key, type) {
+          if (!kvMap.has(key)) return null;
+          const raw = kvMap.get(key);
+          return type === 'json' ? JSON.parse(raw) : raw;
+        },
+        async put(key, value) {
+          kvMap.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+        },
+      },
+    };
+
+    const cmdOut = await workerMod.executeTelegramBotCommandWithMarkup('/wrapped 2026-12-27', mockEnv, {
+      nowMs: Date.UTC(2026, 11, 27, 13, 0, 0),
+    });
+    assert.ok(cmdOut.text.includes('Sunday Wrapped'));
+    assert.ok(cmdOut.text.includes('+Rp 1.000.000'));
+    assert.ok(cmdOut.text.includes('-Rp 80.000'));
+    assert.ok(cmdOut.text.includes('Transport'));
+    assert.ok(cmdOut.text.includes('4 aktivitas'));
+    assert.ok(cmdOut.text.includes('6/21'));
+    assert.ok(cmdOut.text.includes('Membaca 15 menit'));
+    assert.equal(cmdOut.text.includes('\u2014'), false);
+    assert.ok(
+      cmdOut.replyMarkup?.inline_keyboard?.some((row) =>
+        row.some((btn) => btn.callback_data === 'wrap:refresh:2026-12-27')
+      )
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('buildLiveActivities emits commute_tracker with 4 stages in H-2h window and suppresses on OFF', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-commute-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/tapticEngine.ts', 'src/lib/shiftCalendar.ts', 'src/lib/liveActivity.ts'],
+      tmpDir
+    );
+    const mod = await import(pathToFileURL(path.join(tmpDir, 'liveActivity.mjs')).href);
+
+    // Shift 2 starts at 14:00 (840). At 13:10 (790), delta = 50 -> stage "Di Jalan" (idx 2)
+    const activeRain = mod.buildLiveActivities({
+      commute: {
+        shiftCode: '2',
+        minuteOfDay: 13 * 60 + 10,
+        departSlot: { tempC: 29, rainProb: 80, condition: 'Hujan', needsRaincoat: true },
+      },
+    });
+    const commuteItem = activeRain.find((a) => a.kind === 'commute_tracker');
+    assert.ok(commuteItem);
+    assert.equal(commuteItem.tone, 'amber');
+    assert.equal(commuteItem.badge, 'Jas Hujan');
+    assert.equal(commuteItem.stages.length, 4);
+    assert.equal(commuteItem.stages[0].done, true);
+    assert.equal(commuteItem.stages[1].done, true);
+    assert.equal(commuteItem.stages[2].active, true);
+    assert.equal(commuteItem.ctaTarget, 'open_commute_maps');
+
+    // OFF day suppresses commute tracker
+    const offList = mod.buildLiveActivities({
+      commute: { shiftCode: 'OFF', minuteOfDay: 13 * 60 + 10, departSlot: null },
+    });
+    assert.equal(offList.some((a) => a.kind === 'commute_tracker'), false);
+
+    // Outside H-2h window suppresses commute tracker
+    const earlyList = mod.buildLiveActivities({
+      commute: { shiftCode: '2', minuteOfDay: 10 * 60, departSlot: null },
+    });
+    assert.equal(earlyList.some((a) => a.kind === 'commute_tracker'), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

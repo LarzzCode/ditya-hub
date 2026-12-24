@@ -29,6 +29,7 @@ const DEFAULT_COMMAND_HINTS: Array<TelegramBotCommandItem & { sample: string }> 
   { command: 'quran', sample: '/quran', description: 'Lihat progres wirid Al-Waqiah, Al-Mulk, Al-Baqarah' },
   { command: 'ceklis', sample: '/ceklis waqiah', description: 'Centang wirid langsung dari Telegram' },
   { command: 'transaksi', sample: '/transaksi', description: 'Lihat detail transaksi harian Lar Finance (otomatis tiap 21:00 WIB)' },
+  { command: 'wrapped', sample: '/wrapped', description: 'Rapor mingguan 7 hari keuangan, habit & wirid (otomatis Minggu 20:00 WIB)' },
 ];
 
 export const TelegramBotDialog: React.FC<TelegramBotDialogProps> = ({

@@ -200,6 +200,7 @@ import {
   type ShiftCalendarAgenda,
 } from './lib/shiftCalendar';
 import { DynamicIslandLiveActivity } from './components/DynamicIslandLiveActivity';
+import { ControlCenterDrawer } from './components/ControlCenterDrawer';
 import { EcosystemSingleWidget } from './components/EcosystemWebWidgets';
 import { SpatialTiltCard } from './components/SpatialTiltCard';
 import { ShiftHeroWidget } from './components/ShiftHeroWidget';
@@ -290,6 +291,7 @@ export const App: React.FC = () => {
   tapticModeRef.current = tapticMode;
   const tapticEnabled = tapticMode !== 'off';
   const [tapticFocusDialogOpen, setTapticFocusDialogOpen] = useState(false);
+  const [controlCenterOpen, setControlCenterOpen] = useState(false);
   const [activeDropCount, setActiveDropCount] = useState(0);
   const [focusTimer, setFocusTimer] = useState<FocusTimerState>({
     active: false,
@@ -614,6 +616,12 @@ export const App: React.FC = () => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSpotlightOpen((prev) => !prev);
+        return;
+      }
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        setControlCenterOpen((prev) => !prev);
         return;
       }
 
@@ -2155,9 +2163,27 @@ export const App: React.FC = () => {
     [calendarAgendas, jakartaNow.isoDate]
   );
 
+  const departWeatherSlot = useMemo(() => {
+    const slots = commuteWeather?.slots || [];
+    const found =
+      slots.find((s) => /berangkat/i.test(s.label)) || slots[0] || null;
+    if (!found) return null;
+    return {
+      tempC: found.tempC,
+      rainProb: found.rainProb,
+      condition: found.condition,
+      needsRaincoat: found.needsRaincoat,
+    };
+  }, [commuteWeather?.slots]);
+
   const liveActivities = useMemo(
     () =>
       buildLiveActivities({
+        commute: {
+          shiftCode: todayShiftInfo.code,
+          minuteOfDay: jakartaNow.minuteOfDay,
+          departSlot: departWeatherSlot,
+        },
         focusTimer,
         uptimeMonitors: uptimeItems.map((u) => {
           const latencyMs = u.latest?.ms ?? u.avgMs ?? null;
@@ -2182,10 +2208,13 @@ export const App: React.FC = () => {
       }),
     [
       activeDropCount,
+      departWeatherSlot,
       focusTimer,
       handoffItems,
       jakartaNow.isoDate,
+      jakartaNow.minuteOfDay,
       nextUpcomingAgenda,
+      todayShiftInfo.code,
       uptimeItems,
     ]
   );
@@ -2235,7 +2264,11 @@ export const App: React.FC = () => {
 
   const handleLiveActivityAction = useCallback(
     (target: LiveActivityCtaTarget) => {
-      if (target === 'open_focus_timer') {
+      if (target === 'open_commute_maps') {
+        const mapsUrl =
+          'https://www.google.com/maps/dir/?api=1&origin=-6.6150747,108.2124651&destination=PT+Kaldu+Sari+Nabati+Majalengka&travelmode=driving';
+        window.open(mapsUrl, '_blank', 'noopener,noreferrer');
+      } else if (target === 'open_focus_timer') {
         setTapticFocusDialogOpen(true);
       } else if (target === 'open_monitor') {
         setUtilityTab('uptime');
@@ -2749,6 +2782,30 @@ export const App: React.FC = () => {
                   </svg>
                 )}
               </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  fireTaptic('tap');
+                  setMobileTopbarOpen(false);
+                  setControlCenterOpen((prev) => !prev);
+                }}
+                aria-expanded={controlCenterOpen}
+                aria-label="Buka Control Center Ditya Hub (Alt+C)"
+                title="Control Center (Alt+C)"
+                className="ios-round-btn"
+              >
+                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path
+                    d="M3.5 6.5H16.5M3.5 13.5H16.5"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  />
+                  <circle cx="7" cy="6.5" r="2.2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.6" />
+                  <circle cx="13" cy="13.5" r="2.2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.6" />
+                </svg>
+              </button>
             </div>
           </div>
 
@@ -2908,6 +2965,32 @@ export const App: React.FC = () => {
                     <path d="M7 9V6.8C7 5.1 8.3 3.8 10 3.8C11.7 3.8 13 5.1 13 6.8V9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                   </svg>
                   <span>{privacyLockConfig?.enabled ? 'Terkunci' : 'Kunci'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  tabIndex={mobileTopbarOpen ? 0 : -1}
+                  onClick={() => {
+                    fireTaptic('tap');
+                    setMobileTopbarOpen(false);
+                    setControlCenterOpen(true);
+                  }}
+                  aria-expanded={controlCenterOpen}
+                  aria-label="Buka Control Center Ditya Hub"
+                  style={{ '--idx': 7 } as React.CSSProperties}
+                  className="ios-mobile-action-btn"
+                >
+                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path
+                      d="M3.5 6.5H16.5M3.5 13.5H16.5"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                    <circle cx="7" cy="6.5" r="2.2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.6" />
+                    <circle cx="13" cy="13.5" r="2.2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.6" />
+                  </svg>
+                  <span>Kontrol</span>
                 </button>
               </div>
             </div>
@@ -4752,6 +4835,38 @@ export const App: React.FC = () => {
           />
         ) : null}
       </Suspense>
+
+      <ControlCenterDrawer
+        open={controlCenterOpen}
+        onClose={() => setControlCenterOpen(false)}
+        isStealth={isStealth}
+        onToggleStealth={toggleStealth}
+        schemePref={schemePref}
+        schemeLabel={cycleSchemeLabel}
+        onCycleScheme={handleCycleScheme}
+        tapticMode={tapticMode}
+        onCycleTaptic={() => {
+          const next =
+            tapticMode === 'all' ? 'haptic_only' : tapticMode === 'haptic_only' ? 'off' : 'all';
+          handleChangeTapticMode(next);
+        }}
+        privacyLockEnabled={Boolean(privacyLockConfig?.enabled)}
+        onLockOrOpenPrivacy={() => {
+          if (privacyLockConfig?.enabled) handleLockAppNow();
+          else setPrivacyLockDialogOpen(true);
+        }}
+        onOpenStandby={() => setStandbyOpen(true)}
+        onOpenDrop={() => setDropDialogOpen(true)}
+        onOpenSpotlight={() => setSpotlightOpen(true)}
+        shiftTitle={todayMeta.title}
+        shiftHours={todayMeta.hours}
+        weatherSummary={
+          commuteWeather
+            ? `${Math.round(commuteWeather.current.tempC)}°C ${commuteWeather.current.condition}`
+            : 'Cuaca Pilangsari'
+        }
+        onTriggerTaptic={fireTaptic}
+      />
 
       <PersonDetailDialog
         person={selectedPerson}

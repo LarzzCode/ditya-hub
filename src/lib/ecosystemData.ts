@@ -1035,7 +1035,7 @@ export async function deleteQuickLink(id: string): Promise<QuickLinkItem[]> {
 }
 
 export async function triggerTelegramBriefing(
-  mode: 'morning' | 'evening' | 'auto' = 'auto'
+  mode: 'morning' | 'evening' | 'auto' | 'finance_recap' | 'weekly_wrapped' = 'auto'
 ): Promise<{ ok: boolean; mode: string; preview: string }> {
   const res = await fetch(DITYA_TELEGRAM_API_URL, {
     method: 'POST',
