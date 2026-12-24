@@ -66,6 +66,7 @@ import {
   mergeRhythmChecks,
   postSharedQuranMerge,
   postSharedQuranToggle,
+  syncDailyFinanceSnapshotToWorker,
   upsertDityaHubCloudState,
   fetchQuickLinks,
   createQuickLink,
@@ -1328,6 +1329,7 @@ export const App: React.FC = () => {
         } else {
           setFinanceNeedsLogin(false);
           setFinanceSummary(summary);
+          void syncDailyFinanceSnapshotToWorker(summary);
           void pullAndSyncCloudState(cfg);
         }
       } catch (err) {

@@ -35,6 +35,8 @@ const PASSKEY_CHALLENGE_KV_PREFIX = 'ditya_pk_chal_';
 const MAX_STORED_PASSKEYS = 8;
 const MAX_SENTINEL_EVENTS = 25;
 const AGENDAS_KV_KEY = 'ditya_calendar_agendas_v1';
+const FINANCE_DAILY_KV_PREFIX = 'ditya_finance_daily:';
+const FINANCE_DAILY_LATEST_BAL_KV_KEY = 'ditya_finance_latest_balance_v1';
 const PUBLIC_ROSTER_KV_KEY = 'ditya_public_roster_v1';
 const VALID_PUBLIC_SHIFT_CODES = new Set(['1', '2', '3', 'OFF', 'MID', 'BACKUP', '']);
 const VALID_PUBLIC_WAREHOUSES = new Set(['WH-A', 'WH-CE', 'All']);
@@ -1230,6 +1232,16 @@ export function determineDueTelegramNotifications({
     });
   }
 
+  // 7. Lar Finance Daily Transaction Detail Recap (21:00 WIB every day)
+  if (totalMinutes === 21 * 60) {
+    due.push({
+      type: 'finance_recap',
+      shiftCode: todayCode,
+      focusIso: todayIso,
+      weatherKind: null,
+    });
+  }
+
   return due;
 }
 
@@ -1530,16 +1542,33 @@ export function buildTelegramInlineKeyboard(kind, context = {}) {
     };
   }
 
+  if (kind === 'finance_recap') {
+    const targetIso =
+      typeof context.dateIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(context.dateIso)
+        ? context.dateIso
+        : '';
+    const row = [
+      { text: 'Buka Lar Finance', url: 'https://lar-finance.wahidityagilar6.workers.dev' },
+    ];
+    if (targetIso) {
+      row.push({ text: 'Refresh Transaksi', callback_data: `fin:refresh:${targetIso}` });
+    }
+    return {
+      inline_keyboard: [row],
+    };
+  }
+
   return null;
 }
 
-function getInlineMarkupForScheduledType(type, quranToday = {}) {
+function getInlineMarkupForScheduledType(type, quranToday = {}, context = {}) {
   if (type === 'daily_status') return buildTelegramInlineKeyboard('control_panel');
   if (type === 'pre_depart' || type === 'pre_return') {
     return buildTelegramInlineKeyboard('pre_commute');
   }
   if (type === 'quran_morning') return buildTelegramInlineKeyboard('quran_morning');
   if (type === 'quran_night') return buildTelegramInlineKeyboard('quran_night', { quranToday });
+  if (type === 'finance_recap') return buildTelegramInlineKeyboard('finance_recap', context);
   return null;
 }
 
@@ -1635,7 +1664,431 @@ async function readTodayQuranRecord(env, todayIso) {
   }
 }
 
-async function buildPayloadForNotificationItem(item, todayLabel, quranToday, fetchImpl = fetch) {
+function formatRupiahWorker(amount) {
+  const num = Math.round(Math.abs(Number(amount) || 0));
+  return `Rp ${num.toLocaleString('id-ID')}`;
+}
+
+function formatWibTimeFromIso(rawIso) {
+  if (!rawIso) return '';
+  const ts = Date.parse(String(rawIso));
+  if (!Number.isFinite(ts)) return '';
+  try {
+    return `${new Intl.DateTimeFormat('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: 'Asia/Jakarta',
+    })
+      .format(new Date(ts))
+      .replace('.', ':')} WIB`;
+  } catch {
+    return '';
+  }
+}
+
+function formatIsoDateLabelWib(isoDate) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || ''))) return String(isoDate || '');
+  const [y, m, d] = isoDate.split('-').map(Number);
+  try {
+    return new Intl.DateTimeFormat('id-ID', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'Asia/Jakarta',
+    }).format(new Date(Date.UTC(y, m - 1, d, 5, 0, 0)));
+  } catch {
+    return isoDate;
+  }
+}
+
+function sanitizeFinanceDailyItem(raw, fallbackIndex = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const amount = Number(raw.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const type = raw.type === 'income' ? 'income' : 'expense';
+  const category =
+    String(raw.category || '')
+      .trim()
+      .slice(0, 60) || (type === 'income' ? 'Pemasukan' : 'Pengeluaran');
+  const wallet = String(raw.wallet || '').trim().slice(0, 48);
+  const description = String(raw.description || '').trim().slice(0, 120);
+  const createdAt = String(raw.createdAt || raw.created_at || '').trim().slice(0, 40);
+  const timeWib = String(raw.timeWib || '').trim().slice(0, 20) || formatWibTimeFromIso(createdAt);
+  return {
+    id: String(raw.id ?? `tx_${fallbackIndex}`).slice(0, 64),
+    type,
+    amount: Math.round(amount),
+    category,
+    wallet,
+    description,
+    createdAt,
+    timeWib,
+  };
+}
+
+export async function handleFinanceDailySyncRequest(request, env) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env?.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV DITYA_SYNC_KV belum terkonfigurasi.' }, 503, request);
+  }
+
+  if (request.method === 'GET') {
+    const url = new URL(request.url);
+    const clock = getJakartaBriefingClock();
+    const rawDate = (url.searchParams.get('date') || '').trim();
+    const targetIso = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : clock.todayIso;
+    const saved = await env.DITYA_SYNC_KV.get(`${FINANCE_DAILY_KV_PREFIX}${targetIso}`, 'json');
+    return jsonResponse({ dateIso: targetIso, snapshot: saved || null }, 200, request);
+  }
+
+  if (request.method === 'POST') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'JSON tidak valid.' }, 400, request);
+    }
+
+    const clock = getJakartaBriefingClock();
+    const dateIso =
+      typeof body?.dateIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.dateIso.trim())
+        ? body.dateIso.trim()
+        : clock.todayIso;
+
+    const rawItems = Array.isArray(body?.transactions) ? body.transactions.slice(0, 80) : [];
+    const items = [];
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const clean = sanitizeFinanceDailyItem(rawItems[i], i);
+      if (clean) items.push(clean);
+    }
+
+    let computedIncome = 0;
+    let computedExpense = 0;
+    for (const item of items) {
+      if (item.type === 'income') computedIncome += item.amount;
+      else computedExpense += item.amount;
+    }
+
+    const totalIncome = Number.isFinite(Number(body?.todayIncome))
+      ? Math.max(0, Math.round(Number(body.todayIncome)))
+      : computedIncome;
+    const totalExpense = Number.isFinite(Number(body?.todayExpense))
+      ? Math.max(0, Math.round(Number(body.todayExpense)))
+      : computedExpense;
+    const totalBalance =
+      body?.totalBalance !== null &&
+      body?.totalBalance !== undefined &&
+      Number.isFinite(Number(body.totalBalance))
+        ? Math.round(Number(body.totalBalance))
+        : null;
+
+    const snapshot = {
+      dateIso,
+      totalIncome,
+      totalExpense,
+      netFlow: totalIncome - totalExpense,
+      totalBalance,
+      items,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await env.DITYA_SYNC_KV.put(`${FINANCE_DAILY_KV_PREFIX}${dateIso}`, JSON.stringify(snapshot), {
+      expirationTtl: 7 * 86400,
+    });
+    if (totalBalance !== null) {
+      await env.DITYA_SYNC_KV.put(
+        FINANCE_DAILY_LATEST_BAL_KV_KEY,
+        JSON.stringify({ totalBalance, dateIso, updatedAt: snapshot.updatedAt }),
+        { expirationTtl: 30 * 86400 }
+      );
+    }
+
+    return jsonResponse({ ok: true, dateIso, count: items.length }, 200, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
+export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) {
+  const safeIso = /^\d{4}-\d{2}-\d{2}$/.test(String(targetIso || ''))
+    ? String(targetIso)
+    : getJakartaBriefingClock().todayIso;
+
+  let cachedSnapshot = null;
+  let latestBalance = null;
+  if (env?.DITYA_SYNC_KV) {
+    try {
+      cachedSnapshot = await env.DITYA_SYNC_KV.get(`${FINANCE_DAILY_KV_PREFIX}${safeIso}`, 'json');
+      if (
+        cachedSnapshot &&
+        typeof cachedSnapshot.totalBalance === 'number' &&
+        Number.isFinite(cachedSnapshot.totalBalance)
+      ) {
+        latestBalance = cachedSnapshot.totalBalance;
+      } else {
+        const balRec = await env.DITYA_SYNC_KV.get(FINANCE_DAILY_LATEST_BAL_KV_KEY, 'json');
+        if (balRec && typeof balRec.totalBalance === 'number' && Number.isFinite(balRec.totalBalance)) {
+          latestBalance = balRec.totalBalance;
+        }
+      }
+    } catch {
+      cachedSnapshot = null;
+    }
+  }
+
+  const supabaseUrl = String(env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = String(env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const anonKey = String(env?.SUPABASE_ANON_KEY || '').trim();
+  const email = String(env?.SUPABASE_EMAIL || '').trim();
+  const password = String(env?.SUPABASE_PASSWORD || '').trim();
+  const userIdFilter = String(env?.SUPABASE_USER_ID || '').trim();
+
+  if (supabaseUrl.startsWith('https://') && (serviceKey || (anonKey && email && password))) {
+    try {
+      let apiKey = serviceKey;
+      let bearer = serviceKey;
+
+      if (!bearer) {
+        const authRes = await fetchImpl(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
+          method: 'POST',
+          headers: {
+            apikey: anonKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ email, password }),
+        });
+        if (!authRes.ok) {
+          throw new Error(`Supabase auth ${authRes.status}`);
+        }
+        const authJson = await authRes.json();
+        if (!authJson?.access_token) {
+          throw new Error('Missing access_token');
+        }
+        apiKey = anonKey;
+        bearer = authJson.access_token;
+      }
+
+      const params = [
+        'select=id,amount,transaction_date,description,payment_method,created_at,categories(name,type),wallets(name)',
+        `transaction_date=eq.${encodeURIComponent(safeIso)}`,
+        'order=created_at.asc',
+      ];
+      if (userIdFilter) {
+        params.push(`user_id=eq.${encodeURIComponent(userIdFilter)}`);
+      }
+      const restUrl = `${supabaseUrl}/rest/v1/transactions?${params.join('&')}`;
+      const txRes = await fetchImpl(restUrl, {
+        method: 'GET',
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${bearer}`,
+          Accept: 'application/json',
+        },
+      });
+      if (!txRes.ok) {
+        throw new Error(`Supabase REST ${txRes.status}`);
+      }
+      const rows = await txRes.json();
+      if (Array.isArray(rows)) {
+        const items = [];
+        let totalIncome = 0;
+        let totalExpense = 0;
+        for (let i = 0; i < rows.length; i += 1) {
+          const row = rows[i];
+          const catRel = Array.isArray(row?.categories) ? row.categories[0] : row?.categories;
+          const walletRel = Array.isArray(row?.wallets) ? row.wallets[0] : row?.wallets;
+          const type = catRel?.type === 'income' ? 'income' : 'expense';
+          const clean = sanitizeFinanceDailyItem(
+            {
+              id: row?.id,
+              type,
+              amount: row?.amount,
+              category: catRel?.name || '',
+              wallet: walletRel?.name || row?.payment_method || '',
+              description: row?.description || '',
+              createdAt: row?.created_at || '',
+            },
+            i
+          );
+          if (!clean) continue;
+          items.push(clean);
+          if (clean.type === 'income') totalIncome += clean.amount;
+          else totalExpense += clean.amount;
+        }
+        return {
+          source: 'supabase_live',
+          dateIso: safeIso,
+          totalIncome,
+          totalExpense,
+          netFlow: totalIncome - totalExpense,
+          totalBalance: latestBalance,
+          items,
+        };
+      }
+    } catch {
+      // Fall through to KV snapshot if live Supabase fetch fails
+    }
+  }
+
+  if (cachedSnapshot && Array.isArray(cachedSnapshot.items)) {
+    const items = [];
+    for (let i = 0; i < cachedSnapshot.items.length; i += 1) {
+      const clean = sanitizeFinanceDailyItem(cachedSnapshot.items[i], i);
+      if (clean) items.push(clean);
+    }
+    const totalIncome = Number.isFinite(Number(cachedSnapshot.totalIncome))
+      ? Math.max(0, Math.round(Number(cachedSnapshot.totalIncome)))
+      : items.filter((it) => it.type === 'income').reduce((acc, it) => acc + it.amount, 0);
+    const totalExpense = Number.isFinite(Number(cachedSnapshot.totalExpense))
+      ? Math.max(0, Math.round(Number(cachedSnapshot.totalExpense)))
+      : items.filter((it) => it.type === 'expense').reduce((acc, it) => acc + it.amount, 0);
+    return {
+      source: 'kv_snapshot',
+      dateIso: safeIso,
+      totalIncome,
+      totalExpense,
+      netFlow: totalIncome - totalExpense,
+      totalBalance: latestBalance,
+      items,
+      updatedAt: cachedSnapshot.updatedAt || '',
+    };
+  }
+
+  return {
+    source: 'unconfigured',
+    dateIso: safeIso,
+    totalIncome: 0,
+    totalExpense: 0,
+    netFlow: 0,
+    totalBalance: latestBalance,
+    items: [],
+  };
+}
+
+export function buildFinanceRecapTelegramHtml({
+  dateLabel,
+  recap,
+  timeLabel = '21:00 WIB',
+}) {
+  const safeDate = escapeTgHtml(dateLabel);
+  const safeTime = escapeTgHtml(timeLabel);
+  const linkLine = formatTelegramLink(
+    'https://lar-finance.wahidityagilar6.workers.dev',
+    'Buka Lar Finance'
+  );
+
+  if (!recap || recap.source === 'unconfigured') {
+    return [
+      `<b>Lar Finance · Detail Transaksi Harian</b>`,
+      `<i>${safeDate} · ${safeTime}</i>`,
+      '',
+      `<blockquote>Data transaksi harian belum tersinkron ke bot untuk tanggal ini.</blockquote>`,
+      '<i>Buka Ditya Hub sekali hari ini agar snapshot otomatis tersimpan, atau pasang secret <code>SUPABASE_URL</code> dan <code>SUPABASE_SERVICE_ROLE_KEY</code> di Cloudflare Worker agar bot membaca langsung dari Supabase 24/7.</i>',
+      '',
+      linkLine,
+    ].join('\n');
+  }
+
+  const items = Array.isArray(recap.items) ? recap.items : [];
+  const totalIncome = Number(recap.totalIncome || 0);
+  const totalExpense = Number(recap.totalExpense || 0);
+  const netFlow = totalIncome - totalExpense;
+  const netSign = netFlow > 0 ? '+' : netFlow < 0 ? '-' : '';
+  const netFormatted = `${netSign}${formatRupiahWorker(netFlow)}`;
+
+  const summaryLines = [
+    `<b>Pemasukan:</b> <code>+${formatRupiahWorker(totalIncome)}</code>`,
+    `<b>Pengeluaran:</b> <code>-${formatRupiahWorker(totalExpense)}</code>`,
+    `<b>Arus Kas Bersih:</b> <code>${netFormatted}</code>`,
+    `<b>Total Transaksi:</b> <code>${items.length} transaksi</code>`,
+  ];
+  if (typeof recap.totalBalance === 'number' && Number.isFinite(recap.totalBalance)) {
+    summaryLines.push(`<b>Estimasi Saldo:</b> <code>${formatRupiahWorker(recap.totalBalance)}</code>`);
+  }
+
+  const lines = [
+    `<b>Lar Finance · Detail Transaksi Harian</b>`,
+    `<i>${safeDate} · ${safeTime}</i>`,
+    '',
+    `<blockquote>${summaryLines.join('\n')}</blockquote>`,
+  ];
+
+  if (items.length === 0) {
+    lines.push('');
+    lines.push('<i>Belum ada transaksi masuk maupun keluar yang tercatat pada tanggal ini.</i>');
+  } else {
+    const expenses = items.filter((it) => it.type === 'expense');
+    const incomes = items.filter((it) => it.type === 'income');
+    const maxTotalShown = 15;
+    let shownCount = 0;
+
+    const pushGroup = (title, list, sign) => {
+      if (list.length === 0 || shownCount >= maxTotalShown) return;
+      lines.push('');
+      lines.push(`<b>${escapeTgHtml(title)} (${list.length})</b>`);
+      for (const tx of list) {
+        if (shownCount >= maxTotalShown) break;
+        const metaParts = [tx.description, tx.wallet, tx.timeWib].filter(Boolean);
+        lines.push(`• <b>${escapeTgHtml(tx.category)}</b>: <code>${sign}${formatRupiahWorker(tx.amount)}</code>`);
+        if (metaParts.length > 0) {
+          lines.push(`  <i>${escapeTgHtml(metaParts.join(' · '))}</i>`);
+        }
+        shownCount += 1;
+      }
+    };
+
+    pushGroup('Rincian Pengeluaran', expenses, '-');
+    pushGroup('Rincian Pemasukan', incomes, '+');
+
+    const hiddenCount = items.length - shownCount;
+    if (hiddenCount > 0) {
+      lines.push('');
+      lines.push(`<i>...dan ${hiddenCount} transaksi lainnya tersedia lengkap di Lar Finance.</i>`);
+    }
+  }
+
+  if (recap.source === 'kv_snapshot') {
+    const snapTime = formatWibTimeFromIso(recap.updatedAt);
+    lines.push('');
+    lines.push(
+      `<i>Sumber: Snapshot Ditya Hub${snapTime ? ` (sync ${escapeTgHtml(snapTime)})` : ''}</i>`
+    );
+  }
+
+  lines.push('');
+  lines.push(linkLine);
+  return lines.join('\n');
+}
+
+async function buildPayloadForNotificationItem(
+  item,
+  todayLabel,
+  quranToday,
+  fetchImpl = fetch,
+  env = null
+) {
+  if (item.type === 'finance_recap') {
+    const recap = await fetchDailyFinanceRecap(env, item.focusIso, fetchImpl);
+    return buildFinanceRecapTelegramHtml({
+      dateLabel: todayLabel,
+      recap,
+      timeLabel: '21:00 WIB',
+    });
+  }
+
   let teammates = null;
   let weather = null;
 
@@ -1702,8 +2155,16 @@ export async function runScheduledTelegramChecks(env, nowMs = Date.now(), fetchI
       if (alreadySent) continue;
     }
 
-    const text = await buildPayloadForNotificationItem(item, clock.todayLabel, quranToday, fetchImpl);
-    const replyMarkup = getInlineMarkupForScheduledType(item.type, quranToday);
+    const text = await buildPayloadForNotificationItem(
+      item,
+      clock.todayLabel,
+      quranToday,
+      fetchImpl,
+      env
+    );
+    const replyMarkup = getInlineMarkupForScheduledType(item.type, quranToday, {
+      dateIso: item.focusIso,
+    });
     const sendRes = await postTelegramText(token, chatId, text, fetchImpl, replyMarkup);
     if (sendRes.ok) {
       sentCount += 1;
@@ -1774,6 +2235,7 @@ async function sendTelegramBriefing(env, requestedType = 'auto', fetchImpl = fet
     'quran_morning',
     'quran_night',
     'finance_daily',
+    'finance_recap',
   ]);
 
   if (explicitTypes.has(requestedType)) {
@@ -1787,9 +2249,12 @@ async function sendTelegramBriefing(env, requestedType = 'auto', fetchImpl = fet
       { type: requestedType, shiftCode: targetShift, focusIso: clock.todayIso },
       clock.todayLabel,
       quranToday,
-      fetchImpl
+      fetchImpl,
+      env
     );
-    const explicitMarkup = getInlineMarkupForScheduledType(requestedType, quranToday);
+    const explicitMarkup = getInlineMarkupForScheduledType(requestedType, quranToday, {
+      dateIso: clock.todayIso,
+    });
     const res = await postTelegramText(token, chatId, text, fetchImpl, explicitMarkup);
     if (!res.ok) return res;
     return { ok: true, status: 200, mode: requestedType, preview: text };
@@ -1862,6 +2327,7 @@ export async function handleTelegramBriefingRequest(request, env, fetchImpl = fe
           '1 jam sebelum pulang (kecuali OFF): Pengingat pulang & cuaca pulang',
           '06:00 & 20:30 WIB: Pengingat AlQuran PWA (Al-Waqiah, Al-Mulk, Al-Baqarah 284-286)',
           '20:30 WIB: Pengingat catat transaksi harian Lar Finance',
+          '21:00 WIB: Detail transaksi harian Lar Finance (pemasukan, pengeluaran & rincian item)',
         ],
       },
       200,
@@ -2302,6 +2768,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: 'handoff', description: 'Lempar link ke antrean baca laptop (/handoff https://...)' },
   { command: 'quran', description: 'Progres wirid Al-Waqiah, Al-Mulk, dan Al-Baqarah' },
   { command: 'ceklis', description: 'Centang wirid harian (/ceklis waqiah)' },
+  { command: 'transaksi', description: 'Detail transaksi harian Lar Finance (/transaksi 24)' },
   { command: 'lock', description: 'Kunci paksa semua sesi Ditya Hub dari jarak jauh' },
   { command: 'help', description: 'Tampilkan daftar perintah asisten Ditya Hub' },
 ];
@@ -3881,6 +4348,26 @@ export async function executeTelegramBotCommandWithMarkup(
     };
   }
 
+  if (cmd === 'transaksi') {
+    const cleanArg = String(arg || '').trim();
+    let targetIso = clock.todayIso;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cleanArg)) {
+      targetIso = cleanArg;
+    } else if (/^\d{1,2}$/.test(cleanArg)) {
+      const dayNum = Number(cleanArg);
+      if (dayNum >= 1 && dayNum <= 31) {
+        targetIso = `${clock.todayIso.slice(0, 8)}${String(dayNum).padStart(2, '0')}`;
+      }
+    }
+    const recap = await fetchDailyFinanceRecap(env, targetIso, fetchImpl);
+    const label = targetIso === clock.todayIso ? clock.todayLabel : formatIsoDateLabelWib(targetIso);
+    const timeLabel = targetIso === clock.todayIso ? `${clock.hhmm} WIB` : 'Rekap Harian';
+    return {
+      text: buildFinanceRecapTelegramHtml({ dateLabel: label, recap, timeLabel }),
+      replyMarkup: buildTelegramInlineKeyboard('finance_recap', { dateIso: targetIso }),
+    };
+  }
+
   return {
     text: `Perintah <code>/${escapeTgHtml(cmd)}</code> tidak dikenali. Ketik <code>/help</code> atau <code>/panel</code> untuk melihat daftar perintah.`,
     replyMarkup: null,
@@ -4080,6 +4567,21 @@ export async function handleTelegramCallbackQuery(
       );
     }
     return { handled: true, action: 'sec_log', count: recent.length };
+  }
+
+  if (data.startsWith('fin:refresh:')) {
+    const rawDate = data.slice('fin:refresh:'.length).trim();
+    const targetIso = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : clock.todayIso;
+    const recap = await fetchDailyFinanceRecap(env, targetIso, fetchImpl);
+    const label = targetIso === clock.todayIso ? clock.todayLabel : formatIsoDateLabelWib(targetIso);
+    const timeLabel = targetIso === clock.todayIso ? `${clock.hhmm} WIB` : 'Rekap Harian';
+    const html = buildFinanceRecapTelegramHtml({ dateLabel: label, recap, timeLabel });
+    const markup = buildTelegramInlineKeyboard('finance_recap', { dateIso: targetIso });
+    await answerTelegramCallback(token, cbQuery.id, 'Data transaksi diperbarui', false, fetchImpl);
+    if (messageId) {
+      await editTelegramMessage(token, chatId, messageId, html, markup, fetchImpl);
+    }
+    return { handled: true, action: 'fin_refresh', dateIso: targetIso };
   }
 
   await answerTelegramCallback(token, cbQuery.id, 'Aksi tidak dikenali.', false, fetchImpl);
@@ -5143,6 +5645,9 @@ export default {
     }
     if (url.pathname === '/api/agendas') {
       return handleAgendasRequest(request, env);
+    }
+    if (url.pathname === '/api/finance-daily-sync') {
+      return handleFinanceDailySyncRequest(request, env);
     }
     if (url.pathname === '/api/public-roster') {
       return handlePublicRosterRequest(request, env);

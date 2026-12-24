@@ -1060,7 +1060,7 @@ test('Telegram 30-min scheduler rules fire exact notifications across OFF, S1, S
     ['pre_return']
   );
 
-  // 5. Shift 2: 21:00 -> pre_return
+  // 5. Shift 2: 21:00 -> pre_return + finance_recap
   assert.deepEqual(
     typesAt({
       todayIso: '2026-12-04',
@@ -1071,7 +1071,7 @@ test('Telegram 30-min scheduler rules fire exact notifications across OFF, S1, S
       yesterdayCode: 'OFF',
       quranToday: {},
     }),
-    ['pre_return']
+    ['pre_return', 'finance_recap']
   );
 
   // 6. Shift 3 at 20:30 WIB -> pre_depart + quran_night + finance_daily; next morning 05:00 -> daily_status + pre_return
@@ -1453,7 +1453,7 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   const setupJson = await resSetup.json();
   assert.equal(setupJson.active, true);
   assert.equal(setupJson.callbackEnabled, true);
-  assert.equal(setupJson.commandsCount, 14);
+  assert.equal(setupJson.commandsCount, 15);
   assert.equal(JSON.stringify(setupJson).includes(mockEnv.TELEGRAM_BOT_TOKEN), false);
 
   const setWhCall = tgRequests.find((r) => r.url.endsWith('/setWebhook'));
@@ -1462,7 +1462,7 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   assert.equal(setWhCall.body.secret_token, validSecret);
   assert.deepEqual(setWhCall.body.allowed_updates, ['message', 'callback_query']);
   assert.ok(setCmdCall);
-  assert.equal(setCmdCall.body.commands.length, 14);
+  assert.equal(setCmdCall.body.commands.length, 15);
   assert.ok(setCmdCall.body.commands.some((c) => c.command === 'lock'));
 
   // 4. Execute every command directly via executeTelegramBotCommand (fixed timestamp 2026-12-11 10:00 WIB)
@@ -4010,6 +4010,195 @@ test('privacyLock detects device profiles so desktop opens PIN and mobile/iOS au
       ),
       false
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Telegram 21:00 WIB daily Lar Finance transactions recap supports live Supabase, KV snapshot fallback, and /transaksi command', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-fin-recap-'));
+  try {
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    // 1. Trigger fires strictly at 21:00 WIB
+    const due2030 = workerMod.determineDueTelegramNotifications({
+      todayIso: '2026-12-24',
+      yesterdayIso: '2026-12-23',
+      hourWib: 20,
+      minuteWib: 30,
+      todayCode: 'OFF',
+      yesterdayCode: 'OFF',
+      quranToday: { waqiah: true, mulk: true, baqarah_last3: true },
+    });
+    assert.equal(due2030.some((d) => d.type === 'finance_recap'), false);
+
+    const due2100 = workerMod.determineDueTelegramNotifications({
+      todayIso: '2026-12-24',
+      yesterdayIso: '2026-12-23',
+      hourWib: 21,
+      minuteWib: 0,
+      todayCode: 'OFF',
+      yesterdayCode: 'OFF',
+      quranToday: { waqiah: true, mulk: true, baqarah_last3: true },
+    });
+    assert.equal(due2100.some((d) => d.type === 'finance_recap'), true);
+
+    const due2130 = workerMod.determineDueTelegramNotifications({
+      todayIso: '2026-12-24',
+      yesterdayIso: '2026-12-23',
+      hourWib: 21,
+      minuteWib: 30,
+      todayCode: 'OFF',
+      yesterdayCode: 'OFF',
+      quranToday: { waqiah: true, mulk: true, baqarah_last3: true },
+    });
+    assert.equal(due2130.some((d) => d.type === 'finance_recap'), false);
+
+    // Mock KV
+    const kvMap = new Map();
+    const mockKv = {
+      async get(key, type) {
+        if (!kvMap.has(key)) return null;
+        const raw = kvMap.get(key);
+        return type === 'json' ? JSON.parse(raw) : raw;
+      },
+      async put(key, value) {
+        kvMap.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+      },
+      async delete(key) {
+        kvMap.delete(key);
+      },
+    };
+
+    // 2. Live Supabase REST mode at 21:00 WIB (14:00 UTC)
+    const sentMessages = [];
+    const mockFetchLive = async (url, init) => {
+      const u = String(url);
+      if (u.includes('/rest/v1/transactions')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 1,
+              amount: 25000,
+              transaction_date: '2026-12-24',
+              description: 'Makan siang gudang',
+              created_at: '2026-12-24T05:30:00Z',
+              categories: { name: 'Makan & Minum', type: 'expense' },
+              wallets: { name: 'Cash' },
+            },
+            {
+              id: 2,
+              amount: 150000,
+              transaction_date: '2026-12-24',
+              description: 'Bonus lembur',
+              created_at: '2026-12-24T09:15:00Z',
+              categories: { name: 'Side Income', type: 'income' },
+              wallets: { name: 'SeaBank' },
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('api.telegram.org') && u.endsWith('/sendMessage')) {
+        sentMessages.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not mocked', { status: 404 });
+    };
+
+    const ts2100 = Date.UTC(2026, 11, 24, 14, 0, 0); // 2026-12-24 21:00 WIB
+    const envLive = {
+      TELEGRAM_BOT_TOKEN: '123456:TESTTOKEN',
+      TELEGRAM_CHAT_ID: '999888777',
+      DITYA_SYNC_KV: mockKv,
+      SUPABASE_URL: 'https://demo.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role-mock',
+    };
+
+    const run1 = await workerMod.runScheduledTelegramChecks(envLive, ts2100, mockFetchLive);
+    assert.equal(run1.sentCount, 1);
+    assert.equal(sentMessages.length, 1);
+    const liveHtml = sentMessages[0].text;
+    assert.ok(liveHtml.includes('Detail Transaksi Harian'));
+    assert.ok(liveHtml.includes('Makan &amp; Minum'));
+    assert.ok(liveHtml.includes('Makan siang gudang'));
+    assert.ok(liveHtml.includes('Side Income'));
+    assert.ok(liveHtml.includes('Bonus lembur'));
+    assert.ok(liveHtml.includes('+Rp 150.000'));
+    assert.ok(liveHtml.includes('-Rp 25.000'));
+    assert.ok(liveHtml.includes('+Rp 125.000'));
+    assert.equal(liveHtml.includes('\u2014'), false);
+
+    // Deduplicated on second run
+    const run2 = await workerMod.runScheduledTelegramChecks(envLive, ts2100, mockFetchLive);
+    assert.equal(run2.sentCount, 0);
+
+    // 3. KV Snapshot fallback via /api/finance-daily-sync when Supabase secrets absent
+    const envKvOnly = {
+      TELEGRAM_BOT_TOKEN: '123456:TESTTOKEN',
+      TELEGRAM_CHAT_ID: '999888777',
+      DITYA_SYNC_KV: mockKv,
+    };
+    const syncReq = new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-daily-sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://ditya-hub.wahidityagilar6.workers.dev',
+      },
+      body: JSON.stringify({
+        dateIso: '2026-12-25',
+        totalBalance: 2450000,
+        todayIncome: 50000,
+        todayExpense: 18000,
+        transactions: [
+          {
+            id: 'tx_1',
+            type: 'expense',
+            amount: 18000,
+            category: 'Transport',
+            wallet: 'GoPay',
+            description: 'Bensin Pertalite',
+            createdAt: '2026-12-25T01:00:00Z',
+          },
+          {
+            id: 'tx_2',
+            type: 'income',
+            amount: 50000,
+            category: 'Jualan',
+            wallet: 'Cash',
+            description: 'Transfer pesanan',
+            createdAt: '2026-12-25T08:00:00Z',
+          },
+        ],
+      }),
+    });
+    const syncRes = await workerMod.handleFinanceDailySyncRequest(syncReq, envKvOnly);
+    assert.equal(syncRes.status, 200);
+    const syncJson = await syncRes.json();
+    assert.equal(syncJson.ok, true);
+    assert.equal(syncJson.count, 2);
+
+    // 4. /transaksi command reads KV snapshot cleanly
+    const cmdOut = await workerMod.executeTelegramBotCommandWithMarkup('/transaksi 25', envKvOnly, {
+      nowMs: Date.UTC(2026, 11, 25, 14, 0, 0),
+    });
+    assert.ok(cmdOut.text.includes('Bensin Pertalite'));
+    assert.ok(cmdOut.text.includes('Transfer pesanan'));
+    assert.ok(cmdOut.text.includes('Rp 2.450.000'));
+    assert.ok(cmdOut.text.includes('Snapshot Ditya Hub'));
+    assert.ok(cmdOut.replyMarkup?.inline_keyboard?.[0]?.some((btn) => btn.callback_data === 'fin:refresh:2026-12-25'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

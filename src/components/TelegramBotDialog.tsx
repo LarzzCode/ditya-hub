@@ -28,6 +28,7 @@ const DEFAULT_COMMAND_HINTS: Array<TelegramBotCommandItem & { sample: string }> 
   { command: 'handoff', sample: '/handoff https://elearning.ut.ac.id', description: 'Lempar link ke antrean baca laptop' },
   { command: 'quran', sample: '/quran', description: 'Lihat progres wirid Al-Waqiah, Al-Mulk, Al-Baqarah' },
   { command: 'ceklis', sample: '/ceklis waqiah', description: 'Centang wirid langsung dari Telegram' },
+  { command: 'transaksi', sample: '/transaksi', description: 'Lihat detail transaksi harian Lar Finance (otomatis tiap 21:00 WIB)' },
 ];
 
 export const TelegramBotDialog: React.FC<TelegramBotDialogProps> = ({

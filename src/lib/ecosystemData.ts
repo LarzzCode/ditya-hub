@@ -129,12 +129,49 @@ export interface FinanceConnectionConfig {
   supabaseAnonKey: string;
 }
 
+export interface FinanceDailyTransactionItem {
+  id: string;
+  type: 'income' | 'expense';
+  amount: number;
+  category: string;
+  wallet: string;
+  description: string;
+  createdAt: string;
+}
+
 export interface FinanceLiveSummary {
   userEmail: string;
   totalBalance: number;
   todayExpense: number;
   walletCount: number;
   fetchedAt: string;
+  todayIso?: string;
+  todayIncome?: number;
+  todayTransactions?: FinanceDailyTransactionItem[];
+}
+
+export async function syncDailyFinanceSnapshotToWorker(
+  summary: FinanceLiveSummary
+): Promise<void> {
+  if (!summary.todayIso || typeof fetch !== 'function') return;
+  try {
+    await fetch('/api/finance-daily-sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        dateIso: summary.todayIso,
+        totalBalance: summary.totalBalance,
+        todayIncome: summary.todayIncome ?? 0,
+        todayExpense: summary.todayExpense ?? 0,
+        transactions: Array.isArray(summary.todayTransactions)
+          ? summary.todayTransactions.slice(0, 80)
+          : [],
+      }),
+    });
+  } catch {
+    // Silent fallback when offline or worker unreachable
+  }
 }
 
 export function formatRupiah(amount: number, stealth: boolean): string {
@@ -208,11 +245,14 @@ function isAfterReconciliation(
 }
 
 interface RawTxRow {
+  id?: string | number | null;
   amount: number | string | null;
   wallet_id: string | number | null;
   transaction_date: string | null;
+  description?: string | null;
   created_at: string | null;
-  categories: { type?: string } | { type?: string }[] | null;
+  categories: { name?: string; type?: string } | { name?: string; type?: string }[] | null;
+  wallets?: { name?: string } | { name?: string }[] | null;
 }
 
 interface RawWalletRow {
@@ -240,6 +280,16 @@ function getTxType(row: RawTxRow): string | undefined {
   return catRel?.type;
 }
 
+function getTxCategoryName(row: RawTxRow): string {
+  const catRel = Array.isArray(row.categories) ? row.categories[0] : row.categories;
+  return (catRel?.name || '').trim() || (catRel?.type === 'income' ? 'Pemasukan' : 'Pengeluaran');
+}
+
+function getTxWalletName(row: RawTxRow): string {
+  const walletRel = Array.isArray(row.wallets) ? row.wallets[0] : row.wallets;
+  return (walletRel?.name || '').trim();
+}
+
 export async function fetchFinanceMonthlySummary(
   client: SupabaseClient,
   todayIso: string
@@ -258,7 +308,7 @@ export async function fetchFinanceMonthlySummary(
     fetchAllRows<RawTxRow>(() =>
       client
         .from('transactions')
-        .select('amount, wallet_id, transaction_date, created_at, categories(type)')
+        .select('id, amount, wallet_id, transaction_date, description, created_at, categories(name, type), wallets(name)')
         .eq('user_id', user.id)
     ),
     client
@@ -286,22 +336,40 @@ export async function fetchFinanceMonthlySummary(
   const transfers = transferRes.error ? [] : transferRes.data || [];
   const adjustments = (adjustmentRes.error ? [] : adjustmentRes.data || []) as RawAdjustmentRow[];
 
+  let todayIncome = 0;
   let todayExpense = 0;
   let lifetimeIncome = 0;
   let lifetimeExpense = 0;
+  const todayTransactions: FinanceDailyTransactionItem[] = [];
 
   for (const row of transactions) {
     const amount = Number(row.amount || 0);
-    const txType = getTxType(row);
+    const txType = getTxType(row) === 'income' ? 'income' : 'expense';
     if (txType === 'income') {
       lifetimeIncome += amount;
+      if (row.transaction_date === todayIso) {
+        todayIncome += amount;
+      }
     } else {
       lifetimeExpense += amount;
       if (row.transaction_date === todayIso) {
         todayExpense += amount;
       }
     }
+    if (row.transaction_date === todayIso) {
+      todayTransactions.push({
+        id: String(row.id ?? `${row.created_at || ''}_${amount}_${todayTransactions.length}`),
+        type: txType,
+        amount,
+        category: getTxCategoryName(row),
+        wallet: getTxWalletName(row),
+        description: String(row.description || '').trim(),
+        createdAt: String(row.created_at || ''),
+      });
+    }
   }
+
+  todayTransactions.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
   let totalBalance = lifetimeIncome - lifetimeExpense;
 
@@ -393,6 +461,9 @@ export async function fetchFinanceMonthlySummary(
       minute: '2-digit',
       timeZone: 'Asia/Jakarta',
     }),
+    todayIso,
+    todayIncome,
+    todayTransactions,
   };
 }
 
