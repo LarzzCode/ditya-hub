@@ -10,6 +10,9 @@ interface DynamicIslandLiveActivityProps {
   activities: ReadonlyArray<LiveActivityItem>;
   onAction: (target: LiveActivityCtaTarget) => void;
   onTriggerTaptic: (kind: TapticKind) => void;
+  embedded?: boolean;
+  expanded?: boolean;
+  onClose?: () => void;
 }
 
 function renderKindIcon(kind: LiveActivityKind) {
@@ -103,15 +106,161 @@ export const DynamicIslandLiveActivity: React.FC<DynamicIslandLiveActivityProps>
   activities: items,
   onAction,
   onTriggerTaptic,
+  embedded = false,
+  expanded: controlledExpanded,
+  onClose,
 }) => {
-  const [expanded, setExpanded] = useState(false);
+  const [internalExpanded, setInternalExpanded] = useState(false);
   const [selectedKind, setSelectedKind] = useState<LiveActivityKind | null>(null);
+
+  const isExpanded = embedded ? Boolean(controlledExpanded) : internalExpanded;
 
   useEffect(() => {
     if (selectedKind && !items.some((item) => item.kind === selectedKind)) {
       setSelectedKind(null);
     }
   }, [items, selectedKind]);
+
+  const handleClose = () => {
+    onTriggerTaptic('tap');
+    if (embedded) {
+      onClose?.();
+    } else {
+      setInternalExpanded(false);
+    }
+  };
+
+  if (embedded) {
+    if (items.length === 0) {
+      return (
+        <div className="dh-island-body dh-island-body-embedded">
+          <div className="dh-island-detail-card">
+            <div className="dh-island-detail-head">
+              <span className="dh-island-detail-title">Semua Layanan Ekosistem Prima</span>
+              <span className="dh-island-badge" data-tone="emerald">Tenang</span>
+            </div>
+            <p className="dh-island-detail-copy">
+              Tidak ada aktivitas mendesak atau peringatan aktif saat ini.
+            </p>
+          </div>
+          <div className="dh-island-actions">
+            <button
+              type="button"
+              tabIndex={isExpanded ? 0 : -1}
+              className="dh-btn dh-island-close"
+              onClick={handleClose}
+            >
+              Tutup
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    const active =
+      (selectedKind ? items.find((item) => item.kind === selectedKind) : null) || items[0];
+    const cssTone = mapCssTone(active.tone);
+
+    return (
+      <div className="dh-island-body dh-island-body-embedded">
+        {items.length > 1 ? (
+          <div className="dh-island-tabs" role="tablist" aria-label="Pilih aktivitas ekosistem">
+            {items.map((item) => {
+              const isSelected = item.kind === active.kind;
+              const itemTone = mapCssTone(item.tone);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  tabIndex={isExpanded ? 0 : -1}
+                  aria-selected={isSelected}
+                  data-tone={itemTone}
+                  className="dh-island-tab-btn"
+                  onClick={() => {
+                    onTriggerTaptic('tap');
+                    setSelectedKind(item.kind);
+                  }}
+                >
+                  {item.badge}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
+        <div className="dh-island-detail-card">
+          <div className="dh-island-detail-head">
+            <span className="dh-island-detail-title">{active.expandedHeadline}</span>
+            {typeof active.progressPercent === 'number' ? (
+              <span className="dh-island-detail-pct tabular">
+                {active.progressPercent}%
+              </span>
+            ) : null}
+          </div>
+          <p className="dh-island-detail-copy">{active.expandedDetail}</p>
+
+          {typeof active.progressPercent === 'number' ? (
+            <div
+              className="dh-island-progress-track"
+              role="progressbar"
+              aria-valuenow={active.progressPercent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Progres sesi aktif"
+            >
+              <div
+                className="dh-island-progress-fill"
+                data-tone={cssTone}
+                style={{
+                  transform: `scaleX(${Math.max(0.03, active.progressPercent / 100)})`,
+                }}
+              />
+            </div>
+          ) : null}
+
+          {active.stages && active.stages.length > 0 ? (
+            <ol className="dh-island-stepper" aria-label="Tahapan perjalanan menuju WH-A">
+              {active.stages.map((stage) => (
+                <li
+                  key={stage.label}
+                  className="dh-island-step"
+                  data-done={stage.done ? 'true' : 'false'}
+                  data-active={stage.active ? 'true' : 'false'}
+                >
+                  <span className="dh-island-step-dot" aria-hidden="true" />
+                  <span className="dh-island-step-label">{stage.label}</span>
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </div>
+
+        <div className="dh-island-actions">
+          <button
+            type="button"
+            tabIndex={isExpanded ? 0 : -1}
+            className="dh-btn dh-btn-primary dh-island-cta"
+            onClick={() => {
+              onTriggerTaptic('tap');
+              onClose?.();
+              onAction(active.ctaTarget);
+            }}
+          >
+            {active.ctaLabel}
+          </button>
+          <button
+            type="button"
+            tabIndex={isExpanded ? 0 : -1}
+            className="dh-btn dh-island-close"
+            onClick={handleClose}
+          >
+            Tutup
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (items.length === 0) return null;
   const active =
@@ -122,17 +271,17 @@ export const DynamicIslandLiveActivity: React.FC<DynamicIslandLiveActivityProps>
     <section className="dh-island-wrap" aria-label="Dynamic Island Kontrol Ekosistem">
       <div
         className="dh-island-shell"
-        data-expanded={expanded ? 'true' : 'false'}
+        data-expanded={isExpanded ? 'true' : 'false'}
         data-tone={cssTone}
       >
         <button
           type="button"
           className="dh-island-pill"
-          aria-expanded={expanded}
+          aria-expanded={isExpanded}
           aria-label={`Dynamic Island: ${active.compactTitle} · ${active.compactSubtitle}`}
           onClick={() => {
             onTriggerTaptic('tap');
-            setExpanded((prev) => !prev);
+            setInternalExpanded((prev) => !prev);
           }}
         >
           <span className="dh-island-left">
@@ -163,7 +312,7 @@ export const DynamicIslandLiveActivity: React.FC<DynamicIslandLiveActivityProps>
           </span>
         </button>
 
-        <div className="dh-island-expanded" aria-hidden={!expanded}>
+        <div className="dh-island-expanded" aria-hidden={!isExpanded}>
           <div className="dh-island-expanded-inner">
             <div className="dh-island-body">
               {items.length > 1 ? (
@@ -176,7 +325,7 @@ export const DynamicIslandLiveActivity: React.FC<DynamicIslandLiveActivityProps>
                         key={item.id}
                         type="button"
                         role="tab"
-                        tabIndex={expanded ? 0 : -1}
+                        tabIndex={isExpanded ? 0 : -1}
                         aria-selected={isSelected}
                         data-tone={itemTone}
                         className="dh-island-tab-btn"
@@ -242,11 +391,11 @@ export const DynamicIslandLiveActivity: React.FC<DynamicIslandLiveActivityProps>
               <div className="dh-island-actions">
                 <button
                   type="button"
-                  tabIndex={expanded ? 0 : -1}
+                  tabIndex={isExpanded ? 0 : -1}
                   className="dh-btn dh-btn-primary dh-island-cta"
                   onClick={() => {
                     onTriggerTaptic('tap');
-                    setExpanded(false);
+                    setInternalExpanded(false);
                     onAction(active.ctaTarget);
                   }}
                 >
@@ -254,12 +403,9 @@ export const DynamicIslandLiveActivity: React.FC<DynamicIslandLiveActivityProps>
                 </button>
                 <button
                   type="button"
-                  tabIndex={expanded ? 0 : -1}
+                  tabIndex={isExpanded ? 0 : -1}
                   className="dh-btn dh-island-close"
-                  onClick={() => {
-                    onTriggerTaptic('tap');
-                    setExpanded(false);
-                  }}
+                  onClick={handleClose}
                 >
                   Tutup
                 </button>

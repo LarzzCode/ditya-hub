@@ -283,13 +283,12 @@ export const App: React.FC = () => {
   const [hasNavigated, setHasNavigated] = useState(false);
   const [shiftSubTab, setShiftSubTab] = useState<ShiftSubTab>('my_rhythm');
   const [toolFilter, setToolFilter] = useState<ToolCategoryFilter>('ALL');
-  const [mobileTopbarOpen, setMobileTopbarOpen] = useState(false);
+  const [islandOpen, setIslandOpen] = useState(false);
 
   // Feature #3 (iOS Taptic Engine & Focus Timer): Physical iOS Switch Haptics + Web Audio + Focus Timer
   const [tapticMode, setTapticMode] = useState<TapticMode>(() => loadTapticMode());
   const tapticModeRef = useRef(tapticMode);
   tapticModeRef.current = tapticMode;
-  const tapticEnabled = tapticMode !== 'off';
   const [tapticFocusDialogOpen, setTapticFocusDialogOpen] = useState(false);
   const [controlCenterOpen, setControlCenterOpen] = useState(false);
   const [activeDropCount, setActiveDropCount] = useState(0);
@@ -314,7 +313,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleToggleTaptic = useCallback(() => {
-    setMobileTopbarOpen(false);
+    setIslandOpen(false);
     setTapticFocusDialogOpen(true);
     triggerTaptic('tap', tapticModeRef.current);
   }, []);
@@ -464,7 +463,7 @@ export const App: React.FC = () => {
     }
     fireTaptic('lock');
     sessionUnlockedRef.current = false;
-    setMobileTopbarOpen(false);
+    setIslandOpen(false);
     setIsAppLocked(true);
   }, [fireTaptic, privacyLockConfig]);
 
@@ -493,7 +492,7 @@ export const App: React.FC = () => {
 
   const navigateToView = useCallback(
     (target: HubView, forcedDir?: 'forward' | 'backward' | 'tab') => {
-      setMobileTopbarOpen(false);
+      setIslandOpen(false);
       if (target === activeView) return;
       fireTaptic('tap');
       const dir: 'forward' | 'backward' | 'none' =
@@ -2135,15 +2134,15 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
-    if (!mobileTopbarOpen) return;
+    if (!islandOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       if (topbarRef.current && !topbarRef.current.contains(e.target as Node)) {
-        setMobileTopbarOpen(false);
+        setIslandOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setMobileTopbarOpen(false);
+        setIslandOpen(false);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -2152,7 +2151,7 @@ export const App: React.FC = () => {
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [mobileTopbarOpen]);
+  }, [islandOpen]);
 
   const isViewingToday = selectedDate === jakartaNow.isoDate;
   const todayQuranRecord = quranChecks[jakartaNow.isoDate] || {};
@@ -2596,412 +2595,105 @@ export const App: React.FC = () => {
         onTouchEnd={handleShellTouchEnd}
         onTouchCancel={handleShellTouchCancel}
       >
-        {/* Liquid Glass Element #1: Floating Top Status Capsule (Dynamic Island Tray on Mobile Portrait) */}
+        {/* Liquid Glass Element #1: Unified Dynamic Navbar (DH left · Live Clock Island center · Control Center right) */}
         <header
           ref={topbarRef}
-          className="ios-topbar"
-          data-mobile-open={mobileTopbarOpen ? 'true' : 'false'}
+          className="ios-topbar ios-topbar-unified"
+          data-island-open={islandOpen ? 'true' : 'false'}
         >
-          <div className="ios-topbar-row">
-            <button
-              type="button"
-              onClick={() => setMobileTopbarOpen((prev) => !prev)}
-              aria-expanded={mobileTopbarOpen}
-              aria-controls="mobile-topbar-tray"
-              aria-label={
-                mobileTopbarOpen
-                  ? 'Tutup menu aksi cepat Ditya Hub'
-                  : 'Buka menu aksi cepat Ditya Hub'
-              }
-              className="ios-brand-trigger"
-            >
-              <span className="ios-brand">
+          <div className="ios-topbar-unified-row">
+            <div className="ios-nav-left">
+              <button
+                type="button"
+                className="ios-nav-brand-btn"
+                onClick={() => {
+                  fireTaptic('tap');
+                  setIslandOpen(false);
+                  navigateToView('home');
+                }}
+                aria-label="Kembali ke Beranda Ditya Hub"
+              >
                 <span className="ios-monogram" aria-hidden="true">
                   DH
                 </span>
-                <span className="ios-brand-meta">
-                  <span className="ios-brand-name">Ditya Hub</span>
-                  <span className="ios-brand-time tabular">
-                    {formatDateIdShort(jakartaNow.isoDate)} • {jakartaNow.timeLabel}
-                  </span>
-                </span>
-              </span>
+                <span className="ios-nav-brand-label">Ditya Hub</span>
+              </button>
+            </div>
 
-              <span className="ios-brand-chevron" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                  <path
-                    d="M5.5 7.5L10 12L14.5 7.5"
-                    stroke="currentColor"
-                    strokeWidth="1.9"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </span>
+            <button
+              type="button"
+              className="ios-nav-island-pill"
+              aria-expanded={islandOpen}
+              aria-controls="navbar-dynamic-island"
+              aria-label={`Dynamic Island pukul ${jakartaNow.timeLabel} WIB. ${islandOpen ? 'Tutup detail' : 'Lihat aktivitas live'}`}
+              data-tone={
+                liveActivities[0]?.tone === 'focus'
+                  ? 'violet'
+                  : liveActivities[0]?.tone || 'cobalt'
+              }
+              onClick={() => {
+                fireTaptic('tap');
+                setControlCenterOpen(false);
+                setIslandOpen((prev) => !prev);
+              }}
+            >
+              <span
+                className="dh-island-dot"
+                data-tone={
+                  liveActivities[0]?.tone === 'focus'
+                    ? 'violet'
+                    : liveActivities[0]?.tone || 'cobalt'
+                }
+                aria-hidden="true"
+              />
+              <span className="ios-nav-clock tabular">{jakartaNow.timeLabel}</span>
+              <span className="ios-nav-date">{formatDateIdShort(jakartaNow.isoDate)}</span>
             </button>
 
-            <div className="ios-top-actions">
-              <button
-                type="button"
-                onClick={() => setStandbyOpen(true)}
-                aria-label="Buka Mode StandBy jam meja layar penuh"
-                title="Mode StandBy (Jam Meja)"
-                className="ios-round-btn"
-              >
-                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <circle cx="10" cy="10" r="6.8" stroke="currentColor" strokeWidth="1.6" />
-                  <path d="M10 6.2V10L12.8 11.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setDropDialogOpen(true)}
-                aria-label="Buka Ditya Drop papan klip lintas perangkat"
-                title="Ditya Drop (Clipboard HP dan Laptop)"
-                className="ios-round-btn"
-              >
-                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <rect x="4.5" y="4.5" width="11" height="12.5" rx="2.2" stroke="currentColor" strokeWidth="1.6" />
-                  <path d="M7.5 3.2H12.5V5.2H7.5V3.2Z" stroke="currentColor" strokeWidth="1.5" />
-                  <path d="M7.5 9.2H12.5M7.5 12.2H10.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                </svg>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSpotlightOpen(true)}
-                aria-label="Buka Spotlight pencarian cepat (Ctrl+K)"
-                title="Spotlight pencarian cepat (Ctrl+K atau /)"
-                className="ios-round-btn"
-              >
-                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <circle cx="9" cy="9" r="5.5" stroke="currentColor" strokeWidth="1.7" />
-                  <path d="M13.2 13.2L17 17" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-                </svg>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleToggleTaptic}
-                aria-pressed={tapticEnabled}
-                aria-label={`Taptic Engine (${tapticMode === 'all' ? 'Getar & Audio' : tapticMode === 'haptic_only' ? 'Hening / Getar Saja' : 'Mati'}) & Focus Timer`}
-                title="Pengaturan Taptic Engine & Focus Timer"
-                className="ios-round-btn"
-              >
-                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <rect x="7" y="4.2" width="6" height="11.6" rx="1.8" stroke="currentColor" strokeWidth="1.6" />
-                  <path
-                    d="M4.2 7.2C3.3 8.8 3.3 11.2 4.2 12.8M15.8 7.2C16.7 8.8 16.7 11.2 15.8 12.8"
-                    stroke="currentColor"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </button>
-
+            <div className="ios-nav-right">
               <button
                 type="button"
                 onClick={() => {
                   fireTaptic('tap');
-                  setPrivacyLockDialogOpen(true);
-                }}
-                aria-pressed={Boolean(privacyLockConfig?.enabled)}
-                aria-label={
-                  privacyLockConfig?.enabled
-                    ? 'Pengaturan Kunci Biometrik & PIN Privasi (Aktif)'
-                    : 'Aktifkan Kunci Biometrik & PIN Privasi'
-                }
-                title={
-                  privacyLockConfig?.enabled
-                    ? 'Kunci Privasi: Aktif (Shift+L untuk mengunci)'
-                    : 'Kunci Biometrik & PIN Privasi'
-                }
-                className="ios-round-btn"
-              >
-                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <rect x="4.5" y="9" width="11" height="8" rx="2.2" stroke="currentColor" strokeWidth="1.6" />
-                  <path d="M7 9V6.8C7 5.1 8.3 3.8 10 3.8C11.7 3.8 13 5.1 13 6.8V9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                </svg>
-              </button>
-
-              <button
-                type="button"
-                onClick={toggleStealth}
-                aria-pressed={isStealth}
-                aria-label={isStealth ? 'Nominal saldo disensor, ketuk untuk tampilkan' : 'Sensor nominal saldo (tombol B)'}
-                title="Sensor nominal saldo (tombol B)"
-                className="ios-round-btn"
-              >
-                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  {isStealth ? (
-                    <path
-                      d="M3 3L17 17M8.5 8.6A2 2 0 0011.4 11.5M4.2 6.4C2.9 7.5 2 9 2 10c1.6 3.5 4.8 5.5 8 5.5 1.4 0 2.8-.4 4-1.1M10 4.5c3.2 0 6.4 2 8 5.5-.5 1.1-1.3 2.2-2.3 3.1"
-                      stroke="currentColor"
-                      strokeWidth="1.7"
-                      strokeLinecap="round"
-                    />
-                  ) : (
-                    <>
-                      <path
-                        d="M2 10c1.6-3.5 4.8-5.5 8-5.5s6.4 2 8 5.5c-1.6 3.5-4.8 5.5-8 5.5S3.6 13.5 2 10z"
-                        stroke="currentColor"
-                        strokeWidth="1.7"
-                      />
-                      <circle cx="10" cy="10" r="2.5" stroke="currentColor" strokeWidth="1.7" />
-                    </>
-                  )}
-                </svg>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleCycleScheme}
-                className="ios-round-btn"
-                aria-label={`Ganti tema tampilan, saat ini ${cycleSchemeLabel}`}
-                title={cycleSchemeLabel}
-              >
-                {schemePref === 'light' ? (
-                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <circle cx="10" cy="10" r="3.6" stroke="currentColor" strokeWidth="1.7" />
-                    <path
-                      d="M10 2.3V4.2M10 15.8V17.7M2.3 10H4.2M15.8 10H17.7M4.5 4.5L5.9 5.9M14.1 14.1L15.5 15.5M15.5 4.5L14.1 5.9M5.9 14.1L4.5 15.5"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                ) : (
-                  <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <path
-                      d="M15.8 12.6A6.5 6.5 0 017.4 4.2a6.6 6.6 0 108.4 8.4z"
-                      stroke="currentColor"
-                      strokeWidth="1.7"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  fireTaptic('tap');
-                  setMobileTopbarOpen(false);
+                  setIslandOpen(false);
                   setControlCenterOpen((prev) => !prev);
                 }}
                 aria-expanded={controlCenterOpen}
                 aria-label="Buka Control Center Ditya Hub (Alt+C)"
                 title="Control Center (Alt+C)"
-                className="ios-round-btn"
+                className="ios-round-btn ios-nav-cc-btn"
               >
                 <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                   <path
                     d="M3.5 6.5H16.5M3.5 13.5H16.5"
                     stroke="currentColor"
-                    strokeWidth="1.6"
+                    strokeWidth="1.7"
                     strokeLinecap="round"
                   />
-                  <circle cx="7" cy="6.5" r="2.2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.6" />
-                  <circle cx="13" cy="13.5" r="2.2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.6" />
+                  <circle cx="7" cy="6.5" r="2.2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.7" />
+                  <circle cx="13" cy="13.5" r="2.2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.7" />
                 </svg>
               </button>
             </div>
           </div>
 
           <div
-            id="mobile-topbar-tray"
-            className="ios-mobile-tray"
-            aria-hidden={!mobileTopbarOpen}
+            id="navbar-dynamic-island"
+            className="ios-nav-island-drawer"
+            aria-hidden={!islandOpen}
           >
-            <div className="ios-mobile-tray-inner">
-              <div className="ios-mobile-tray-grid">
-                <button
-                  type="button"
-                  tabIndex={mobileTopbarOpen ? 0 : -1}
-                  onClick={() => {
-                    setMobileTopbarOpen(false);
-                    setStandbyOpen(true);
-                  }}
-                  style={{ '--idx': 0 } as React.CSSProperties}
-                  className="ios-mobile-action-btn"
-                >
-                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <circle cx="10" cy="10" r="6.8" stroke="currentColor" strokeWidth="1.6" />
-                    <path d="M10 6.2V10L12.8 11.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                  <span>StandBy</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={mobileTopbarOpen ? 0 : -1}
-                  onClick={() => {
-                    setMobileTopbarOpen(false);
-                    setDropDialogOpen(true);
-                  }}
-                  style={{ '--idx': 1 } as React.CSSProperties}
-                  className="ios-mobile-action-btn"
-                >
-                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <rect x="4.5" y="4.5" width="11" height="12.5" rx="2.2" stroke="currentColor" strokeWidth="1.6" />
-                    <path d="M7.5 3.2H12.5V5.2H7.5V3.2Z" stroke="currentColor" strokeWidth="1.5" />
-                    <path d="M7.5 9.2H12.5M7.5 12.2H10.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                  </svg>
-                  <span>Drop</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={mobileTopbarOpen ? 0 : -1}
-                  onClick={() => {
-                    setMobileTopbarOpen(false);
-                    setSpotlightOpen(true);
-                  }}
-                  style={{ '--idx': 2 } as React.CSSProperties}
-                  className="ios-mobile-action-btn"
-                >
-                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <circle cx="9" cy="9" r="5.5" stroke="currentColor" strokeWidth="1.7" />
-                    <path d="M13.2 13.2L17 17" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-                  </svg>
-                  <span>Cari</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={mobileTopbarOpen ? 0 : -1}
-                  onClick={toggleStealth}
-                  aria-pressed={isStealth}
-                  style={{ '--idx': 3 } as React.CSSProperties}
-                  className="ios-mobile-action-btn"
-                >
-                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    {isStealth ? (
-                      <path
-                        d="M3 3L17 17M8.5 8.6A2 2 0 0011.4 11.5M4.2 6.4C2.9 7.5 2 9 2 10c1.6 3.5 4.8 5.5 8 5.5 1.4 0 2.8-.4 4-1.1M10 4.5c3.2 0 6.4 2 8 5.5-.5 1.1-1.3 2.2-2.3 3.1"
-                        stroke="currentColor"
-                        strokeWidth="1.7"
-                        strokeLinecap="round"
-                      />
-                    ) : (
-                      <>
-                        <path
-                          d="M2 10c1.6-3.5 4.8-5.5 8-5.5s6.4 2 8 5.5c-1.6 3.5-4.8 5.5-8 5.5S3.6 13.5 2 10z"
-                          stroke="currentColor"
-                          strokeWidth="1.7"
-                        />
-                        <circle cx="10" cy="10" r="2.5" stroke="currentColor" strokeWidth="1.7" />
-                      </>
-                    )}
-                  </svg>
-                  <span>{isStealth ? 'Sembunyi' : 'Sensor'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={mobileTopbarOpen ? 0 : -1}
-                  onClick={handleCycleScheme}
-                  style={{ '--idx': 4 } as React.CSSProperties}
-                  className="ios-mobile-action-btn"
-                >
-                  {schemePref === 'light' ? (
-                    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                      <circle cx="10" cy="10" r="3.6" stroke="currentColor" strokeWidth="1.7" />
-                      <path
-                        d="M10 2.3V4.2M10 15.8V17.7M2.3 10H4.2M15.8 10H17.7M4.5 4.5L5.9 5.9M14.1 14.1L15.5 15.5M15.5 4.5L14.1 5.9M5.9 14.1L4.5 15.5"
-                        stroke="currentColor"
-                        strokeWidth="1.6"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  ) : (
-                    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                      <path
-                        d="M15.8 12.6A6.5 6.5 0 017.4 4.2a6.6 6.6 0 108.4 8.4z"
-                        stroke="currentColor"
-                        strokeWidth="1.7"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  )}
-                  <span>Tema</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={mobileTopbarOpen ? 0 : -1}
-                  onClick={handleToggleTaptic}
-                  aria-pressed={tapticEnabled}
-                  style={{ '--idx': 5 } as React.CSSProperties}
-                  className="ios-mobile-action-btn"
-                >
-                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <rect x="7" y="4.2" width="6" height="11.6" rx="1.8" stroke="currentColor" strokeWidth="1.6" />
-                    <path
-                      d="M4.2 7.2C3.3 8.8 3.3 11.2 4.2 12.8M15.8 7.2C16.7 8.8 16.7 11.2 15.8 12.8"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                  <span>Taptic</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={mobileTopbarOpen ? 0 : -1}
-                  onClick={() => {
-                    fireTaptic('tap');
-                    setMobileTopbarOpen(false);
-                    setPrivacyLockDialogOpen(true);
-                  }}
-                  aria-pressed={Boolean(privacyLockConfig?.enabled)}
-                  style={{ '--idx': 6 } as React.CSSProperties}
-                  className="ios-mobile-action-btn"
-                >
-                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <rect x="4.5" y="9" width="11" height="8" rx="2.2" stroke="currentColor" strokeWidth="1.6" />
-                    <path d="M7 9V6.8C7 5.1 8.3 3.8 10 3.8C11.7 3.8 13 5.1 13 6.8V9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                  </svg>
-                  <span>{privacyLockConfig?.enabled ? 'Terkunci' : 'Kunci'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  tabIndex={mobileTopbarOpen ? 0 : -1}
-                  onClick={() => {
-                    fireTaptic('tap');
-                    setMobileTopbarOpen(false);
-                    setControlCenterOpen(true);
-                  }}
-                  aria-expanded={controlCenterOpen}
-                  aria-label="Buka Control Center Ditya Hub"
-                  style={{ '--idx': 7 } as React.CSSProperties}
-                  className="ios-mobile-action-btn"
-                >
-                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <path
-                      d="M3.5 6.5H16.5M3.5 13.5H16.5"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                    />
-                    <circle cx="7" cy="6.5" r="2.2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.6" />
-                    <circle cx="13" cy="13.5" r="2.2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.6" />
-                  </svg>
-                  <span>Kontrol</span>
-                </button>
-              </div>
+            <div className="ios-nav-island-drawer-inner">
+              <DynamicIslandLiveActivity
+                embedded
+                expanded={islandOpen}
+                onClose={() => setIslandOpen(false)}
+                activities={liveActivities}
+                onAction={handleLiveActivityAction}
+                onTriggerTaptic={fireTaptic}
+              />
             </div>
           </div>
         </header>
-
-        <DynamicIslandLiveActivity
-          activities={liveActivities}
-          onAction={handleLiveActivityAction}
-          onTriggerTaptic={fireTaptic}
-        />
 
         <main id="main-content">
           {pullPx > 0 || isRefreshing || refreshStatusText ? (
@@ -4858,6 +4550,9 @@ export const App: React.FC = () => {
         onOpenStandby={() => setStandbyOpen(true)}
         onOpenDrop={() => setDropDialogOpen(true)}
         onOpenSpotlight={() => setSpotlightOpen(true)}
+        onOpenFocusTimer={() => setTapticFocusDialogOpen(true)}
+        onOpenPrivacySettings={() => setPrivacyLockDialogOpen(true)}
+        onOpenTelegramBot={() => setTelegramDialogOpen(true)}
         shiftTitle={todayMeta.title}
         shiftHours={todayMeta.hours}
         weatherSummary={
