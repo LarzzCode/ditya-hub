@@ -4103,8 +4103,24 @@ test('Telegram 21:00 WIB daily Lar Finance transactions recap supports live Supa
               transaction_date: '2026-12-24',
               description: 'Bonus lembur',
               created_at: '2026-12-24T09:15:00Z',
+              tags: ['time:08:15'],
               categories: { name: 'Side Income', type: 'income' },
               wallets: { name: 'SeaBank' },
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/rest/v1/transfers')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'tr_live_1',
+              amount: 100000,
+              transfer_date: '2026-12-24',
+              created_at: '2026-12-24T06:00:00Z',
+              from_wallet: { name: 'BCA' },
+              to_wallet: { name: 'Tunai' },
             },
           ]),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -4138,6 +4154,9 @@ test('Telegram 21:00 WIB daily Lar Finance transactions recap supports live Supa
     assert.ok(liveHtml.includes('Makan siang gudang'));
     assert.ok(liveHtml.includes('Side Income'));
     assert.ok(liveHtml.includes('Bonus lembur'));
+    assert.ok(liveHtml.includes('08:15 WIB'));
+    assert.ok(liveHtml.includes('Transfer Antar Dompet (1)'));
+    assert.ok(liveHtml.includes('BCA → Tunai'));
     assert.ok(liveHtml.includes('+Rp 150.000'));
     assert.ok(liveHtml.includes('-Rp 25.000'));
     assert.ok(liveHtml.includes('+Rp 125.000'));
@@ -4172,7 +4191,7 @@ test('Telegram 21:00 WIB daily Lar Finance transactions recap supports live Supa
             category: 'Transport',
             wallet: 'GoPay',
             description: 'Bensin Pertalite',
-            createdAt: '2026-12-25T01:00:00Z',
+            createdAt: '2026-12-25T01:00:00',
           },
           {
             id: 'tx_2',
@@ -4184,6 +4203,35 @@ test('Telegram 21:00 WIB daily Lar Finance transactions recap supports live Supa
             createdAt: '2026-12-25T08:00:00Z',
           },
         ],
+        transfers: [
+          {
+            id: 'tr_1',
+            amount: 75000,
+            fromWallet: 'BCA',
+            toWallet: 'GoPay',
+            transferDate: '2026-12-25',
+            createdAt: '2026-12-25T02:00:00',
+          },
+        ],
+        recentDays: [
+          {
+            dateIso: '2026-12-23',
+            todayIncome: 0,
+            todayExpense: 12000,
+            transactions: [
+              {
+                id: 'tx_prev',
+                type: 'expense',
+                amount: 12000,
+                category: 'Food',
+                wallet: 'Tunai',
+                description: 'Kopi susu',
+                createdAt: '2026-12-23T03:00:00Z',
+              },
+            ],
+            transfers: [],
+          },
+        ],
       }),
     });
     const syncRes = await workerMod.handleFinanceDailySyncRequest(syncReq, envKvOnly);
@@ -4191,16 +4239,26 @@ test('Telegram 21:00 WIB daily Lar Finance transactions recap supports live Supa
     const syncJson = await syncRes.json();
     assert.equal(syncJson.ok, true);
     assert.equal(syncJson.count, 2);
+    assert.equal(syncJson.transferCount, 1);
+    assert.equal(syncJson.syncedDays, 2);
 
-    // 4. /transaksi command reads KV snapshot cleanly
+    // 4. /transaksi command reads KV snapshot cleanly (including naive UTC timestamp -> WIB & transfer)
     const cmdOut = await workerMod.executeTelegramBotCommandWithMarkup('/transaksi 25', envKvOnly, {
       nowMs: Date.UTC(2026, 11, 25, 14, 0, 0),
     });
     assert.ok(cmdOut.text.includes('Bensin Pertalite'));
+    assert.ok(cmdOut.text.includes('08:00 WIB'));
+    assert.ok(cmdOut.text.includes('BCA → GoPay'));
     assert.ok(cmdOut.text.includes('Transfer pesanan'));
     assert.ok(cmdOut.text.includes('Rp 2.450.000'));
     assert.ok(cmdOut.text.includes('Snapshot Ditya Hub'));
     assert.ok(cmdOut.replyMarkup?.inline_keyboard?.[0]?.some((btn) => btn.callback_data === 'fin:refresh:2026-12-25'));
+
+    const cmdPrev = await workerMod.executeTelegramBotCommandWithMarkup('/transaksi 23', envKvOnly, {
+      nowMs: Date.UTC(2026, 11, 25, 14, 0, 0),
+    });
+    assert.ok(cmdPrev.text.includes('Kopi susu'));
+    assert.ok(cmdPrev.text.includes('-Rp 12.000'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

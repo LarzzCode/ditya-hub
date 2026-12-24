@@ -137,6 +137,25 @@ export interface FinanceDailyTransactionItem {
   wallet: string;
   description: string;
   createdAt: string;
+  timeWib?: string;
+}
+
+export interface FinanceDailyTransferItem {
+  id: string;
+  amount: number;
+  fromWallet: string;
+  toWallet: string;
+  transferDate: string;
+  createdAt: string;
+  timeWib?: string;
+}
+
+export interface FinanceDailyBucket {
+  dateIso: string;
+  todayIncome: number;
+  todayExpense: number;
+  transactions: FinanceDailyTransactionItem[];
+  transfers: FinanceDailyTransferItem[];
 }
 
 export interface FinanceLiveSummary {
@@ -148,6 +167,8 @@ export interface FinanceLiveSummary {
   todayIso?: string;
   todayIncome?: number;
   todayTransactions?: FinanceDailyTransactionItem[];
+  todayTransfers?: FinanceDailyTransferItem[];
+  recentDays?: FinanceDailyBucket[];
 }
 
 export async function syncDailyFinanceSnapshotToWorker(
@@ -167,6 +188,12 @@ export async function syncDailyFinanceSnapshotToWorker(
         transactions: Array.isArray(summary.todayTransactions)
           ? summary.todayTransactions.slice(0, 80)
           : [],
+        transfers: Array.isArray(summary.todayTransfers)
+          ? summary.todayTransfers.slice(0, 40)
+          : [],
+        recentDays: Array.isArray(summary.recentDays)
+          ? summary.recentDays.slice(0, 7)
+          : undefined,
       }),
     });
   } catch {
@@ -251,21 +278,55 @@ interface RawTxRow {
   transaction_date: string | null;
   description?: string | null;
   created_at: string | null;
+  tags?: string[] | null;
   categories: { name?: string; type?: string } | { name?: string; type?: string }[] | null;
   wallets?: { name?: string } | { name?: string }[] | null;
 }
 
 interface RawWalletRow {
   id: string | number;
+  name?: string | null;
   saldo_awal?: number | string | null;
 }
 
 interface RawTransferRow {
+  id?: string | number | null;
   amount: number | string | null;
   from_wallet_id: string | number | null;
   to_wallet_id: string | number | null;
   transfer_date: string | null;
   created_at: string | null;
+}
+
+function extractLarFinanceTimeTag(tags?: string[] | null): string {
+  if (!Array.isArray(tags)) return '';
+  const hit = tags.find((tag) => String(tag || '').toLowerCase().startsWith('time:'));
+  if (!hit) return '';
+  const raw = String(hit).slice('time:'.length).trim();
+  const match = raw.match(/^([01]?\d|2[0-3])[:.]([0-5]\d)(?:[:.][0-5]\d)?$/);
+  if (!match) return '';
+  return `${match[1].padStart(2, '0')}:${match[2]} WIB`;
+}
+
+function shiftIsoDateUtc(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
+}
+
+function dedupeById<T extends { id?: string | number | null }>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const row of rows) {
+    if (row.id === null || row.id === undefined) {
+      out.push(row);
+      continue;
+    }
+    const key = String(row.id);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(row);
+  }
+  return out;
 }
 
 interface RawAdjustmentRow {
@@ -308,18 +369,24 @@ export async function fetchFinanceMonthlySummary(
     fetchAllRows<RawTxRow>(() =>
       client
         .from('transactions')
-        .select('id, amount, wallet_id, transaction_date, description, created_at, categories(name, type), wallets(name)')
+        .select('id, amount, wallet_id, transaction_date, description, created_at, tags, categories(name, type), wallets(name)')
         .eq('user_id', user.id)
+        .order('transaction_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
     ),
     client
       .from('wallets')
-      .select('id, saldo_awal')
+      .select('id, name, saldo_awal')
       .eq('user_id', user.id),
     fetchAllRows<RawTransferRow>(() =>
       client
         .from('transfers')
-        .select('amount, from_wallet_id, to_wallet_id, transfer_date, created_at')
+        .select('id, amount, from_wallet_id, to_wallet_id, transfer_date, created_at')
         .eq('user_id', user.id)
+        .order('transfer_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
     ),
     client
       .from('wallet_adjustments')
@@ -331,10 +398,31 @@ export async function fetchFinanceMonthlySummary(
     throw new Error(`Gagal membaca transaksi Lar Finance: ${txRes.error.message}`);
   }
 
-  const transactions = txRes.data || [];
+  const transactions = dedupeById(txRes.data || []);
   const wallets = (walletRes.data || []) as RawWalletRow[];
-  const transfers = transferRes.error ? [] : transferRes.data || [];
+  const walletNameById = new Map(
+    wallets.map((w) => [String(w.id), String(w.name || '').trim() || 'Dompet'])
+  );
+  const transfers = transferRes.error ? [] : dedupeById(transferRes.data || []);
   const adjustments = (adjustmentRes.error ? [] : adjustmentRes.data || []) as RawAdjustmentRow[];
+
+  const recentDateSet = new Set<string>();
+  const recentDateList: string[] = [];
+  for (let delta = -6; delta <= 0; delta += 1) {
+    const dIso = shiftIsoDateUtc(todayIso, delta);
+    recentDateSet.add(dIso);
+    recentDateList.push(dIso);
+  }
+  const bucketMap = new Map<string, FinanceDailyBucket>();
+  for (const dIso of recentDateList) {
+    bucketMap.set(dIso, {
+      dateIso: dIso,
+      todayIncome: 0,
+      todayExpense: 0,
+      transactions: [],
+      transfers: [],
+    });
+  }
 
   let todayIncome = 0;
   let todayExpense = 0;
@@ -356,20 +444,55 @@ export async function fetchFinanceMonthlySummary(
         todayExpense += amount;
       }
     }
-    if (row.transaction_date === todayIso) {
-      todayTransactions.push({
+    if (row.transaction_date && recentDateSet.has(row.transaction_date)) {
+      const timeTagWib = extractLarFinanceTimeTag(row.tags);
+      const item: FinanceDailyTransactionItem = {
         id: String(row.id ?? `${row.created_at || ''}_${amount}_${todayTransactions.length}`),
         type: txType,
         amount,
         category: getTxCategoryName(row),
-        wallet: getTxWalletName(row),
+        wallet: getTxWalletName(row) || (row.wallet_id != null ? walletNameById.get(String(row.wallet_id)) || '' : ''),
         description: String(row.description || '').trim(),
         createdAt: String(row.created_at || ''),
+        ...(timeTagWib ? { timeWib: timeTagWib } : {}),
+      };
+      const bucket = bucketMap.get(row.transaction_date);
+      if (bucket) {
+        if (txType === 'income') bucket.todayIncome += amount;
+        else bucket.todayExpense += amount;
+        bucket.transactions.push(item);
+      }
+      if (row.transaction_date === todayIso) {
+        todayTransactions.push(item);
+      }
+    }
+  }
+
+  for (const tr of transfers) {
+    const dIso = tr.transfer_date || '';
+    if (!dIso || !recentDateSet.has(dIso)) continue;
+    const amount = Number(tr.amount || 0);
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+    const bucket = bucketMap.get(dIso);
+    if (bucket) {
+      bucket.transfers.push({
+        id: String(tr.id ?? `tr_${tr.created_at || ''}_${amount}_${bucket.transfers.length}`),
+        amount,
+        fromWallet: tr.from_wallet_id != null ? walletNameById.get(String(tr.from_wallet_id)) || 'Dompet' : 'Dompet',
+        toWallet: tr.to_wallet_id != null ? walletNameById.get(String(tr.to_wallet_id)) || 'Dompet' : 'Dompet',
+        transferDate: dIso,
+        createdAt: String(tr.created_at || ''),
       });
     }
   }
 
+  for (const bucket of bucketMap.values()) {
+    bucket.transactions.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    bucket.transfers.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
   todayTransactions.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const todayTransfers = bucketMap.get(todayIso)?.transfers || [];
+  const recentDays = recentDateList.map((dIso) => bucketMap.get(dIso)!).filter(Boolean);
 
   let totalBalance = lifetimeIncome - lifetimeExpense;
 
@@ -464,6 +587,8 @@ export async function fetchFinanceMonthlySummary(
     todayIso,
     todayIncome,
     todayTransactions,
+    todayTransfers,
+    recentDays,
   };
 }
 

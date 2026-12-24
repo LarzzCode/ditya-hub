@@ -1706,7 +1706,10 @@ function formatRupiahWorker(amount) {
 
 function formatWibTimeFromIso(rawIso) {
   if (!rawIso) return '';
-  const ts = Date.parse(String(rawIso));
+  const text = String(rawIso).trim();
+  const normalized =
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(text) ? `${text}Z` : text;
+  const ts = Date.parse(normalized);
   if (!Number.isFinite(ts)) return '';
   try {
     return `${new Intl.DateTimeFormat('id-ID', {
@@ -1720,6 +1723,36 @@ function formatWibTimeFromIso(rawIso) {
   } catch {
     return '';
   }
+}
+
+function extractTimeTagWib(tags) {
+  if (!Array.isArray(tags)) return '';
+  const hit = tags.find((t) => String(t || '').toLowerCase().startsWith('time:'));
+  if (!hit) return '';
+  const raw = String(hit).slice('time:'.length).trim();
+  const match = raw.match(/^([01]?\d|2[0-3])[:.]([0-5]\d)(?:[:.][0-5]\d)?$/);
+  if (!match) return '';
+  return `${match[1].padStart(2, '0')}:${match[2]} WIB`;
+}
+
+function sanitizeFinanceTransferItem(raw, fallbackIndex = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const amount = Number(raw.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const fromWallet = String(raw.fromWallet || raw.from_wallet || '').trim().slice(0, 48) || 'Dompet';
+  const toWallet = String(raw.toWallet || raw.to_wallet || '').trim().slice(0, 48) || 'Dompet';
+  const transferDate = String(raw.transferDate || raw.transfer_date || '').trim().slice(0, 10);
+  const createdAt = String(raw.createdAt || raw.created_at || '').trim().slice(0, 40);
+  const timeWib = String(raw.timeWib || '').trim().slice(0, 20) || formatWibTimeFromIso(createdAt);
+  return {
+    id: String(raw.id ?? `tr_${fallbackIndex}`).slice(0, 64),
+    amount: Math.round(amount),
+    fromWallet,
+    toWallet,
+    transferDate,
+    createdAt,
+    timeWib,
+  };
 }
 
 function formatIsoDateLabelWib(isoDate) {
@@ -1803,55 +1836,97 @@ export async function handleFinanceDailySyncRequest(request, env) {
         ? body.dateIso.trim()
         : clock.todayIso;
 
-    const rawItems = Array.isArray(body?.transactions) ? body.transactions.slice(0, 80) : [];
-    const items = [];
-    for (let i = 0; i < rawItems.length; i += 1) {
-      const clean = sanitizeFinanceDailyItem(rawItems[i], i);
-      if (clean) items.push(clean);
-    }
+    const buildNormalizedSnapshot = (entry, fallbackDate, fallbackBalance) => {
+      const targetDate =
+        typeof entry?.dateIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.dateIso.trim())
+          ? entry.dateIso.trim()
+          : fallbackDate;
+      const rawItems = Array.isArray(entry?.transactions) ? entry.transactions.slice(0, 80) : [];
+      const items = [];
+      for (let i = 0; i < rawItems.length; i += 1) {
+        const clean = sanitizeFinanceDailyItem(rawItems[i], i);
+        if (clean) items.push(clean);
+      }
+      const rawTransfers = Array.isArray(entry?.transfers) ? entry.transfers.slice(0, 40) : [];
+      const transfers = [];
+      for (let i = 0; i < rawTransfers.length; i += 1) {
+        const cleanTr = sanitizeFinanceTransferItem(rawTransfers[i], i);
+        if (cleanTr) transfers.push(cleanTr);
+      }
+      let computedIncome = 0;
+      let computedExpense = 0;
+      for (const item of items) {
+        if (item.type === 'income') computedIncome += item.amount;
+        else computedExpense += item.amount;
+      }
+      const totalIncome = Number.isFinite(Number(entry?.todayIncome))
+        ? Math.max(0, Math.round(Number(entry.todayIncome)))
+        : computedIncome;
+      const totalExpense = Number.isFinite(Number(entry?.todayExpense))
+        ? Math.max(0, Math.round(Number(entry.todayExpense)))
+        : computedExpense;
+      const balVal =
+        entry?.totalBalance !== null &&
+        entry?.totalBalance !== undefined &&
+        Number.isFinite(Number(entry.totalBalance))
+          ? Math.round(Number(entry.totalBalance))
+          : fallbackBalance;
+      return {
+        dateIso: targetDate,
+        totalIncome,
+        totalExpense,
+        netFlow: totalIncome - totalExpense,
+        totalBalance: balVal,
+        items,
+        transfers,
+        updatedAt: new Date().toISOString(),
+      };
+    };
 
-    let computedIncome = 0;
-    let computedExpense = 0;
-    for (const item of items) {
-      if (item.type === 'income') computedIncome += item.amount;
-      else computedExpense += item.amount;
-    }
-
-    const totalIncome = Number.isFinite(Number(body?.todayIncome))
-      ? Math.max(0, Math.round(Number(body.todayIncome)))
-      : computedIncome;
-    const totalExpense = Number.isFinite(Number(body?.todayExpense))
-      ? Math.max(0, Math.round(Number(body.todayExpense)))
-      : computedExpense;
-    const totalBalance =
+    const primaryBalance =
       body?.totalBalance !== null &&
       body?.totalBalance !== undefined &&
       Number.isFinite(Number(body.totalBalance))
         ? Math.round(Number(body.totalBalance))
         : null;
 
-    const snapshot = {
-      dateIso,
-      totalIncome,
-      totalExpense,
-      netFlow: totalIncome - totalExpense,
-      totalBalance,
-      items,
-      updatedAt: new Date().toISOString(),
-    };
+    const snapshot = buildNormalizedSnapshot(body, dateIso, primaryBalance);
+    let syncedDays = 1;
 
-    await env.DITYA_SYNC_KV.put(`${FINANCE_DAILY_KV_PREFIX}${dateIso}`, JSON.stringify(snapshot), {
+    await env.DITYA_SYNC_KV.put(`${FINANCE_DAILY_KV_PREFIX}${snapshot.dateIso}`, JSON.stringify(snapshot), {
       expirationTtl: 7 * 86400,
     });
-    if (totalBalance !== null) {
+
+    if (Array.isArray(body?.recentDays)) {
+      const seenDates = new Set([snapshot.dateIso]);
+      for (const dayEntry of body.recentDays.slice(0, 7)) {
+        const dayIso =
+          typeof dayEntry?.dateIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dayEntry.dateIso.trim())
+            ? dayEntry.dateIso.trim()
+            : '';
+        if (!dayIso || seenDates.has(dayIso)) continue;
+        seenDates.add(dayIso);
+        const daySnap = buildNormalizedSnapshot(dayEntry, dayIso, null);
+        await env.DITYA_SYNC_KV.put(`${FINANCE_DAILY_KV_PREFIX}${dayIso}`, JSON.stringify(daySnap), {
+          expirationTtl: 7 * 86400,
+        });
+        syncedDays += 1;
+      }
+    }
+
+    if (primaryBalance !== null) {
       await env.DITYA_SYNC_KV.put(
         FINANCE_DAILY_LATEST_BAL_KV_KEY,
-        JSON.stringify({ totalBalance, dateIso, updatedAt: snapshot.updatedAt }),
+        JSON.stringify({ totalBalance: primaryBalance, dateIso: snapshot.dateIso, updatedAt: snapshot.updatedAt }),
         { expirationTtl: 30 * 86400 }
       );
     }
 
-    return jsonResponse({ ok: true, dateIso, count: items.length }, 200, request);
+    return jsonResponse(
+      { ok: true, dateIso: snapshot.dateIso, count: snapshot.items.length, transferCount: snapshot.transfers.length, syncedDays },
+      200,
+      request
+    );
   }
 
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
@@ -1917,7 +1992,7 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
       }
 
       const params = [
-        'select=id,amount,transaction_date,description,payment_method,created_at,categories(name,type),wallets(name)',
+        'select=id,amount,transaction_date,description,payment_method,created_at,tags,categories(name,type),wallets(name)',
         `transaction_date=eq.${encodeURIComponent(safeIso)}`,
         'order=created_at.asc',
       ];
@@ -1937,6 +2012,43 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
         throw new Error(`Supabase REST ${txRes.status}`);
       }
       const rows = await txRes.json();
+      let liveTransfers = [];
+      try {
+        const trParams = [
+          'select=id,amount,transfer_date,created_at,from_wallet:wallets!from_wallet_id(name),to_wallet:wallets!to_wallet_id(name)',
+          `transfer_date=eq.${encodeURIComponent(safeIso)}`,
+          'order=created_at.asc',
+        ];
+        if (userIdFilter) {
+          trParams.push(`user_id=eq.${encodeURIComponent(userIdFilter)}`);
+        }
+        const trRes = await fetchImpl(`${supabaseUrl}/rest/v1/transfers?${trParams.join('&')}`, {
+          method: 'GET',
+          headers: { apikey: apiKey, Authorization: `Bearer ${bearer}`, Accept: 'application/json' },
+        });
+        if (trRes.ok) {
+          const trRows = await trRes.json();
+          if (Array.isArray(trRows)) {
+            liveTransfers = trRows
+              .map((tr, idx) =>
+                sanitizeFinanceTransferItem(
+                  {
+                    id: tr?.id,
+                    amount: tr?.amount,
+                    fromWallet: Array.isArray(tr?.from_wallet) ? tr.from_wallet[0]?.name : tr?.from_wallet?.name,
+                    toWallet: Array.isArray(tr?.to_wallet) ? tr.to_wallet[0]?.name : tr?.to_wallet?.name,
+                    transferDate: tr?.transfer_date,
+                    createdAt: tr?.created_at,
+                  },
+                  idx
+                )
+              )
+              .filter(Boolean);
+          }
+        }
+      } catch {
+        liveTransfers = [];
+      }
       if (Array.isArray(rows)) {
         const items = [];
         let totalIncome = 0;
@@ -1946,6 +2058,7 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
           const catRel = Array.isArray(row?.categories) ? row.categories[0] : row?.categories;
           const walletRel = Array.isArray(row?.wallets) ? row.wallets[0] : row?.wallets;
           const type = catRel?.type === 'income' ? 'income' : 'expense';
+          const tagTimeWib = extractTimeTagWib(row?.tags);
           const clean = sanitizeFinanceDailyItem(
             {
               id: row?.id,
@@ -1955,6 +2068,7 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
               wallet: walletRel?.name || row?.payment_method || '',
               description: row?.description || '',
               createdAt: row?.created_at || '',
+              ...(tagTimeWib ? { timeWib: tagTimeWib } : {}),
             },
             i
           );
@@ -1971,6 +2085,7 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
           netFlow: totalIncome - totalExpense,
           totalBalance: latestBalance,
           items,
+          transfers: liveTransfers,
         };
       }
     } catch {
@@ -1984,6 +2099,9 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
       const clean = sanitizeFinanceDailyItem(cachedSnapshot.items[i], i);
       if (clean) items.push(clean);
     }
+    const transfers = Array.isArray(cachedSnapshot.transfers)
+      ? cachedSnapshot.transfers.map((tr, i) => sanitizeFinanceTransferItem(tr, i)).filter(Boolean)
+      : [];
     const totalIncome = Number.isFinite(Number(cachedSnapshot.totalIncome))
       ? Math.max(0, Math.round(Number(cachedSnapshot.totalIncome)))
       : items.filter((it) => it.type === 'income').reduce((acc, it) => acc + it.amount, 0);
@@ -1998,6 +2116,7 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
       netFlow: totalIncome - totalExpense,
       totalBalance: latestBalance,
       items,
+      transfers,
       updatedAt: cachedSnapshot.updatedAt || '',
     };
   }
@@ -2010,6 +2129,7 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
     netFlow: 0,
     totalBalance: latestBalance,
     items: [],
+    transfers: [],
   };
 }
 
@@ -2061,7 +2181,9 @@ export function buildFinanceRecapTelegramHtml({
     `<blockquote>${summaryLines.join('\n')}</blockquote>`,
   ];
 
-  if (items.length === 0) {
+  const transfers = Array.isArray(recap.transfers) ? recap.transfers : [];
+
+  if (items.length === 0 && transfers.length === 0) {
     lines.push('');
     lines.push('<i>Belum ada transaksi masuk maupun keluar yang tercatat pada tanggal ini.</i>');
   } else {
@@ -2092,6 +2214,17 @@ export function buildFinanceRecapTelegramHtml({
     if (hiddenCount > 0) {
       lines.push('');
       lines.push(`<i>...dan ${hiddenCount} transaksi lainnya tersedia lengkap di Lar Finance.</i>`);
+    }
+
+    if (transfers.length > 0) {
+      lines.push('');
+      lines.push(`<b>Transfer Antar Dompet (${transfers.length})</b>`);
+      for (const tr of transfers.slice(0, 6)) {
+        const meta = tr.timeWib ? ` · ${tr.timeWib}` : '';
+        lines.push(
+          `• <b>${escapeTgHtml(tr.fromWallet)} → ${escapeTgHtml(tr.toWallet)}</b>: <code>${formatRupiahWorker(tr.amount)}</code>${meta ? ` <i>${escapeTgHtml(meta)}</i>` : ''}`
+        );
+      }
     }
   }
 
