@@ -5526,4 +5526,204 @@ test('v52.1: Structured Siri Form/Multipart catat preserves normal Telegram flow
   }
 });
 
+test('v52.2: 4-layer anti-duplicate protection (15s worker dedup, claim lease, single-flight flush, DB dedup) and #apple-shortcut tag', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-v522-dedup-'));
+  try {
+    const workerOut = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: workerOut,
+    });
+    const workerMod = await import(pathToFileURL(workerOut).href);
+
+    const kvMap = new Map();
+    const mockKv = {
+      async get(key, type) {
+        if (!kvMap.has(key)) return null;
+        const raw = kvMap.get(key);
+        return type === 'json' ? JSON.parse(raw) : raw;
+      },
+      async put(key, value) {
+        kvMap.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+      },
+      async delete(key) {
+        kvMap.delete(key);
+      },
+    };
+    const envQueueOnly = { DITYA_SYNC_KV: mockKv };
+    const cfgRes = await workerMod.handleShortcutConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut-config', { method: 'POST' }),
+      envQueueOnly
+    );
+    const { token } = await cfgRes.json();
+
+    // 1. Worker 15s rapid-duplicate guard (two identical Siri calls 2s apart queue ONLY 1 item)
+    const t0 = Date.UTC(2026, 11, 25, 18, 0, 0); // 01:00 WIB
+    const makeCatatReq = () =>
+      new Request(
+        `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=catat&token=${token}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            type: 'Pengeluaran',
+            amount: '10000',
+            description: 'Test',
+            wallet: 'Cash',
+          }).toString(),
+        }
+      );
+
+    await workerMod.handleShortcutBridgeRequest(makeCatatReq(), envQueueOnly, { nowMs: t0 });
+    await workerMod.handleShortcutBridgeRequest(makeCatatReq(), envQueueOnly, { nowMs: t0 + 2000 });
+    const qAfter2s = JSON.parse(kvMap.get('ditya_finance_pending_tx_v1'));
+    assert.equal(qAfter2s.length, 1);
+    assert.equal(qAfter2s[0].sourceTag, 'apple-shortcut');
+
+    // Call 20s later is allowed to queue normally
+    await workerMod.handleShortcutBridgeRequest(makeCatatReq(), envQueueOnly, { nowMs: t0 + 20000 });
+    const qAfter20s = JSON.parse(kvMap.get('ditya_finance_pending_tx_v1'));
+    assert.equal(qAfter20s.length, 2);
+
+    // 2. Claim lease grants exclusive lease to caller 1, caller 2 gets [] until ack
+    const claim1 = await (
+      await workerMod.handleFinanceQuickQueueRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-quick-queue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'claim', leaseMs: 45000 }),
+        }),
+        envQueueOnly
+      )
+    ).json();
+    assert.equal(claim1.items.length, 2);
+
+    const claim2 = await (
+      await workerMod.handleFinanceQuickQueueRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-quick-queue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'claim', leaseMs: 45000 }),
+        }),
+        envQueueOnly
+      )
+    ).json();
+    assert.equal(claim2.items.length, 0);
+
+    // 3. Client flushPendingTelegramTransactions: single-flight mutex, stale KV guard, DB dedup, sourceTag
+    const ecoOut = path.join(tmpDir, 'ecosystemData-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'src/lib/ecosystemData.ts')],
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      outfile: ecoOut,
+    });
+    const ecoMod = await import(pathToFileURL(ecoOut).href);
+
+    const origFetch = globalThis.fetch;
+    const staleItem = {
+      queueId: 'q_siri_stale_1',
+      type: 'expense',
+      amount: 10000,
+      description: 'Test',
+      walletHint: 'Cash',
+      categoryHint: '',
+      sourceTag: 'apple-shortcut',
+      dateIso: '2026-12-26',
+      timeWib: '01:00 WIB',
+      createdAt: '2026-12-25T18:00:00Z',
+    };
+    const dbRows = [];
+    let fetchMode = 'stale';
+    globalThis.fetch = async (url, init = {}) => {
+      if (String(url).includes('/api/finance-quick-queue')) {
+        const body = init.body ? JSON.parse(init.body) : {};
+        if (body.action === 'claim') {
+          return new Response(
+            JSON.stringify({ ok: true, items: fetchMode === 'empty' ? [] : [staleItem] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, remaining: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return origFetch(url, init);
+    };
+
+    const makeMockClient = () => ({
+      auth: {
+        async getSession() {
+          return { data: { session: { user: { id: 'u-1' } } }, error: null };
+        },
+      },
+      from() {
+        return {
+          select() {
+            const chain = {
+              eq() { return chain; },
+              async limit() {
+                return { data: [...dbRows], error: null };
+              },
+            };
+            return chain;
+          },
+          insert(payload) {
+            return {
+              select() {
+                return {
+                  async single() {
+                    const row = { id: 500 + dbRows.length + 1, created_at: '2026-12-25T18:00:00Z', ...payload };
+                    dbRows.push(row);
+                    return { data: row, error: null };
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    });
+
+    const summary = {
+      wallets: [{ id: 'w-cash', name: 'Cash' }],
+      categories: [{ id: 1, name: 'Others', type: 'expense' }],
+      categoryRules: [],
+    };
+    try {
+      // Simultaneous calls coalesce via single-flight mutex -> ONLY 1 insert
+      await Promise.all([
+        ecoMod.flushPendingTelegramTransactions(makeMockClient(), summary),
+        ecoMod.flushPendingTelegramTransactions(makeMockClient(), summary),
+      ]);
+      assert.equal(dbRows.length, 1);
+      assert.ok(dbRows[0].tags.includes('apple-shortcut'));
+      assert.equal(dbRows[0].tags.includes('telegram'), false);
+
+      // Follow-up call receiving stale pre-ack KV item inserts 0 extra rows
+      const staleRes = await ecoMod.flushPendingTelegramTransactions(makeMockClient(), summary);
+      assert.equal(staleRes.flushedCount, 0);
+      assert.equal(dbRows.length, 1);
+
+      // Simulate "second device" seeing a different queueId for the exact same time:01:00 transaction
+      staleItem.queueId = 'q_siri_other_device_2';
+      const dupDbRes = await ecoMod.flushPendingTelegramTransactions(makeMockClient(), summary);
+      assert.equal(dupDbRes.flushedCount, 0);
+      assert.equal(dbRows.length, 1);
+    } finally {
+      globalThis.fetch = origFetch;
+      fetchMode = 'empty';
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 

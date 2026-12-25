@@ -1608,6 +1608,7 @@ export interface PendingQuickTransactionItem {
   categoryHint: string;
   categoryId?: number | null;
   billId?: number | string | null;
+  sourceTag?: string;
   dateIso: string;
   timeWib: string;
   createdAt: string;
@@ -1746,6 +1747,25 @@ export async function saveSafeToSpendConfigToWorker(
 export async function fetchPendingQuickTransactions(): Promise<PendingQuickTransactionItem[]> {
   if (typeof fetch !== 'function') return [];
   try {
+    const claimRes = await fetch(DITYA_FINANCE_QUEUE_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ action: 'claim', leaseMs: 45000 }),
+    });
+    if (claimRes.ok) {
+      const claimData = (await claimRes.json().catch(() => null)) as {
+        items?: PendingQuickTransactionItem[];
+      } | null;
+      return Array.isArray(claimData?.items) ? claimData.items : [];
+    }
+    if (claimRes.status !== 400 && claimRes.status !== 405) {
+      return [];
+    }
+  } catch {
+    // Fall through to GET fallback below
+  }
+  try {
     const res = await fetch(DITYA_FINANCE_QUEUE_API_URL, {
       method: 'GET',
       cache: 'no-store',
@@ -1774,62 +1794,164 @@ export async function ackPendingQuickTransactions(ids: string[]): Promise<void> 
   }
 }
 
+const FLUSHED_QUEUE_IDS_STORAGE_KEY = 'ditya-hub-flushed-qids-v1';
+let flushQueueInFlight: Promise<{ flushedCount: number }> | null = null;
+const flushedQueueIdsMem = new Set<string>();
+
+function loadFlushedQueueIds(): Set<string> {
+  const merged = new Set<string>(flushedQueueIdsMem);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(FLUSHED_QUEUE_IDS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const id of parsed) {
+            if (typeof id === 'string' && id) {
+              merged.add(id);
+              flushedQueueIdsMem.add(id);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore storage read failure
+    }
+  }
+  return merged;
+}
+
+function markQueueIdFlushed(queueId: string): void {
+  if (!queueId) return;
+  flushedQueueIdsMem.add(queueId);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const existing = Array.from(loadFlushedQueueIds()).slice(-120);
+      localStorage.setItem(FLUSHED_QUEUE_IDS_STORAGE_KEY, JSON.stringify(existing));
+    } catch {
+      // Ignore storage write failure
+    }
+  }
+}
+
 export async function flushPendingTelegramTransactions(
   client: SupabaseClient,
   summary: FinanceLiveSummary
 ): Promise<{ flushedCount: number }> {
-  const wallets = summary.wallets || [];
-  const categories = summary.categories || [];
-  if (wallets.length === 0 || categories.length === 0) {
-    return { flushedCount: 0 };
+  if (flushQueueInFlight) {
+    return flushQueueInFlight;
   }
 
-  const queue = await fetchPendingQuickTransactions();
-  if (queue.length === 0) {
-    return { flushedCount: 0 };
-  }
-
-  const succeededIds: string[] = [];
-  for (const item of queue) {
-    const wallet = resolveWalletMatch(wallets, item.walletHint);
-    const directCat =
-      item.categoryId != null
-        ? categories.find((c) => Number(c.id) === Number(item.categoryId)) || null
-        : null;
-    const category =
-      directCat ||
-      resolveCategoryMatch(
-        categories,
-        item.type,
-        item.description,
-        item.categoryHint,
-        summary.categoryRules || []
-      );
-    if (!wallet || !category) continue;
-    try {
-      await createFinanceTransaction(client, {
-        type: item.type,
-        amount: item.amount,
-        dateIso: item.dateIso,
-        description: item.description,
-        categoryId: category.id,
-        walletId: wallet.id,
-        walletName: wallet.name,
-        timeWib: item.timeWib,
-        sourceTag: 'telegram',
-        extraTags: item.billId != null ? [`bill:${item.billId}`, 'tagihan-rutin'] : undefined,
-      });
-      succeededIds.push(item.queueId);
-    } catch {
-      // Leave failed item in queue for next sync
+  flushQueueInFlight = (async () => {
+    const wallets = summary.wallets || [];
+    const categories = summary.categories || [];
+    if (wallets.length === 0 || categories.length === 0) {
+      return { flushedCount: 0 };
     }
-  }
 
-  if (succeededIds.length > 0) {
-    await ackPendingQuickTransactions(succeededIds);
-  }
+    const queue = await fetchPendingQuickTransactions();
+    if (queue.length === 0) {
+      return { flushedCount: 0 };
+    }
 
-  return { flushedCount: succeededIds.length };
+    const alreadyFlushed = loadFlushedQueueIds();
+    const succeededIds: string[] = [];
+    let insertedCount = 0;
+
+    for (const item of queue) {
+      if (alreadyFlushed.has(item.queueId)) {
+        succeededIds.push(item.queueId);
+        continue;
+      }
+
+      const wallet = resolveWalletMatch(wallets, item.walletHint);
+      const directCat =
+        item.categoryId != null
+          ? categories.find((c) => Number(c.id) === Number(item.categoryId)) || null
+          : null;
+      const category =
+        directCat ||
+        resolveCategoryMatch(
+          categories,
+          item.type,
+          item.description,
+          item.categoryHint,
+          summary.categoryRules || []
+        );
+      if (!wallet || !category) continue;
+
+      const hhmm = normalizeTimeTagHhMm(item.timeWib);
+      const expectedTimeTag = `time:${hhmm}`;
+      const safeDesc =
+        (item.description || '').trim().slice(0, 180) ||
+        (item.type === 'income' ? 'Pemasukan' : 'Pengeluaran');
+      const roundedAmount = Math.round(Number(item.amount));
+
+      try {
+        // Cross-device duplicate check using existing visible-clean time:HH:MM & bill:<id> tags
+        const { data: dupRows } = await client
+          .from('transactions')
+          .select('id, tags')
+          .eq('transaction_date', item.dateIso)
+          .eq('amount', roundedAmount)
+          .eq('description', safeDesc)
+          .eq('wallet_id', wallet.id)
+          .limit(5);
+
+        const alreadyInDb =
+          Array.isArray(dupRows) &&
+          dupRows.some((row: { tags?: unknown }) => {
+            const tags = Array.isArray(row?.tags)
+              ? row.tags.map((t) => String(t || '').toLowerCase())
+              : [];
+            if (item.billId != null && tags.includes(`bill:${String(item.billId).toLowerCase()}`)) {
+              return true;
+            }
+            return tags.includes(expectedTimeTag.toLowerCase());
+          });
+
+        if (alreadyInDb) {
+          markQueueIdFlushed(item.queueId);
+          alreadyFlushed.add(item.queueId);
+          succeededIds.push(item.queueId);
+          continue;
+        }
+      } catch {
+        // Continue to insert if duplicate lookup query is unsupported or unavailable
+      }
+
+      try {
+        await createFinanceTransaction(client, {
+          type: item.type,
+          amount: roundedAmount,
+          dateIso: item.dateIso,
+          description: safeDesc,
+          categoryId: category.id,
+          walletId: wallet.id,
+          walletName: wallet.name,
+          timeWib: item.timeWib,
+          sourceTag: (item.sourceTag || 'telegram').trim(),
+          extraTags: item.billId != null ? [`bill:${item.billId}`, 'tagihan-rutin'] : undefined,
+        });
+        markQueueIdFlushed(item.queueId);
+        alreadyFlushed.add(item.queueId);
+        succeededIds.push(item.queueId);
+        insertedCount += 1;
+      } catch {
+        // Leave failed item in queue for next sync
+      }
+    }
+
+    if (succeededIds.length > 0) {
+      await ackPendingQuickTransactions(succeededIds);
+    }
+
+    return { flushedCount: insertedCount };
+  })().finally(() => {
+    flushQueueInFlight = null;
+  });
+
+  return flushQueueInFlight;
 }
 
 export async function payFinanceSubscription(

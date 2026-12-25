@@ -39,6 +39,7 @@ const FINANCE_DAILY_KV_PREFIX = 'ditya_finance_daily:';
 const FINANCE_DAILY_LATEST_BAL_KV_KEY = 'ditya_finance_latest_balance_v1';
 const FINANCE_BUDGET_CONFIG_KV_KEY = 'ditya_finance_budget_config_v1';
 const FINANCE_PENDING_QUEUE_KV_KEY = 'ditya_finance_pending_tx_v1';
+const FINANCE_TX_DEDUP_KV_KEY = 'ditya_finance_last_tx_sig_v1';
 const FINANCE_BILLS_KV_KEY = 'ditya_finance_bills_v1';
 const SHORTCUT_BRIDGE_KV_KEY = 'ditya_shortcut_bridge_v1';
 const MAX_FINANCE_PENDING_QUEUE = 30;
@@ -3377,6 +3378,30 @@ export async function recordQuickTransactionFromWorker(
   const timeWib = `${clock.hhmm} WIB`;
   const timeTag = `time:${clock.hhmm}`;
 
+  const txDedupSig = [
+    String(sourceTag || 'telegram'),
+    parsed.type,
+    parsed.amount,
+    String(parsed.description || '').trim().toLowerCase(),
+    String(parsed.walletHint || '').trim().toLowerCase(),
+    dateIso,
+  ].join('|');
+  if (env?.DITYA_SYNC_KV) {
+    try {
+      const lastTx = await env.DITYA_SYNC_KV.get(FINANCE_TX_DEDUP_KV_KEY, 'json');
+      if (
+        lastTx &&
+        lastTx.sig === txDedupSig &&
+        Math.abs(nowMs - Number(lastTx.tsMs || 0)) < 15000 &&
+        lastTx.response?.ok
+      ) {
+        return { ...lastTx.response, deduplicated: true };
+      }
+    } catch {
+      // Ignore dedup read failure
+    }
+  }
+
   let budgetConfig = null;
   let unpaidBillsTotal = 0;
   if (env?.DITYA_SYNC_KV) {
@@ -3515,7 +3540,7 @@ export async function recordQuickTransactionFromWorker(
           })
         : null;
 
-    return {
+    const liveResult = {
       ok: true,
       mode: 'supabase_live',
       undoRef: `sb:${txId}`,
@@ -3525,6 +3550,14 @@ export async function recordQuickTransactionFromWorker(
       safeToSpend,
       updatedBalance: kvRes.updatedBalance,
     };
+    if (env?.DITYA_SYNC_KV) {
+      await env.DITYA_SYNC_KV.put(
+        FINANCE_TX_DEDUP_KV_KEY,
+        JSON.stringify({ sig: txDedupSig, tsMs: nowMs, response: liveResult }),
+        { expirationTtl: 60 }
+      ).catch(() => undefined);
+    }
+    return liveResult;
   }
 
   // Fallback Mode B: Queue in KV until Ditya Hub syncs with Supabase
@@ -3543,6 +3576,7 @@ export async function recordQuickTransactionFromWorker(
     description: parsed.description,
     walletHint: parsed.walletHint,
     categoryHint: parsed.categoryHint,
+    sourceTag: String(sourceTag || 'telegram'),
     dateIso,
     timeWib,
     createdAt: new Date(nowMs).toISOString(),
@@ -3586,7 +3620,7 @@ export async function recordQuickTransactionFromWorker(
         })
       : null;
 
-  return {
+  const queuedResult = {
     ok: true,
     mode: 'kv_queued',
     undoRef: `q:${queueId}`,
@@ -3596,6 +3630,12 @@ export async function recordQuickTransactionFromWorker(
     safeToSpend,
     updatedBalance: kvRes.updatedBalance,
   };
+  await env.DITYA_SYNC_KV.put(
+    FINANCE_TX_DEDUP_KV_KEY,
+    JSON.stringify({ sig: txDedupSig, tsMs: nowMs, response: queuedResult }),
+    { expirationTtl: 60 }
+  ).catch(() => undefined);
+  return queuedResult;
 }
 
 export async function undoQuickTransactionFromWorker(
@@ -3710,6 +3750,29 @@ export async function handleFinanceQuickQueueRequest(request, env) {
       body = await request.json();
     } catch {
       return jsonResponse({ error: 'JSON tidak valid.' }, 400, request);
+    }
+    if (body?.action === 'claim') {
+      const nowMs = Date.now();
+      const leaseMs = Math.min(120000, Math.max(10000, Number(body?.leaseMs) || 45000));
+      const saved = await env.DITYA_SYNC_KV.get(FINANCE_PENDING_QUEUE_KV_KEY, 'json').catch(() => null);
+      const list = Array.isArray(saved) ? saved : [];
+      const claimed = [];
+      const updated = list.map((entry) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        const leasedUntil = Number(entry.claimedUntil || 0);
+        if (Number.isFinite(leasedUntil) && leasedUntil > nowMs) {
+          return entry;
+        }
+        const nextEntry = { ...entry, claimedUntil: nowMs + leaseMs };
+        claimed.push(nextEntry);
+        return nextEntry;
+      });
+      if (claimed.length > 0) {
+        await env.DITYA_SYNC_KV.put(FINANCE_PENDING_QUEUE_KV_KEY, JSON.stringify(updated), {
+          expirationTtl: 14 * 86400,
+        });
+      }
+      return jsonResponse({ ok: true, items: claimed }, 200, request);
     }
     if (body?.action === 'ack' && Array.isArray(body?.ids)) {
       const idSet = new Set(body.ids.map((v) => String(v || '')));
