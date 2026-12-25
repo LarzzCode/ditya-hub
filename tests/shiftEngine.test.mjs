@@ -68,6 +68,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/scheduleParser.ts',
     'src/lib/ecosystemData.ts',
     'src/lib/quickFinanceEngine.ts',
+    'src/lib/prayerTimesEngine.ts',
     'src/lib/commuteWeather.ts',
     'src/lib/spotlightEngine.ts',
     'src/lib/scheduleShareCard.ts',
@@ -89,6 +90,8 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/QuickTransactionDialog.tsx',
+    'src/components/TasbihHapticDialog.tsx',
+    'src/components/AppleShortcutsDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/QuranQuickReaderDialog.tsx',
     'src/components/ScheduleShareDialog.tsx',
@@ -134,6 +137,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/publicWarehouseEngine.ts',
     'src/lib/ecosystemData.ts',
     'src/lib/quickFinanceEngine.ts',
+    'src/lib/prayerTimesEngine.ts',
     'src/lib/commuteWeather.ts',
     'src/lib/spotlightEngine.ts',
     'src/lib/scheduleShareCard.ts',
@@ -153,6 +157,8 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/TapticFocusDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
     'src/components/QuickTransactionDialog.tsx',
+    'src/components/TasbihHapticDialog.tsx',
+    'src/components/AppleShortcutsDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/QuranQuickReaderDialog.tsx',
@@ -1473,7 +1479,7 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   const setupJson = await resSetup.json();
   assert.equal(setupJson.active, true);
   assert.equal(setupJson.callbackEnabled, true);
-  assert.equal(setupJson.commandsCount, 17);
+  assert.equal(setupJson.commandsCount, 19);
   assert.equal(JSON.stringify(setupJson).includes(mockEnv.TELEGRAM_BOT_TOKEN), false);
 
   const setWhCall = tgRequests.find((r) => r.url.endsWith('/setWebhook'));
@@ -1482,7 +1488,7 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   assert.equal(setWhCall.body.secret_token, validSecret);
   assert.deepEqual(setWhCall.body.allowed_updates, ['message', 'callback_query']);
   assert.ok(setCmdCall);
-  assert.equal(setCmdCall.body.commands.length, 17);
+  assert.equal(setCmdCall.body.commands.length, 19);
   assert.ok(setCmdCall.body.commands.some((c) => c.command === 'lock'));
 
   // 4. Execute every command directly via executeTelegramBotCommand (fixed timestamp 2026-12-11 10:00 WIB)
@@ -4889,3 +4895,439 @@ test('Worker /catat, shorthand +/- messages, fin:undo callback, KV queue fallbac
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v52 Feature #1: Majalengka prayer times Kemenag RI, pre-adzan Live Activity, and Worker /sholat', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-v52-prayer-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/prayerTimesEngine.ts', 'src/lib/liveActivity.ts'],
+      tmpDir
+    );
+    const prayerMod = await import(
+      pathToFileURL(path.join(tmpDir, 'prayerTimesEngine.mjs')).href
+    );
+    const liveMod = await import(
+      pathToFileURL(path.join(tmpDir, 'liveActivity.mjs')).href
+    );
+
+    const schedule = prayerMod.computeMajalengkaPrayerTimes('2026-12-25');
+    assert.equal(schedule.prayers.length, 5);
+    assert.deepEqual(
+      schedule.prayers.map((p) => p.key),
+      ['subuh', 'dzuhur', 'ashar', 'maghrib', 'isya']
+    );
+    const byKey = Object.fromEntries(schedule.prayers.map((p) => [p.key, p]));
+    // Majalengka late December Kemenag RI solar sanity bounds (WIB minutes)
+    assert.ok(byKey.subuh.minuteOfDay >= 4 * 60 + 5 && byKey.subuh.minuteOfDay <= 4 * 60 + 25, byKey.subuh.timeLabel);
+    assert.ok(byKey.dzuhur.minuteOfDay >= 11 * 60 + 45 && byKey.dzuhur.minuteOfDay <= 12 * 60, byKey.dzuhur.timeLabel);
+    assert.ok(byKey.ashar.minuteOfDay >= 15 * 60 + 10 && byKey.ashar.minuteOfDay <= 15 * 60 + 35, byKey.ashar.timeLabel);
+    assert.ok(byKey.maghrib.minuteOfDay >= 17 * 60 + 55 && byKey.maghrib.minuteOfDay <= 18 * 60 + 20, byKey.maghrib.timeLabel);
+    assert.ok(byKey.isya.minuteOfDay >= 19 * 60 + 10 && byKey.isya.minuteOfDay <= 19 * 60 + 35, byKey.isya.timeLabel);
+    assert.equal(schedule.imsakMin, byKey.subuh.minuteOfDay - 10);
+
+    // Strictly ascending order
+    for (let i = 1; i < schedule.prayers.length; i += 1) {
+      assert.ok(schedule.prayers[i].minuteOfDay > schedule.prayers[i - 1].minuteOfDay);
+    }
+
+    // After-Isya rollover to tomorrow's Subuh
+    const lateStatus = prayerMod.getPrayerStatusAtMinute('2026-12-25', 23 * 60 + 30, '2026-12-26');
+    assert.equal(lateStatus.status.isTomorrowNext, true);
+    assert.equal(lateStatus.status.nextPrayer.key, 'subuh');
+    assert.equal(lateStatus.status.isPreAdzanWindow, false);
+
+    // Pre-adzan window H-30m gating in Live Activity
+    const at20m = prayerMod.getPrayerStatusAtMinute(
+      '2026-12-25',
+      byKey.maghrib.minuteOfDay - 20,
+      '2026-12-26'
+    );
+    assert.equal(at20m.status.isPreAdzanWindow, true);
+    const itemsInWindow = liveMod.buildLiveActivities({
+      prayerCountdown: {
+        nextLabel: at20m.status.nextPrayer.label,
+        nextTimeLabel: at20m.status.nextPrayer.timeLabel,
+        minutesUntilNext: at20m.status.minutesUntilNext,
+        isPreAdzanWindow: at20m.status.isPreAdzanWindow,
+        locationLabel: at20m.schedule.locationLabel,
+      },
+    });
+    const prayerCard = itemsInWindow.find((it) => it.kind === 'prayer_countdown');
+    assert.ok(prayerCard);
+    assert.equal(prayerCard.ctaTarget, 'open_quran');
+
+    const at45m = prayerMod.getPrayerStatusAtMinute(
+      '2026-12-25',
+      byKey.maghrib.minuteOfDay - 45,
+      '2026-12-26'
+    );
+    assert.equal(at45m.status.isPreAdzanWindow, false);
+    const itemsOutside = liveMod.buildLiveActivities({
+      prayerCountdown: {
+        nextLabel: at45m.status.nextPrayer.label,
+        nextTimeLabel: at45m.status.nextPrayer.timeLabel,
+        minutesUntilNext: at45m.status.minutesUntilNext,
+        isPreAdzanWindow: at45m.status.isPreAdzanWindow,
+      },
+    });
+    assert.equal(itemsOutside.some((it) => it.kind === 'prayer_countdown'), false);
+
+    // Worker /sholat command
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+    const nowMs = Date.UTC(2026, 11, 25, 3, 0, 0); // 10:00 WIB
+    const cmdOut = await workerMod.executeTelegramBotCommandWithMarkup('/sholat', {}, { nowMs });
+    assert.ok(cmdOut.text.includes('Pilangsari, Majalengka'));
+    assert.ok(cmdOut.text.includes('Subuh'));
+    assert.ok(cmdOut.text.includes('Dzuhur'));
+    assert.ok(cmdOut.text.includes('Isya'));
+    assert.equal(cmdOut.text.includes('\u2014'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v52 Feature #2: Subscriptions bill sentinel, Safe-to-Spend autoLockBills, /tagihan, bill:pay, and 07:00 WIB alert', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-v52-bills-'));
+  try {
+    await transpileTsToTempDir(['src/lib/quickFinanceEngine.ts'], tmpDir);
+    const qfMod = await import(
+      pathToFileURL(path.join(tmpDir, 'quickFinanceEngine.mjs')).href
+    );
+
+    const rawSubs = [
+      { id: 'sub-wifi', name: 'IndiHome', amount: 300000, due_date: 27, category_id: 5, payment_method: 'BCA' },
+      { id: 'sub-listrik', name: 'Token PLN', amount: 200000, due_date: 20, category_id: 5, payment_method: 'Cash' },
+      { id: 'sub-cloud', name: 'iCloud+', amount: 49000, due_date: 10, category_id: 9, payment_method: 'BCA' },
+    ];
+    const monthTxs = [
+      { description: 'Pembayaran PLN Desember', amount: 200000, category_id: 5, tags: ['bill:sub-listrik'] },
+      { description: 'icloud+', amount: 49000, category_id: 9, tags: [] },
+    ];
+    const evalRes = qfMod.evaluateSubscriptionItems(rawSubs, monthTxs, '2026-12-25');
+    assert.equal(evalRes.unpaidBillsTotal, 300000);
+    assert.equal(evalRes.unpaidCount, 1);
+    assert.equal(evalRes.dueSoonCount, 1);
+    const wifi = evalRes.subscriptions.find((s) => s.id === 'sub-wifi');
+    const listrik = evalRes.subscriptions.find((s) => s.id === 'sub-listrik');
+    const cloud = evalRes.subscriptions.find((s) => s.id === 'sub-cloud');
+    assert.equal(wifi.isPaid, false);
+    assert.equal(wifi.dueStatus, 'due_soon');
+    assert.equal(listrik.isPaid, true);
+    assert.equal(cloud.isPaid, true);
+
+    const stsLocked = qfMod.computeSafeToSpend({
+      todayIso: '2026-12-25',
+      totalBalance: 1300000,
+      todayExpense: 0,
+      unpaidBillsTotal: 300000,
+      config: { paydayDay: 25, protectedReserve: 0, monthlyBudgetCap: 0, autoLockBills: true },
+    });
+    assert.equal(stsLocked.lockedBillsAmount, 300000);
+    assert.equal(stsLocked.spendablePool, 1000000);
+
+    const stsUnlocked = qfMod.computeSafeToSpend({
+      todayIso: '2026-12-25',
+      totalBalance: 1300000,
+      todayExpense: 0,
+      unpaidBillsTotal: 300000,
+      config: { paydayDay: 25, protectedReserve: 0, monthlyBudgetCap: 0, autoLockBills: false },
+    });
+    assert.equal(stsUnlocked.lockedBillsAmount, 0);
+    assert.equal(stsUnlocked.spendablePool, 1300000);
+
+    // Worker flow
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    const kvMap = new Map();
+    const mockKv = {
+      async get(key, type) {
+        if (!kvMap.has(key)) return null;
+        const raw = kvMap.get(key);
+        return type === 'json' ? JSON.parse(raw) : raw;
+      },
+      async put(key, value) {
+        kvMap.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+      },
+      async delete(key) {
+        kvMap.delete(key);
+      },
+    };
+    const envBase = {
+      DITYA_SYNC_KV: mockKv,
+      TELEGRAM_BOT_TOKEN: '123456:TESTTOKEN',
+      TELEGRAM_CHAT_ID: '999888777',
+    };
+
+    const syncRes = await workerMod.handleFinanceDailySyncRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-daily-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dateIso: '2026-12-25',
+          totalBalance: 1500000,
+          todayExpense: 0,
+          todayIncome: 0,
+          subscriptions: [
+            { id: 'sub-wifi', name: 'IndiHome', amount: 300000, dueDate: 27, categoryId: 5, paymentMethod: 'BCA', isPaid: false },
+          ],
+        }),
+      }),
+      envBase
+    );
+    assert.equal(syncRes.status, 200);
+    assert.ok(kvMap.has('ditya_finance_bills_v1'));
+
+    const tagihanOut = await workerMod.executeTelegramBotCommandWithMarkup('/tagihan', envBase, {
+      nowMs: Date.UTC(2026, 11, 25, 0, 5, 0), // 07:05 WIB
+    });
+    assert.ok(tagihanOut.text.includes('IndiHome'));
+    assert.equal(tagihanOut.text.includes('\u2014'), false);
+    assert.equal(tagihanOut.replyMarkup.inline_keyboard[0][0].callback_data, 'bill:pay:sub-wifi');
+
+    // 07:05 WIB sentinel fires once and dedups on 2nd run
+    const sentMsgs = [];
+    const mockTgFetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('api.telegram.org')) {
+        sentMsgs.push({ url: u, body: JSON.parse(init.body || '{}') });
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not mocked', { status: 404 });
+    };
+    const cronNowMs = Date.UTC(2026, 11, 25, 0, 5, 0); // 07:05 WIB
+    await workerMod.runScheduledTelegramChecks(envBase, cronNowMs, mockTgFetch);
+    const billAlertsFirst = sentMsgs.filter((m) => String(m.body?.text || '').includes('IndiHome'));
+    assert.equal(billAlertsFirst.length, 1);
+
+    await workerMod.runScheduledTelegramChecks(envBase, cronNowMs, mockTgFetch);
+    const billAlertsSecond = sentMsgs.filter((m) => String(m.body?.text || '').includes('IndiHome'));
+    assert.equal(billAlertsSecond.length, 1);
+
+    // bill:pay callback inserts transaction into mocked Supabase with bill:<id> tag & marks paid in KV
+    const sbInserts = [];
+    const mockSbFetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('/rest/v1/subscriptions')) {
+        return new Response(
+          JSON.stringify([
+            { id: 'sub-wifi', name: 'IndiHome', amount: 300000, due_date: 27, category_id: 5, payment_method: 'BCA', categories: { name: 'Internet' } },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/rest/v1/transactions') && (!init.method || init.method === 'GET')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.includes('/rest/v1/wallets')) {
+        return new Response(
+          JSON.stringify([{ id: 'w-bca', name: 'BCA', user_id: 'u-1' }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/rest/v1/transactions') && init.method === 'POST') {
+        sbInserts.push(JSON.parse(init.body));
+        return new Response(JSON.stringify([{ id: 901 }]), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.includes('api.telegram.org')) {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not mocked', { status: 404 });
+    };
+
+    const envLive = {
+      ...envBase,
+      SUPABASE_URL: 'https://demo.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'srv-key',
+      SUPABASE_USER_ID: 'u-1',
+    };
+    const payCb = await workerMod.handleTelegramCallbackQuery(
+      {
+        id: 'cb-bill-1',
+        data: 'bill:pay:sub-wifi',
+        from: { id: 999888777 },
+        message: { message_id: 88, chat: { id: 999888777 } },
+      },
+      envLive,
+      { nowMs: cronNowMs, fetchImpl: mockSbFetch }
+    );
+    assert.equal(payCb.handled, true);
+    assert.equal(payCb.mode, 'supabase_live');
+    assert.equal(sbInserts.length, 1);
+    assert.ok(sbInserts[0].tags.includes('bill:sub-wifi'));
+    assert.ok(sbInserts[0].tags.includes('tagihan-rutin'));
+
+    const savedBillsAfter = JSON.parse(kvMap.get('ditya_finance_bills_v1'));
+    assert.equal(savedBillsAfter.bills[0].isPaid, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v52 Feature #3: Apple Shortcuts bridge hashes token with SHA-256 and supports shift/sholat/catat/drop/lock', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-v52-shortcut-'));
+  try {
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    const kvMap = new Map();
+    const mockKv = {
+      async get(key, type) {
+        if (!kvMap.has(key)) return null;
+        const raw = kvMap.get(key);
+        return type === 'json' ? JSON.parse(raw) : raw;
+      },
+      async put(key, value) {
+        kvMap.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+      },
+      async delete(key) {
+        kvMap.delete(key);
+      },
+    };
+    const env = { DITYA_SYNC_KV: mockKv };
+    const nowMs = Date.UTC(2026, 11, 25, 3, 0, 0);
+
+    // 1. Rotate generates dhsc_... raw token once and stores only hash in KV
+    const postCfg = await workerMod.handleShortcutConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut-config', {
+        method: 'POST',
+      }),
+      env
+    );
+    assert.equal(postCfg.status, 200);
+    const postJson = await postCfg.json();
+    assert.ok(postJson.token.startsWith('dhsc_'));
+    const rawKvRec = kvMap.get('ditya_shortcut_bridge_v1');
+    assert.equal(rawKvRec.includes(postJson.token), false);
+    const parsedRec = JSON.parse(rawKvRec);
+    assert.equal(parsedRec.tokenHash, await workerMod.sha256HexWorker(postJson.token));
+
+    // GET config never exposes raw token
+    const getCfg = await workerMod.handleShortcutConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut-config'),
+      env
+    );
+    const getJson = await getCfg.json();
+    assert.equal(getJson.configured, true);
+    assert.equal(JSON.stringify(getJson).includes(postJson.token), false);
+
+    // 2. Reject missing or wrong token with 401
+    const unauth1 = await workerMod.handleShortcutBridgeRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=sholat'),
+      env,
+      { nowMs }
+    );
+    assert.equal(unauth1.status, 401);
+
+    const unauth2 = await workerMod.handleShortcutBridgeRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=sholat&token=dhsc_wrong'),
+      env,
+      { nowMs }
+    );
+    assert.equal(unauth2.status, 401);
+
+    // 3. Valid token executes shift (text), sholat, catat, drop, lock
+    const mockFetch = async () => new Response(JSON.stringify({}), { status: 404 });
+
+    const shiftRes = await workerMod.handleShortcutBridgeRequest(
+      new Request(
+        `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=shift&day=tomorrow&format=text&token=${postJson.token}`
+      ),
+      env,
+      { nowMs, fetchImpl: mockFetch }
+    );
+    assert.equal(shiftRes.status, 200);
+    assert.ok((shiftRes.headers.get('Content-Type') || '').includes('text/plain'));
+    const shiftText = await shiftRes.text();
+    assert.ok(shiftText.includes('Jadwal besok'));
+    assert.equal(shiftText.includes('\u2014'), false);
+
+    const sholatRes = await workerMod.handleShortcutBridgeRequest(
+      new Request(
+        `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=sholat&token=${postJson.token}`
+      ),
+      env,
+      { nowMs, fetchImpl: mockFetch }
+    );
+    const sholatJson = await sholatRes.json();
+    assert.equal(sholatJson.ok, true);
+    assert.ok(sholatJson.speech.includes('Sholat berikutnya'));
+
+    const catatRes = await workerMod.handleShortcutBridgeRequest(
+      new Request(
+        `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=catat&text=${encodeURIComponent('-15k kopi')}&token=${postJson.token}`
+      ),
+      env,
+      { nowMs, fetchImpl: mockFetch }
+    );
+    const catatJson = await catatRes.json();
+    assert.equal(catatJson.ok, true);
+    assert.ok(catatJson.speech.includes('15.000'));
+
+    const dropRes = await workerMod.handleShortcutBridgeRequest(
+      new Request(
+        `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=drop&format=text&token=${postJson.token}`,
+        { method: 'POST', body: 'Catatan back tap iPhone' }
+      ),
+      env,
+      { nowMs, fetchImpl: mockFetch }
+    );
+    assert.equal(dropRes.status, 200);
+    assert.ok((await dropRes.text()).includes('Ditya Drop'));
+
+    const lockRes = await workerMod.handleShortcutBridgeRequest(
+      new Request(
+        `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=lock&token=${postJson.token}`
+      ),
+      env,
+      { nowMs, fetchImpl: mockFetch }
+    );
+    const lockJson = await lockRes.json();
+    assert.equal(lockJson.ok, true);
+    assert.ok(lockJson.speech.includes('dikunci'));
+
+    const updatedMeta = JSON.parse(kvMap.get('ditya_shortcut_bridge_v1'));
+    assert.equal(updatedMeta.lastAction, 'lock');
+    assert.ok(Boolean(updatedMeta.lastUsedAt));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

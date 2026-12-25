@@ -39,6 +39,8 @@ const FINANCE_DAILY_KV_PREFIX = 'ditya_finance_daily:';
 const FINANCE_DAILY_LATEST_BAL_KV_KEY = 'ditya_finance_latest_balance_v1';
 const FINANCE_BUDGET_CONFIG_KV_KEY = 'ditya_finance_budget_config_v1';
 const FINANCE_PENDING_QUEUE_KV_KEY = 'ditya_finance_pending_tx_v1';
+const FINANCE_BILLS_KV_KEY = 'ditya_finance_bills_v1';
+const SHORTCUT_BRIDGE_KV_KEY = 'ditya_shortcut_bridge_v1';
 const MAX_FINANCE_PENDING_QUEUE = 30;
 const PUBLIC_ROSTER_KV_KEY = 'ditya_public_roster_v1';
 const VALID_PUBLIC_SHIFT_CODES = new Set(['1', '2', '3', 'OFF', 'MID', 'BACKUP', '']);
@@ -1928,8 +1930,38 @@ export async function handleFinanceDailySyncRequest(request, env) {
       );
     }
 
+    let billCount = 0;
+    if (Array.isArray(body?.subscriptions)) {
+      const cleanBills = body.subscriptions
+        .slice(0, 40)
+        .filter((b) => b && b.id != null && String(b.name || '').trim())
+        .map((b) => ({
+          id: b.id,
+          name: String(b.name || '').trim().slice(0, 80),
+          amount: Math.max(0, Math.round(Number(b.amount || 0))),
+          dueDate: Math.min(31, Math.max(1, Math.round(Number(b.dueDate ?? b.due_date ?? 1)) || 1)),
+          categoryId:
+            b.categoryId != null && Number.isFinite(Number(b.categoryId))
+              ? Number(b.categoryId)
+              : null,
+          categoryName: String(b.categoryName || '').trim().slice(0, 50) || 'Tagihan Rutin',
+          paymentMethod: String(b.paymentMethod || '').trim().slice(0, 40) || 'Rutin',
+          isPaid: Boolean(b.isPaid),
+        }));
+      billCount = cleanBills.length;
+      await env.DITYA_SYNC_KV.put(
+        FINANCE_BILLS_KV_KEY,
+        JSON.stringify({
+          monthKey: snapshot.dateIso.slice(0, 7),
+          bills: cleanBills,
+          updatedAt: snapshot.updatedAt,
+        }),
+        { expirationTtl: 30 * 86400 }
+      );
+    }
+
     return jsonResponse(
-      { ok: true, dateIso: snapshot.dateIso, count: snapshot.items.length, transferCount: snapshot.transfers.length, syncedDays },
+      { ok: true, dateIso: snapshot.dateIso, count: snapshot.items.length, transferCount: snapshot.transfers.length, billCount, syncedDays },
       200,
       request
     );
@@ -2133,11 +2165,13 @@ export function normalizeSafeToSpendConfigWorker(raw) {
   const protectedReserve = Number.isFinite(rawReserve) && rawReserve > 0 ? Math.min(10000000000, rawReserve) : 0;
   const rawCap = Math.round(Number(obj.monthlyBudgetCap));
   const monthlyBudgetCap = Number.isFinite(rawCap) && rawCap > 0 ? Math.min(10000000000, rawCap) : 0;
+  const autoLockBills = obj.autoLockBills !== false;
   const updatedAt = typeof obj.updatedAt === 'string' ? obj.updatedAt.trim().slice(0, 40) : '';
   return {
     paydayDay,
     protectedReserve,
     monthlyBudgetCap,
+    autoLockBills,
     ...(updatedAt ? { updatedAt } : {}),
   };
 }
@@ -2155,6 +2189,7 @@ export function computeSafeToSpendWorker({
   todayIso,
   totalBalance,
   todayExpense = 0,
+  unpaidBillsTotal = 0,
   config = null,
 }) {
   const cfg = normalizeSafeToSpendConfigWorker(config);
@@ -2175,7 +2210,11 @@ export function computeSafeToSpendWorker({
   );
   const safeBal = Number.isFinite(Number(totalBalance)) ? Number(totalBalance) : 0;
   const safeExp = Math.max(0, Number.isFinite(Number(todayExpense)) ? Math.round(Number(todayExpense)) : 0);
-  const startOfDayLiquid = Math.max(0, Math.round(safeBal + safeExp - cfg.protectedReserve));
+  const lockedBillsAmount =
+    cfg.autoLockBills !== false
+      ? Math.max(0, Number.isFinite(Number(unpaidBillsTotal)) ? Math.round(Number(unpaidBillsTotal)) : 0)
+      : 0;
+  const startOfDayLiquid = Math.max(0, Math.round(safeBal + safeExp - cfg.protectedReserve - lockedBillsAmount));
   const spendablePool = startOfDayLiquid;
   const dailyAllowance = Math.floor(spendablePool / daysRemaining);
   const remainingToday = dailyAllowance - safeExp;
@@ -2189,7 +2228,7 @@ export function computeSafeToSpendWorker({
   if (remainingToday < 0) paceStatus = 'over';
   else if (
     (dailyAllowance > 0 && safeExp >= dailyAllowance * 0.75) ||
-    (dailyAllowance === 0 && safeExp === 0 && cfg.protectedReserve > 0)
+    (dailyAllowance === 0 && safeExp === 0 && cfg.protectedReserve + lockedBillsAmount > 0)
   ) {
     paceStatus = 'caution';
   }
@@ -2198,12 +2237,711 @@ export function computeSafeToSpendWorker({
     remainingToday,
     todayExpense: safeExp,
     spendablePool,
+    lockedBillsAmount,
     daysRemaining,
     nextPaydayIso,
     usedPercent,
     paceStatus,
     config: cfg,
   };
+}
+
+// =========================================================================
+// v52 Feature #1: Offline Majalengka Prayer Times (Kemenag RI)
+// =========================================================================
+const W_DEG2RAD = Math.PI / 180;
+const W_RAD2DEG = 180 / Math.PI;
+const wSinD = (deg) => Math.sin(deg * W_DEG2RAD);
+const wCosD = (deg) => Math.cos(deg * W_DEG2RAD);
+const wTanD = (deg) => Math.tan(deg * W_DEG2RAD);
+const wAsinD = (val) => Math.asin(Math.max(-1, Math.min(1, val))) * W_RAD2DEG;
+const wAcosD = (val) => Math.acos(Math.max(-1, Math.min(1, val))) * W_RAD2DEG;
+const wAtanD = (val) => Math.atan(val) * W_RAD2DEG;
+const wAtan2D = (y, x) => Math.atan2(y, x) * W_RAD2DEG;
+const wFixAngle = (a) => {
+  const r = a % 360;
+  return r < 0 ? r + 360 : r;
+};
+const wFixHour = (h) => {
+  const r = h % 24;
+  return r < 0 ? r + 24 : r;
+};
+
+function wFormatClock(minOfDay) {
+  const safe = ((Math.round(minOfDay) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`;
+}
+
+function wHourAngle(altDeg, latDeg, declDeg) {
+  const denom = wCosD(latDeg) * wCosD(declDeg);
+  if (Math.abs(denom) < 1e-8) return 0;
+  const cosH = (wSinD(altDeg) - wSinD(latDeg) * wSinD(declDeg)) / denom;
+  return wAcosD(Math.max(-1, Math.min(1, cosH))) / 15;
+}
+
+export function computeMajalengkaPrayerTimesWorker(dateIso) {
+  const safeIso = isIsoDate(dateIso) ? dateIso : getJakartaBriefingClock().todayIso;
+  let [y, m, d] = safeIso.split('-').map(Number);
+  if (m <= 2) {
+    y -= 1;
+    m += 12;
+  }
+  const a = Math.floor(y / 100);
+  const b = 2 - a + Math.floor(a / 4);
+  const jd = Math.floor(365.25 * (y + 4716)) + Math.floor(30.6001 * (m + 1)) + d + 5 / 24 + b - 1524.5;
+  const days = jd - 2451545.0;
+
+  const g = wFixAngle(357.529 + 0.98560028 * days);
+  const q = wFixAngle(280.459 + 0.98564736 * days);
+  const lSun = wFixAngle(q + 1.915 * wSinD(g) + 0.02 * wSinD(2 * g));
+  const e = 23.439 - 0.00000036 * days;
+  const raHours = wAtan2D(wCosD(e) * wSinD(lSun), wCosD(lSun)) / 15;
+  let eqt = q / 15 - wFixHour(raHours);
+  if (eqt > 12) eqt -= 24;
+  if (eqt < -12) eqt += 24;
+  const decl = wAsinD(wSinD(e) * wSinD(lSun));
+  const noon = 12 + 7 - PILANGSARI_HOME_LON / 15 - eqt;
+
+  const subuhMin = Math.round((noon - wHourAngle(-20, PILANGSARI_HOME_LAT, decl)) * 60) + 2;
+  const syuruqMin = Math.round((noon - wHourAngle(-0.833, PILANGSARI_HOME_LAT, decl)) * 60) - 2;
+  const dzuhurMin = Math.round(noon * 60) + 2;
+  const asrAlt = wAtanD(1 / (1 + wTanD(Math.abs(PILANGSARI_HOME_LAT - decl))));
+  const asharMin = Math.round((noon + wHourAngle(asrAlt, PILANGSARI_HOME_LAT, decl)) * 60) + 2;
+  const maghribMin = Math.round((noon + wHourAngle(-0.833, PILANGSARI_HOME_LAT, decl)) * 60) + 2;
+  const isyaMin = Math.round((noon + wHourAngle(-18, PILANGSARI_HOME_LAT, decl)) * 60) + 2;
+  const imsakMin = subuhMin - 10;
+
+  return {
+    dateIso: safeIso,
+    locationLabel: 'Pilangsari, Majalengka',
+    imsakMin,
+    imsakLabel: wFormatClock(imsakMin),
+    syuruqMin,
+    syuruqLabel: wFormatClock(syuruqMin),
+    prayers: [
+      { key: 'subuh', label: 'Subuh', minuteOfDay: subuhMin, timeLabel: wFormatClock(subuhMin) },
+      { key: 'dzuhur', label: 'Dzuhur', minuteOfDay: dzuhurMin, timeLabel: wFormatClock(dzuhurMin) },
+      { key: 'ashar', label: 'Ashar', minuteOfDay: asharMin, timeLabel: wFormatClock(asharMin) },
+      { key: 'maghrib', label: 'Maghrib', minuteOfDay: maghribMin, timeLabel: wFormatClock(maghribMin) },
+      { key: 'isya', label: 'Isya', minuteOfDay: isyaMin, timeLabel: wFormatClock(isyaMin) },
+    ],
+  };
+}
+
+export function getMajalengkaPrayerStatusWorker(todayIso, minuteOfDay, tomorrowIso = '') {
+  const schedule = computeMajalengkaPrayerTimesWorker(todayIso);
+  const safeMin = ((Math.floor(minuteOfDay) % 1440) + 1440) % 1440;
+  let nextPrayer = schedule.prayers.find((p) => safeMin < p.minuteOfDay) || null;
+  let isTomorrowNext = false;
+  let minutesUntilNext = 0;
+
+  if (nextPrayer) {
+    minutesUntilNext = Math.max(0, nextPrayer.minuteOfDay - safeMin);
+  } else {
+    const nextDate = isIsoDate(tomorrowIso) ? tomorrowIso : addDaysUtcIso(schedule.dateIso, 1);
+    const tomorrowSchedule = computeMajalengkaPrayerTimesWorker(nextDate);
+    nextPrayer = tomorrowSchedule.prayers[0];
+    isTomorrowNext = true;
+    minutesUntilNext = Math.max(0, 1440 - safeMin + nextPrayer.minuteOfDay);
+  }
+
+  return { schedule, nextPrayer, minutesUntilNext, isTomorrowNext };
+}
+
+function buildPrayerTimesTelegramHtml({ dateLabel, clockHhmm, prayerInfo }) {
+  const { schedule, nextPrayer, minutesUntilNext, isTomorrowNext } = prayerInfo;
+  const hrs = Math.floor(minutesUntilNext / 60);
+  const mins = minutesUntilNext % 60;
+  const countdownText = hrs > 0 ? `${hrs} jam ${mins} menit` : `${mins} menit`;
+  const lines = [
+    `<b>Jadwal Sholat · ${escapeTgHtml(schedule.locationLabel)}</b>`,
+    `<i>${escapeTgHtml(dateLabel)} · ${escapeTgHtml(clockHhmm)} WIB (Kemenag RI)</i>`,
+    '',
+    `<blockquote>• <b>Imsak:</b> <code>${schedule.imsakLabel}</code>\n${schedule.prayers
+      .map((p) => {
+        const mark = !isTomorrowNext && p.key === nextPrayer.key ? ' (Berikutnya)' : '';
+        return `• <b>${p.label}:</b> <code>${p.timeLabel}</code>${mark}`;
+      })
+      .join('\n')}\n• <b>Syuruq:</b> <code>${schedule.syuruqLabel}</code></blockquote>`,
+    '',
+    `<b>Menuju ${escapeTgHtml(nextPrayer.label)}${isTomorrowNext ? ' (besok)' : ''}:</b> <code>${nextPrayer.timeLabel} WIB</code> <i>(${countdownText} lagi)</i>`,
+  ];
+  return lines.join('\n');
+}
+
+// =========================================================================
+// v52 Feature #2: Subscriptions / Bill Sentinel & Auto-Lock Safe-to-Spend
+// =========================================================================
+function normBillLabel(val) {
+  return String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function evaluateBillsListWorker(rawBills, todayIso, monthTransactions = null) {
+  const safeToday = isIsoDate(todayIso) ? todayIso : getJakartaBriefingClock().todayIso;
+  const [y, m1, d] = safeToday.split('-').map(Number);
+  const maxDay = new Date(Date.UTC(y, m1, 0)).getUTCDate();
+  const list = Array.isArray(rawBills) ? rawBills : [];
+  const txs = Array.isArray(monthTransactions) ? monthTransactions : null;
+
+  const evaluated = list
+    .filter((sub) => sub && sub.id != null && String(sub.name || '').trim())
+    .map((sub) => {
+      const id = sub.id;
+      const name = String(sub.name || '').trim().slice(0, 80);
+      const amount = Math.max(0, Math.round(Number(sub.amount || 0)));
+      const dueDate = Math.min(31, Math.max(1, Math.round(Number(sub.due_date ?? sub.dueDate ?? 1)) || 1));
+      const rawCatId = sub.category_id ?? sub.categoryId;
+      const categoryId = rawCatId != null && Number.isFinite(Number(rawCatId)) ? Number(rawCatId) : null;
+      const catRel = Array.isArray(sub.categories) ? sub.categories[0] : sub.categories;
+      const categoryName = String(sub.categoryName || catRel?.name || '').trim() || 'Tagihan Rutin';
+      const paymentMethod = String(sub.payment_method ?? sub.paymentMethod ?? 'Rutin').trim() || 'Rutin';
+
+      let isPaid = Boolean(sub.isPaid);
+      if (txs) {
+        const billTag = `bill:${String(id).toLowerCase()}`;
+        isPaid = txs.some((tx) => {
+          const hasTag =
+            Array.isArray(tx?.tags) &&
+            tx.tags.some((t) => String(t || '').trim().toLowerCase() === billTag);
+          if (hasTag) return true;
+          return (
+            normBillLabel(tx?.description) === normBillLabel(name) &&
+            Math.round(Number(tx?.amount || 0)) === amount &&
+            String(tx?.category_id ?? '') === String(categoryId ?? '')
+          );
+        });
+      }
+
+      const clampedDue = Math.min(dueDate, maxDay);
+      const daysUntilDue = clampedDue - d;
+      let dueStatus = 'upcoming';
+      if (isPaid) dueStatus = 'paid';
+      else if (daysUntilDue < 0) dueStatus = 'overdue';
+      else if (daysUntilDue === 0) dueStatus = 'due_today';
+      else if (daysUntilDue <= 3) dueStatus = 'due_soon';
+
+      return {
+        id,
+        name,
+        amount,
+        dueDate,
+        categoryId,
+        categoryName,
+        paymentMethod,
+        isPaid,
+        daysUntilDue,
+        dueStatus,
+      };
+    })
+    .sort((a, b) => {
+      if (a.isPaid !== b.isPaid) return a.isPaid ? 1 : -1;
+      return a.dueDate - b.dueDate;
+    });
+
+  let unpaidBillsTotal = 0;
+  for (const b of evaluated) {
+    if (!b.isPaid) unpaidBillsTotal += b.amount;
+  }
+
+  return { bills: evaluated, unpaidBillsTotal };
+}
+
+export async function fetchFinanceBillsForWorker(env, todayIso, fetchImpl = fetch) {
+  const safeToday = isIsoDate(todayIso) ? todayIso : getJakartaBriefingClock().todayIso;
+  const monthKey = safeToday.slice(0, 7);
+  const [y, m1] = safeToday.split('-').map(Number);
+  const maxDay = new Date(Date.UTC(y, m1, 0)).getUTCDate();
+  const monthStart = `${monthKey}-01`;
+  const monthEnd = `${monthKey}-${String(maxDay).padStart(2, '0')}`;
+
+  try {
+    const auth = await resolveWorkerSupabaseAuth(env, fetchImpl);
+    if (auth) {
+      const headers = {
+        apikey: auth.apiKey,
+        Authorization: `Bearer ${auth.bearer}`,
+        Accept: 'application/json',
+      };
+      const subParams = ['select=id,name,amount,category_id,payment_method,due_date,categories(name)', 'order=due_date.asc'];
+      if (auth.userId) subParams.push(`user_id=eq.${encodeURIComponent(auth.userId)}`);
+      const txParams = [
+        'select=id,description,amount,category_id,transaction_date,tags',
+        `transaction_date=gte.${monthStart}`,
+        `transaction_date=lte.${monthEnd}`,
+      ];
+      if (auth.userId) txParams.push(`user_id=eq.${encodeURIComponent(auth.userId)}`);
+
+      const [subRes, txRes] = await Promise.all([
+        fetchImpl(`${auth.supabaseUrl}/rest/v1/subscriptions?${subParams.join('&')}`, { method: 'GET', headers }),
+        fetchImpl(`${auth.supabaseUrl}/rest/v1/transactions?${txParams.join('&')}`, { method: 'GET', headers }),
+      ]);
+      if (subRes.ok && txRes.ok) {
+        const rawSubs = (await subRes.json().catch(() => [])) || [];
+        const rawTxs = (await txRes.json().catch(() => [])) || [];
+        const evaluated = evaluateBillsListWorker(rawSubs, safeToday, rawTxs);
+        return { source: 'supabase_live', ...evaluated };
+      }
+    }
+  } catch {
+    // Fall through to KV bills cache
+  }
+
+  if (env?.DITYA_SYNC_KV) {
+    try {
+      const saved = await env.DITYA_SYNC_KV.get(FINANCE_BILLS_KV_KEY, 'json');
+      if (saved && Array.isArray(saved.bills)) {
+        const billsInMonth = saved.monthKey === monthKey
+          ? saved.bills
+          : saved.bills.map((b) => ({ ...b, isPaid: false }));
+        const evaluated = evaluateBillsListWorker(billsInMonth, safeToday, null);
+        return { source: 'kv_snapshot', ...evaluated };
+      }
+    } catch {
+      // Ignore KV read error
+    }
+  }
+
+  return { source: 'unconfigured', bills: [], unpaidBillsTotal: 0 };
+}
+
+export function buildBillsTelegramHtml({ dateLabel, bills = [], unpaidTotal = 0, heading = 'Tagihan Rutin Bulan Ini' }) {
+  const safeDate = escapeTgHtml(dateLabel);
+  const linkLine = formatTelegramLink('https://lar-finance.wahidityagilar6.workers.dev', 'Buka Lar Finance');
+  if (!Array.isArray(bills) || bills.length === 0) {
+    return [
+      `<b>Lar Finance · ${escapeTgHtml(heading)}</b>`,
+      `<i>${safeDate}</i>`,
+      '',
+      `<blockquote>Belum ada tagihan rutin yang tersinkron. Tambahkan tagihan di Lar Finance lalu buka Ditya Hub sekali untuk sinkron otomatis.</blockquote>`,
+      '',
+      linkLine,
+    ].join('\n');
+  }
+
+  const lines = [
+    `<b>Lar Finance · ${escapeTgHtml(heading)}</b>`,
+    `<i>${safeDate}</i>`,
+    '',
+    `<blockquote><b>Total Belum Lunas:</b> <code>${formatRupiahWorker(unpaidTotal)}</code></blockquote>`,
+    '',
+  ];
+
+  for (const bill of bills.slice(0, 12)) {
+    let statusTag = `Tgl ${bill.dueDate}`;
+    if (bill.isPaid) statusTag = 'Lunas';
+    else if (bill.dueStatus === 'overdue') statusTag = `Telat ${Math.abs(bill.daysUntilDue)} hari`;
+    else if (bill.dueStatus === 'due_today') statusTag = 'Jatuh tempo HARI INI';
+    else if (bill.dueStatus === 'due_soon') statusTag = `H-${bill.daysUntilDue}`;
+    else statusTag = `Tgl ${bill.dueDate} (H-${bill.daysUntilDue})`;
+
+    lines.push(
+      `• <b>${escapeTgHtml(bill.name)}</b>: <code>${formatRupiahWorker(bill.amount)}</code> <i>(${escapeTgHtml(statusTag)})</i>`
+    );
+  }
+
+  const unpaidCount = bills.filter((b) => !b.isPaid).length;
+  if (unpaidCount > 0) {
+    lines.push('');
+    lines.push('<i>Ketuk tombol di bawah setelah membayar agar langsung tercatat sebagai Lunas.</i>');
+  }
+  lines.push('');
+  lines.push(linkLine);
+  return lines.join('\n');
+}
+
+export function buildBillsInlineKeyboard(bills = []) {
+  const unpaid = (Array.isArray(bills) ? bills : []).filter((b) => !b.isPaid).slice(0, 4);
+  const rows = unpaid.map((b) => [
+    {
+      text: `Sudah Bayar: ${String(b.name || '').slice(0, 24)}`,
+      callback_data: `bill:pay:${String(b.id).slice(0, 48)}`,
+    },
+  ]);
+  rows.push([{ text: 'Buka Lar Finance', url: 'https://lar-finance.wahidityagilar6.workers.dev' }]);
+  return { inline_keyboard: rows };
+}
+
+export async function paySubscriptionFromWorker(
+  env,
+  subId,
+  { nowMs = Date.now(), fetchImpl = fetch } = {}
+) {
+  const clock = getJakartaBriefingClock(nowMs);
+  const billRes = await fetchFinanceBillsForWorker(env, clock.todayIso, fetchImpl);
+  const targetBill = billRes.bills.find((b) => String(b.id) === String(subId));
+  if (!targetBill) {
+    return { ok: false, error: 'Tagihan tidak ditemukan.' };
+  }
+  if (targetBill.isPaid) {
+    return { ok: true, alreadyPaid: true, bill: targetBill, bills: billRes.bills, unpaidBillsTotal: billRes.unpaidBillsTotal };
+  }
+
+  const timeTag = `time:${clock.hhmm}`;
+  const timeWib = `${clock.hhmm} WIB`;
+  const billTag = `bill:${targetBill.id}`;
+  let mode = 'kv_queued';
+  let txId = '';
+
+  let auth = null;
+  try {
+    auth = await resolveWorkerSupabaseAuth(env, fetchImpl);
+  } catch {
+    auth = null;
+  }
+
+  if (auth) {
+    const headers = {
+      apikey: auth.apiKey,
+      Authorization: `Bearer ${auth.bearer}`,
+      Accept: 'application/json',
+    };
+    const wParams = ['select=id,name,user_id', 'order=created_at.asc', 'limit=1'];
+    if (auth.userId) wParams.push(`user_id=eq.${encodeURIComponent(auth.userId)}`);
+    const wRes = await fetchImpl(`${auth.supabaseUrl}/rest/v1/wallets?${wParams.join('&')}`, { method: 'GET', headers });
+    if (wRes.ok) {
+      const wRows = (await wRes.json().catch(() => [])) || [];
+      const wallet = wRows[0] || null;
+      const userId = auth.userId || String(wallet?.user_id || '').trim();
+      if (wallet && userId && targetBill.categoryId != null) {
+        const insRes = await fetchImpl(`${auth.supabaseUrl}/rest/v1/transactions`, {
+          method: 'POST',
+          headers: {
+            ...headers,
+            'Content-Type': 'application/json',
+            Prefer: 'return=representation',
+          },
+          body: JSON.stringify({
+            user_id: userId,
+            amount: targetBill.amount,
+            transaction_date: clock.todayIso,
+            description: targetBill.name,
+            category_id: Number(targetBill.categoryId),
+            wallet_id: wallet.id,
+            payment_method: String(wallet.name || 'Rutin').trim() || 'Rutin',
+            tags: [billTag, 'tagihan-rutin', timeTag, 'telegram'],
+          }),
+        });
+        if (insRes.ok) {
+          const rows = await insRes.json().catch(() => []);
+          txId = String((Array.isArray(rows) ? rows[0] : rows)?.id || `bill_${nowMs}`);
+          mode = 'supabase_live';
+          const item = sanitizeFinanceDailyItem(
+            {
+              id: txId,
+              type: 'expense',
+              amount: targetBill.amount,
+              category: targetBill.categoryName,
+              wallet: String(wallet.name || 'Dompet'),
+              description: targetBill.name,
+              createdAt: new Date(nowMs).toISOString(),
+              timeWib,
+            },
+            0
+          );
+          await applyDeltaToFinanceKvSnapshot(env, clock.todayIso, item, 'add');
+        }
+      }
+    }
+  }
+
+  if (mode === 'kv_queued' && env?.DITYA_SYNC_KV) {
+    const queueId = `q_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    let existingQueue = [];
+    try {
+      const savedQ = await env.DITYA_SYNC_KV.get(FINANCE_PENDING_QUEUE_KV_KEY, 'json');
+      if (Array.isArray(savedQ)) existingQueue = savedQ;
+    } catch {
+      existingQueue = [];
+    }
+    existingQueue.push({
+      queueId,
+      type: 'expense',
+      amount: targetBill.amount,
+      description: targetBill.name,
+      walletHint: '',
+      categoryHint: targetBill.categoryName,
+      categoryId: targetBill.categoryId,
+      billId: targetBill.id,
+      dateIso: clock.todayIso,
+      timeWib,
+      createdAt: new Date(nowMs).toISOString(),
+    });
+    await env.DITYA_SYNC_KV.put(
+      FINANCE_PENDING_QUEUE_KV_KEY,
+      JSON.stringify(existingQueue.slice(-MAX_FINANCE_PENDING_QUEUE)),
+      { expirationTtl: 14 * 86400 }
+    );
+    const item = sanitizeFinanceDailyItem(
+      {
+        id: queueId,
+        type: 'expense',
+        amount: targetBill.amount,
+        category: targetBill.categoryName,
+        wallet: 'Auto',
+        description: targetBill.name,
+        createdAt: new Date(nowMs).toISOString(),
+        timeWib,
+      },
+      0
+    );
+    await applyDeltaToFinanceKvSnapshot(env, clock.todayIso, item, 'add');
+  }
+
+  // Update cached bills snapshot in KV immediately
+  const updatedBills = billRes.bills.map((b) =>
+    String(b.id) === String(targetBill.id) ? { ...b, isPaid: true, dueStatus: 'paid' } : b
+  );
+  if (env?.DITYA_SYNC_KV) {
+    await env.DITYA_SYNC_KV.put(
+      FINANCE_BILLS_KV_KEY,
+      JSON.stringify({
+        monthKey: clock.todayIso.slice(0, 7),
+        bills: updatedBills,
+        updatedAt: new Date(nowMs).toISOString(),
+      }),
+      { expirationTtl: 30 * 86400 }
+    );
+  }
+
+  const nextUnpaid = updatedBills.filter((b) => !b.isPaid).reduce((acc, b) => acc + b.amount, 0);
+  return {
+    ok: true,
+    mode,
+    bill: { ...targetBill, isPaid: true },
+    bills: updatedBills,
+    unpaidBillsTotal: nextUnpaid,
+    txId,
+  };
+}
+
+// =========================================================================
+// v52 Feature #3: Apple Shortcuts / Siri & Back Tap Bridge
+// =========================================================================
+export async function sha256HexWorker(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text || '')));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function generateShortcutToken() {
+  const bytes = new Uint8Array(14);
+  crypto.getRandomValues(bytes);
+  return `dhsc_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+export async function handleShortcutConfigRequest(request, env) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
+  }
+  if (!env?.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV DITYA_SYNC_KV belum terkonfigurasi.' }, 503, request);
+  }
+
+  const hasEnvToken = Boolean(String(env?.SHORTCUT_API_TOKEN || '').trim());
+
+  if (request.method === 'GET') {
+    const saved = await env.DITYA_SYNC_KV.get(SHORTCUT_BRIDGE_KV_KEY, 'json').catch(() => null);
+    return jsonResponse(
+      {
+        configured: Boolean(saved?.tokenHash) || hasEnvToken,
+        tokenPreview: typeof saved?.tokenPreview === 'string' ? saved.tokenPreview : '',
+        createdAt: typeof saved?.createdAt === 'string' ? saved.createdAt : '',
+        lastUsedAt: typeof saved?.lastUsedAt === 'string' ? saved.lastUsedAt : '',
+        lastAction: typeof saved?.lastAction === 'string' ? saved.lastAction : '',
+        hasEnvToken,
+      },
+      200,
+      request
+    );
+  }
+
+  if (request.method === 'POST') {
+    const rawToken = generateShortcutToken();
+    const tokenHash = await sha256HexWorker(rawToken);
+    const tokenPreview = `${rawToken.slice(0, 9)}...${rawToken.slice(-4)}`;
+    const createdAt = new Date().toISOString();
+    await env.DITYA_SYNC_KV.put(
+      SHORTCUT_BRIDGE_KV_KEY,
+      JSON.stringify({ tokenHash, tokenPreview, createdAt, lastUsedAt: '', lastAction: '' })
+    );
+    return jsonResponse(
+      {
+        ok: true,
+        token: rawToken,
+        status: {
+          configured: true,
+          tokenPreview,
+          createdAt,
+          lastUsedAt: '',
+          lastAction: '',
+          hasEnvToken,
+        },
+      },
+      200,
+      request
+    );
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
+export async function handleShortcutBridgeRequest(
+  request,
+  env,
+  { nowMs = Date.now(), fetchImpl = fetch } = {}
+) {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
+  }
+  if (request.method !== 'GET' && request.method !== 'POST') {
+    return jsonResponse({ error: 'Method not allowed' }, 405, request);
+  }
+
+  const url = new URL(request.url);
+  let body = {};
+  if (request.method === 'POST') {
+    const cType = (request.headers.get('Content-Type') || '').toLowerCase();
+    if (cType.includes('application/json')) {
+      body = (await request.json().catch(() => ({}))) || {};
+    } else {
+      const plain = await request.text().catch(() => '');
+      if (plain.trim()) body = { text: plain.trim() };
+    }
+  }
+
+  const authHeader = request.headers.get('Authorization') || '';
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+  const providedToken = String(
+    bearerToken ||
+      request.headers.get('X-Ditya-Token') ||
+      url.searchParams.get('token') ||
+      body.token ||
+      ''
+  ).trim();
+
+  if (!providedToken) {
+    return jsonResponse({ error: 'Token Apple Shortcuts wajib disertakan.' }, 401, request);
+  }
+
+  const envToken = String(env?.SHORTCUT_API_TOKEN || '').trim();
+  let authorized = false;
+  let storedRec = null;
+  let usedKvToken = false;
+
+  if (envToken && providedToken === envToken) {
+    authorized = true;
+  } else if (env?.DITYA_SYNC_KV) {
+    storedRec = await env.DITYA_SYNC_KV.get(SHORTCUT_BRIDGE_KV_KEY, 'json').catch(() => null);
+    if (storedRec?.tokenHash) {
+      const providedHash = await sha256HexWorker(providedToken);
+      if (providedHash === storedRec.tokenHash) {
+        authorized = true;
+        usedKvToken = true;
+      }
+    }
+  }
+
+  if (!authorized) {
+    return jsonResponse({ error: 'Token Apple Shortcuts tidak valid.' }, 401, request);
+  }
+
+  const action = String(url.searchParams.get('action') || body.action || 'shift').trim().toLowerCase();
+  const day = String(url.searchParams.get('day') || body.day || 'today').trim().toLowerCase();
+  const textArg = String(url.searchParams.get('text') || url.searchParams.get('q') || body.text || body.q || '').trim();
+  const format = String(url.searchParams.get('format') || body.format || 'json').trim().toLowerCase();
+  const clock = getJakartaBriefingClock(nowMs);
+
+  let speech = '';
+  let data = {};
+
+  if (action === 'shift') {
+    const isTomorrow = day === 'tomorrow' || day === 'besok';
+    const targetIso = isTomorrow ? clock.tomorrowIso : clock.todayIso;
+    const dayWord = isTomorrow ? 'besok' : 'hari ini';
+    const code = resolveOwnerShiftFromRosterOrCycle(targetIso);
+    const shiftDesc = describeBriefingShift(code);
+    const weather = await fetchPilangsariBriefingWeather(targetIso, code, fetchImpl).catch(() => null);
+    let weatherSpeech = '';
+    if (weather?.slots?.length) {
+      const rainSlot = weather.needsRaincoat ? ' Kemungkinan hujan, siapkan jas hujan.' : '';
+      weatherSpeech = ` Cuaca rute Pilangsari ${weather.slots[0].tempC} derajat, ${weather.slots[0].condition}.${rainSlot}`;
+    }
+    speech = `Jadwal ${dayWord} (${targetIso}): ${shiftDesc}.${weatherSpeech}`;
+    data = { dateIso: targetIso, shiftCode: code, shiftDesc, weather };
+  } else if (action === 'sholat') {
+    const prayerInfo = getMajalengkaPrayerStatusWorker(clock.todayIso, clock.hourWib * 60 + clock.minuteWib, clock.tomorrowIso);
+    const hrs = Math.floor(prayerInfo.minutesUntilNext / 60);
+    const mins = prayerInfo.minutesUntilNext % 60;
+    const dur = hrs > 0 ? `${hrs} jam ${mins} menit` : `${mins} menit`;
+    speech = `Sholat berikutnya${prayerInfo.isTomorrowNext ? ' besok' : ''}: ${prayerInfo.nextPrayer.label} pukul ${prayerInfo.nextPrayer.timeLabel} WIB, ${dur} lagi.`;
+    data = prayerInfo;
+  } else if (action === 'catat') {
+    if (!textArg) {
+      return jsonResponse({ error: 'Parameter text wajib diisi untuk action=catat.' }, 400, request);
+    }
+    const res = await recordQuickTransactionFromWorker(env, textArg, { nowMs, fetchImpl });
+    if (!res.ok) {
+      return jsonResponse({ ok: false, action, error: res.error, speech: res.error }, 400, request);
+    }
+    const stsText =
+      res.safeToSpend && typeof res.safeToSpend.remainingToday === 'number'
+        ? res.safeToSpend.remainingToday < 0
+          ? ` Perhatian, jatah harian terlewati ${formatRupiahWorker(Math.abs(res.safeToSpend.remainingToday))}.`
+          : ` Sisa jatah aman hari ini ${formatRupiahWorker(res.safeToSpend.remainingToday)}.`
+        : '';
+    speech = `Tercatat ${res.item.type === 'income' ? 'pemasukan' : 'pengeluaran'} ${formatRupiahWorker(res.item.amount)} untuk ${res.item.description}.${stsText}`;
+    data = { mode: res.mode, item: res.item, safeToSpend: res.safeToSpend };
+  } else if (action === 'drop') {
+    if (!textArg) {
+      return jsonResponse({ error: 'Parameter text wajib diisi untuk action=drop.' }, 400, request);
+    }
+    const saved = await saveTelegramDropItem(env, textArg, nowMs);
+    if (!saved.ok) {
+      return jsonResponse({ ok: false, action, error: saved.error, speech: saved.error }, 400, request);
+    }
+    speech = 'Berhasil dikirim ke Ditya Drop.';
+    data = { item: saved.item };
+  } else if (action === 'lock') {
+    if (!env?.DITYA_SYNC_KV) {
+      return jsonResponse({ error: 'KV DITYA_SYNC_KV belum terkonfigurasi.' }, 503, request);
+    }
+    const lockRes = await triggerWorkerRemoteLock(env, nowMs, {
+      source: 'apple_shortcut',
+      deviceLabel: 'iPhone Siri / Back Tap',
+    });
+    speech = 'Semua sesi Ditya Hub telah dikunci dari jarak jauh.';
+    data = lockRes;
+  } else {
+    return jsonResponse({ error: `Aksi "${action}" tidak dikenali.` }, 400, request);
+  }
+
+  if (usedKvToken && storedRec && env?.DITYA_SYNC_KV) {
+    await env.DITYA_SYNC_KV.put(
+      SHORTCUT_BRIDGE_KV_KEY,
+      JSON.stringify({
+        ...storedRec,
+        lastUsedAt: new Date(nowMs).toISOString(),
+        lastAction: action,
+      })
+    );
+  }
+
+  if (format === 'text') {
+    return new Response(speech, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        ...buildCorsHeaders(request),
+      },
+    });
+  }
+
+  return jsonResponse({ ok: true, action, speech, data }, 200, request);
 }
 
 export function matchFinanceWalletAndCategory(parsed, wallets = [], categories = [], rules = []) {
@@ -2441,9 +3179,21 @@ export async function recordQuickTransactionFromWorker(
   const timeTag = `time:${clock.hhmm}`;
 
   let budgetConfig = null;
+  let unpaidBillsTotal = 0;
   if (env?.DITYA_SYNC_KV) {
     try {
       budgetConfig = await env.DITYA_SYNC_KV.get(FINANCE_BUDGET_CONFIG_KV_KEY, 'json');
+      const savedBills = await env.DITYA_SYNC_KV.get(FINANCE_BILLS_KV_KEY, 'json').catch(() => null);
+      if (savedBills && Array.isArray(savedBills.bills)) {
+        const evalBills = evaluateBillsListWorker(
+          savedBills.monthKey === clock.todayIso.slice(0, 7)
+            ? savedBills.bills
+            : savedBills.bills.map((b) => ({ ...b, isPaid: false })),
+          clock.todayIso,
+          null
+        );
+        unpaidBillsTotal = evalBills.unpaidBillsTotal;
+      }
     } catch {
       budgetConfig = null;
     }
@@ -2559,6 +3309,7 @@ export async function recordQuickTransactionFromWorker(
             todayIso: clock.todayIso,
             totalBalance: kvRes.updatedBalance,
             todayExpense: kvRes.todayExpense,
+            unpaidBillsTotal,
             config: budgetConfig,
           })
         : null;
@@ -2629,6 +3380,7 @@ export async function recordQuickTransactionFromWorker(
           todayIso: clock.todayIso,
           totalBalance: kvRes.updatedBalance,
           todayExpense: kvRes.todayExpense,
+          unpaidBillsTotal,
           config: budgetConfig,
         })
       : null;
@@ -2782,6 +3534,7 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
   let cachedSnapshot = null;
   let latestBalance = null;
   let budgetConfig = null;
+  let unpaidBillsTotal = 0;
   if (env?.DITYA_SYNC_KV) {
     try {
       cachedSnapshot = await env.DITYA_SYNC_KV.get(`${FINANCE_DAILY_KV_PREFIX}${safeIso}`, 'json');
@@ -2798,6 +3551,17 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
         }
       }
       budgetConfig = await env.DITYA_SYNC_KV.get(FINANCE_BUDGET_CONFIG_KV_KEY, 'json').catch(() => null);
+      const savedBills = await env.DITYA_SYNC_KV.get(FINANCE_BILLS_KV_KEY, 'json').catch(() => null);
+      if (savedBills && Array.isArray(savedBills.bills)) {
+        const evalBills = evaluateBillsListWorker(
+          savedBills.monthKey === safeIso.slice(0, 7)
+            ? savedBills.bills
+            : savedBills.bills.map((b) => ({ ...b, isPaid: false })),
+          safeIso,
+          null
+        );
+        unpaidBillsTotal = evalBills.unpaidBillsTotal;
+      }
     } catch {
       cachedSnapshot = null;
     }
@@ -2927,7 +3691,8 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
                 todayIso: safeIso,
                 totalBalance: latestBalance,
                 todayExpense: totalExpense,
-                config: budgetConfig,
+                unpaidBillsTotal,
+            config: budgetConfig,
               })
             : null;
         return {
@@ -2968,6 +3733,7 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
             todayIso: safeIso,
             totalBalance: latestBalance,
             todayExpense: totalExpense,
+            unpaidBillsTotal,
             config: budgetConfig,
           })
         : null;
@@ -3544,6 +4310,36 @@ export async function runScheduledTelegramChecks(env, nowMs = Date.now(), fetchI
     }
   }
 
+  // 07:00 WIB Bill Sentinel: notify unpaid bills due within 3 days (or overdue)
+  if (clock.hourWib === 7 && clock.minuteWib < 30 && env?.DITYA_SYNC_KV) {
+    const billsDedupKey = `${TG_DEDUP_KV_PREFIX}${clock.todayIso}_0700_bills_due`;
+    const alreadySentBills = await env.DITYA_SYNC_KV.get(billsDedupKey);
+    if (!alreadySentBills) {
+      const billsRes = await fetchFinanceBillsForWorker(env, clock.todayIso, fetchImpl);
+      const dueSoonBills = billsRes.bills.filter((b) => !b.isPaid && b.daysUntilDue <= 3);
+      if (dueSoonBills.length > 0) {
+        const dueTotal = dueSoonBills.reduce((acc, b) => acc + b.amount, 0);
+        const billsHtml = buildBillsTelegramHtml({
+          dateLabel: clock.todayLabel,
+          bills: dueSoonBills,
+          unpaidTotal: dueTotal,
+          heading: 'Pengingat Tagihan Jatuh Tempo',
+        });
+        const billsSendRes = await postTelegramText(
+          token,
+          chatId,
+          billsHtml,
+          fetchImpl,
+          buildBillsInlineKeyboard(dueSoonBills)
+        );
+        if (billsSendRes.ok) {
+          sentCount += 1;
+          await env.DITYA_SYNC_KV.put(billsDedupKey, '1', { expirationTtl: 86400 });
+        }
+      }
+    }
+  }
+
   return { sentCount, dueCount: dueItems.length, hhmm: clock.hhmm };
 }
 
@@ -4105,7 +4901,9 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: 'handoff', description: 'Lempar link ke antrean baca laptop (/handoff https://...)' },
   { command: 'quran', description: 'Progres wirid Al-Waqiah, Al-Mulk, dan Al-Baqarah' },
   { command: 'ceklis', description: 'Centang wirid harian (/ceklis waqiah)' },
+  { command: 'sholat', description: 'Jadwal sholat 5 waktu Majalengka hari ini' },
   { command: 'catat', description: 'Catat cepat ke Lar Finance (/catat -25k kopi bca)' },
+  { command: 'tagihan', description: 'Daftar tagihan rutin & tombol bayar cepat' },
   { command: 'transaksi', description: 'Detail transaksi harian Lar Finance (/transaksi 24)' },
   { command: 'wrapped', description: 'Rapor mingguan 7 hari (keuangan, produktivitas & wirid)' },
   { command: 'lock', description: 'Kunci paksa semua sesi Ditya Hub dari jarak jauh' },
@@ -4157,13 +4955,13 @@ function formatTelegramHelpText() {
     'Pilih perintah langsung dari menu atau ketik:',
     '',
     '<b>Jadwal &amp; Cuaca</b>',
-    '<blockquote>• <code>/panel</code> : Panel tombol cepat interaktif\n• <code>/hariini</code> : Shift hari ini, rekan WH-A &amp; cuaca\n• <code>/besok</code> : Shift besok &amp; prakiraan cuaca\n• <code>/jadwal</code> : Ritme 7 hari (atau <code>/jadwal 18</code>)\n• <code>/cari Ajeng</code> : Cari jadwal personel gudang\n• <code>/cuaca</code> : Prakiraan Pilangsari ⇄ PT Nabati</blockquote>',
+    '<blockquote>• <code>/panel</code> : Panel tombol cepat interaktif\n• <code>/hariini</code> : Shift hari ini, rekan WH-A &amp; cuaca\n• <code>/besok</code> : Shift besok &amp; prakiraan cuaca\n• <code>/jadwal</code> : Ritme 7 hari (atau <code>/jadwal 18</code>)\n• <code>/cari Ajeng</code> : Cari jadwal personel gudang\n• <code>/cuaca</code> : Prakiraan Pilangsari ⇄ PT Nabati\n• <code>/sholat</code> : Jadwal sholat Pilangsari, Majalengka (Kemenag RI)</blockquote>',
     '',
     '<b>Produktivitas &amp; Sync</b>',
     '<blockquote>• <code>/drop catatan</code> : Simpan teks ke AirDrop Pro (tambah <code>#pin</code> / <code>#3d</code>)\n• <b>Kirim Foto / PDF / Excel / Word / ZIP</b> : Langsung masuk ke Ditya AirDrop Pro (maks. 10 MB)\n• <code>/handoff url judul</code> : Lempar link ke laptop\n• <code>/quran</code> : Lihat progres wirid &amp; tombol ceklis cepat\n• <code>/ceklis waqiah</code> : Centang wirid (waqiah / mulk / baqarah / semua)</blockquote>',
     '',
     '<b>Keuangan (Lar Finance)</b>',
-    '<blockquote>• <code>/catat -25k kopi bca</code> : Catat cepat pengeluaran/pemasukan (atau ketik langsung <code>-25k ...</code> / <code>+150k ...</code>)\n• <code>/transaksi</code> : Detail transaksi &amp; jatah aman hari ini\n• <code>/wrapped</code> : Rapor mingguan 7 hari keuangan, habit &amp; wirid</blockquote>',
+    '<blockquote>• <code>/catat -25k kopi bca</code> : Catat cepat pengeluaran/pemasukan (atau ketik langsung <code>-25k ...</code> / <code>+150k ...</code>)\n• <code>/transaksi</code> : Detail transaksi &amp; jatah aman hari ini\n• <code>/tagihan</code> : Daftar tagihan rutin &amp; tombol Sudah Bayar\n• <code>/wrapped</code> : Rapor mingguan 7 hari keuangan, habit &amp; wirid</blockquote>',
     '',
     '<b>Monitor Ekosistem &amp; Keamanan</b>',
     '<blockquote>• <code>/status</code> : Cek online &amp; kecepatan 4 web\n• <code>/agenda</code> : Lihat agenda kalender shift terdekat\n• <code>/lock</code> : Kunci paksa semua sesi Ditya Hub jarak jauh</blockquote>',
@@ -5799,6 +6597,34 @@ export async function executeTelegramBotCommandWithMarkup(
     };
   }
 
+  if (cmd === 'sholat') {
+    const prayerInfo = getMajalengkaPrayerStatusWorker(
+      clock.todayIso,
+      clock.hourWib * 60 + clock.minuteWib,
+      clock.tomorrowIso
+    );
+    return {
+      text: buildPrayerTimesTelegramHtml({
+        dateLabel: clock.todayLabel,
+        clockHhmm: clock.hhmm,
+        prayerInfo,
+      }),
+      replyMarkup: buildTelegramInlineKeyboard('subview_back'),
+    };
+  }
+
+  if (cmd === 'tagihan') {
+    const billsRes = await fetchFinanceBillsForWorker(env, clock.todayIso, fetchImpl);
+    return {
+      text: buildBillsTelegramHtml({
+        dateLabel: clock.todayLabel,
+        bills: billsRes.bills,
+        unpaidTotal: billsRes.unpaidBillsTotal,
+      }),
+      replyMarkup: buildBillsInlineKeyboard(billsRes.bills),
+    };
+  }
+
   return {
     text: `Perintah <code>/${escapeTgHtml(cmd)}</code> tidak dikenali. Ketik <code>/help</code> atau <code>/panel</code> untuk melihat daftar perintah.`,
     replyMarkup: null,
@@ -5935,6 +6761,46 @@ export async function handleTelegramCallbackQuery(
       await editTelegramMessage(token, chatId, messageId, payload.text, payload.replyMarkup, fetchImpl);
     }
     return { handled: true, action: data };
+  }
+
+  if (data.startsWith('bill:pay:')) {
+    const subId = data.slice(9).trim();
+    const payRes = await paySubscriptionFromWorker(env, subId, { nowMs, fetchImpl });
+    if (!payRes.ok) {
+      await answerTelegramCallback(
+        token,
+        cbQuery.id,
+        payRes.error || 'Gagal mencatat pembayaran tagihan.',
+        true,
+        fetchImpl
+      );
+      return { handled: true, action: 'bill_pay_error' };
+    }
+    const toastMsg = payRes.alreadyPaid
+      ? 'Tagihan ini sudah lunas bulan ini.'
+      : `${payRes.bill.name} dicatat lunas (${payRes.mode === 'supabase_live' ? 'Supabase' : 'Antrean'}).`;
+    await answerTelegramCallback(token, cbQuery.id, toastMsg, false, fetchImpl);
+    if (messageId) {
+      await editTelegramMessage(
+        token,
+        chatId,
+        messageId,
+        buildBillsTelegramHtml({
+          dateLabel: clock.todayLabel,
+          bills: payRes.bills,
+          unpaidTotal: payRes.unpaidBillsTotal,
+        }),
+        buildBillsInlineKeyboard(payRes.bills),
+        fetchImpl
+      );
+    }
+    return {
+      handled: true,
+      action: 'bill_pay',
+      subId,
+      mode: payRes.mode,
+      alreadyPaid: Boolean(payRes.alreadyPaid),
+    };
   }
 
   if (data === 'sec:lock') {
@@ -7134,6 +8000,12 @@ export default {
     }
     if (url.pathname === '/api/finance-quick-queue') {
       return handleFinanceQuickQueueRequest(request, env);
+    }
+    if (url.pathname === '/api/shortcut-config') {
+      return handleShortcutConfigRequest(request, env);
+    }
+    if (url.pathname === '/api/shortcut') {
+      return handleShortcutBridgeRequest(request, env);
     }
     if (url.pathname === '/api/public-roster') {
       return handlePublicRosterRequest(request, env);

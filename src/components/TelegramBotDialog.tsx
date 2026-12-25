@@ -22,6 +22,7 @@ const DEFAULT_COMMAND_HINTS: Array<TelegramBotCommandItem & { sample: string }> 
   { command: 'jadwal', sample: '/jadwal 18', description: 'Jadwal 7 hari ke depan atau tanggal tertentu' },
   { command: 'cari', sample: '/cari Ajeng', description: 'Cari jadwal personel gudang WH' },
   { command: 'cuaca', sample: '/cuaca', description: 'Cuaca rute Pilangsari menuju PT Nabati' },
+  { command: 'sholat', sample: '/sholat', description: 'Jadwal sholat Pilangsari, Majalengka (Kemenag RI) & hitung mundur adzan' },
   { command: 'status', sample: '/status', description: 'Cek online dan kecepatan 4 web Ditya Hub' },
   { command: 'agenda', sample: '/agenda', description: 'Lihat agenda kalender shift terdekat' },
   { command: 'drop', sample: '/drop Catatan cepat', description: 'Simpan teks atau kirim foto langsung ke Ditya Drop' },
@@ -30,6 +31,7 @@ const DEFAULT_COMMAND_HINTS: Array<TelegramBotCommandItem & { sample: string }> 
   { command: 'ceklis', sample: '/ceklis waqiah', description: 'Centang wirid langsung dari Telegram' },
   { command: 'catat', sample: '/catat -25k kopi bca', description: 'Catat cepat pengeluaran atau pemasukan langsung ke Lar Finance' },
   { command: 'transaksi', sample: '/transaksi', description: 'Lihat detail transaksi harian Lar Finance (otomatis tiap 21:00 WIB)' },
+  { command: 'tagihan', sample: '/tagihan', description: 'Daftar tagihan rutin Lar Finance & tombol Sudah Bayar' },
   { command: 'wrapped', sample: '/wrapped', description: 'Rapor mingguan 7 hari keuangan, habit & wirid (otomatis Minggu 20:00 WIB)' },
 ];
 

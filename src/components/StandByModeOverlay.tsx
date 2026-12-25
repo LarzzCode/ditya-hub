@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { WeatherIcon } from './WeatherIcon';
 import type { CommuteWeatherSummary } from '../lib/commuteWeather';
 import { formatDurationId, type NextUpAgenda, type ShiftCode } from '../lib/shiftEngine';
+import type { NextPrayerStatus } from '../lib/prayerTimesEngine';
 
 export type StandByStyle = 'aurora' | 'solar' | 'analog';
 
@@ -60,6 +61,7 @@ interface StandByModeOverlayProps {
   quranDoneCount: number;
   quranTotalCount: number;
   todayLabel: string;
+  prayerStatus?: NextPrayerStatus | null;
 }
 
 interface LiveClockParts {
@@ -133,6 +135,7 @@ export const StandByModeOverlay: React.FC<StandByModeOverlayProps> = ({
   quranDoneCount,
   quranTotalCount,
   todayLabel,
+  prayerStatus,
 }) => {
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [clock, setClock] = useState<LiveClockParts>(() => getLiveWibClock());
@@ -494,8 +497,10 @@ export const StandByModeOverlay: React.FC<StandByModeOverlayProps> = ({
                 <div className="dh-standby-card-title tabular">
                   {quranDoneCount}/{quranTotalCount} Selesai Hari Ini
                 </div>
-                <div className="dh-standby-sub">
-                  Al-Waqi'ah (pagi) • Al-Mulk &amp; 3 Ayat Al-Baqarah (malam)
+                <div className="dh-standby-sub tabular">
+                  {prayerStatus
+                    ? `Berikutnya ${prayerStatus.nextPrayer.label}${prayerStatus.isTomorrowNext ? ' (besok)' : ''} ${prayerStatus.nextPrayer.timeLabel} WIB (${formatDurationId(prayerStatus.minutesUntilNext)} lagi)`
+                    : "Al-Waqi'ah (pagi) • Al-Mulk & 3 Ayat Al-Baqarah (malam)"}
                 </div>
               </div>
               <div className="dh-sb-wirid-ring-wrap" aria-label={`Progres wirid ${wiridPct} persen`}>

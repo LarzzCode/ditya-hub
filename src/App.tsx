@@ -68,6 +68,7 @@ import {
   mergeRhythmChecks,
   postSharedQuranMerge,
   postSharedQuranToggle,
+  payFinanceSubscription,
   saveSafeToSpendConfigToWorker,
   syncDailyFinanceSnapshotToWorker,
   upsertDityaHubCloudState,
@@ -101,9 +102,12 @@ import {
   computeSafeToSpend,
   loadLocalSafeToSpendConfig,
   normalizeSafeToSpendConfig,
+  resolveWalletMatch,
   saveLocalSafeToSpendConfig,
+  type FinanceSubscriptionItem,
   type SafeToSpendConfig,
 } from './lib/quickFinanceEngine';
+import { getPrayerStatusAtMinute } from './lib/prayerTimesEngine';
 import { PersonDetailDialog } from './components/PersonDetailDialog';
 import {
   WorkspaceUtilityDeck,
@@ -137,6 +141,12 @@ const QuickTransactionDialog = lazy(() =>
 );
 const QuranQuickReaderDialog = lazy(() =>
   import('./components/QuranQuickReaderDialog').then((m) => ({ default: m.QuranQuickReaderDialog }))
+);
+const TasbihHapticDialog = lazy(() =>
+  import('./components/TasbihHapticDialog').then((m) => ({ default: m.TasbihHapticDialog }))
+);
+const AppleShortcutsDialog = lazy(() =>
+  import('./components/AppleShortcutsDialog').then((m) => ({ default: m.AppleShortcutsDialog }))
 );
 const ScheduleShareDialog = lazy(() =>
   import('./components/ScheduleShareDialog').then((m) => ({ default: m.ScheduleShareDialog }))
@@ -1083,6 +1093,10 @@ export const App: React.FC = () => {
   const [financeDialogOpen, setFinanceDialogOpen] = useState(false);
   const [quickTxOpen, setQuickTxOpen] = useState(false);
   const [quickTxDraft, setQuickTxDraft] = useState('');
+  const [tasbihOpen, setTasbihOpen] = useState(false);
+  const [shortcutsDialogOpen, setShortcutsDialogOpen] = useState(false);
+  const [payingBillId, setPayingBillId] = useState<string | null>(null);
+  const [billPayNotice, setBillPayNotice] = useState<string | null>(null);
   const [safeToSpendConfig, setSafeToSpendConfig] = useState<SafeToSpendConfig>(() =>
     loadLocalSafeToSpendConfig()
   );
@@ -1090,6 +1104,9 @@ export const App: React.FC = () => {
   const [stsPaydayInput, setStsPaydayInput] = useState(() => String(loadLocalSafeToSpendConfig().paydayDay));
   const [stsReserveInput, setStsReserveInput] = useState(() => String(loadLocalSafeToSpendConfig().protectedReserve));
   const [stsCapInput, setStsCapInput] = useState(() => String(loadLocalSafeToSpendConfig().monthlyBudgetCap));
+  const [stsAutoLockBills, setStsAutoLockBills] = useState(
+    () => loadLocalSafeToSpendConfig().autoLockBills !== false
+  );
   const [stsSaving, setStsSaving] = useState(false);
   const [stsNotice, setStsNotice] = useState<string | null>(null);
 
@@ -1112,6 +1129,7 @@ export const App: React.FC = () => {
         setStsPaydayInput(String(remote.paydayDay));
         setStsReserveInput(String(remote.protectedReserve));
         setStsCapInput(String(remote.monthlyBudgetCap));
+        setStsAutoLockBills(remote.autoLockBills !== false);
         return remote;
       });
     });
@@ -1127,6 +1145,7 @@ export const App: React.FC = () => {
             todayIso: jakartaNow.isoDate,
             totalBalance: financeSummary.totalBalance,
             todayExpense: financeSummary.todayExpense,
+            unpaidBillsTotal: financeSummary.unpaidBillsTotal ?? 0,
             last31DaysExpenseByDate: financeSummary.last31DaysExpenseByDate,
             config: safeToSpendConfig,
           })
@@ -1144,6 +1163,7 @@ export const App: React.FC = () => {
         paydayDay: parseInt(stsPaydayInput.replace(/[^\d]/g, ''), 10) || 25,
         protectedReserve: parseInt(stsReserveInput.replace(/[^\d]/g, ''), 10) || 0,
         monthlyBudgetCap: parseInt(stsCapInput.replace(/[^\d]/g, ''), 10) || 0,
+        autoLockBills: stsAutoLockBills,
         updatedAt: new Date().toISOString(),
       });
       setSafeToSpendConfig(nextCfg);
@@ -1151,10 +1171,12 @@ export const App: React.FC = () => {
       setStsPaydayInput(String(nextCfg.paydayDay));
       setStsReserveInput(String(nextCfg.protectedReserve));
       setStsCapInput(String(nextCfg.monthlyBudgetCap));
+      setStsAutoLockBills(nextCfg.autoLockBills !== false);
       try {
         const savedRemote = await saveSafeToSpendConfigToWorker(nextCfg);
         setSafeToSpendConfig(savedRemote);
         saveLocalSafeToSpendConfig(savedRemote);
+        setStsAutoLockBills(savedRemote.autoLockBills !== false);
         fireTaptic('success');
         setStsNotice('Pengaturan jatah harian tersimpan dan disinkronkan ke bot Telegram.');
         setStsEditorOpen(false);
@@ -1166,7 +1188,7 @@ export const App: React.FC = () => {
         setStsSaving(false);
       }
     },
-    [fireTaptic, stsCapInput, stsPaydayInput, stsReserveInput, stsSaving]
+    [fireTaptic, stsAutoLockBills, stsCapInput, stsPaydayInput, stsReserveInput, stsSaving]
   );
 
   // Feature #2: Opt-in Local PWA Reminders & Live Next Up Countdown
@@ -1460,6 +1482,50 @@ export const App: React.FC = () => {
     [jakartaNow.isoDate, pullAndSyncCloudState]
   );
 
+  const handlePaySubscription = useCallback(
+    async (sub: FinanceSubscriptionItem) => {
+      if (!financeConfig || !financeSummary || payingBillId) return;
+      const wallet = resolveWalletMatch(financeSummary.wallets || [], sub.paymentMethod);
+      if (!wallet) {
+        setBillPayNotice('Tambahkan dompet di Lar Finance sebelum membayar tagihan.');
+        return;
+      }
+      setPayingBillId(String(sub.id));
+      setBillPayNotice(null);
+      try {
+        const client = getFinanceSupabaseClient(financeConfig);
+        const fallbackCategoryId =
+          financeSummary.categories?.find((c) => c.type === 'expense')?.id ?? null;
+        await payFinanceSubscription(client, {
+          subscription: sub,
+          walletId: wallet.id,
+          walletName: wallet.name,
+          dateIso: jakartaNow.isoDate,
+          timeWib: jakartaNow.timeLabel,
+          fallbackCategoryId,
+        });
+        fireTaptic('success');
+        setBillPayNotice(`${sub.name} tercatat lunas melalui ${wallet.name}.`);
+        await refreshFinanceSummary(financeConfig);
+      } catch (err) {
+        setBillPayNotice(
+          err instanceof Error ? err.message : 'Gagal mencatat pembayaran tagihan.'
+        );
+      } finally {
+        setPayingBillId(null);
+      }
+    },
+    [
+      financeConfig,
+      financeSummary,
+      fireTaptic,
+      jakartaNow.isoDate,
+      jakartaNow.timeLabel,
+      payingBillId,
+      refreshFinanceSummary,
+    ]
+  );
+
   // Debounced auto-save to Supabase Cloud Sync after initial hydration
   useEffect(() => {
     if (!financeConfig || !financeSummary || !cloudHydratedRef.current) return;
@@ -1629,6 +1695,16 @@ export const App: React.FC = () => {
   const tomorrowIsoWib = useMemo(
     () => addDaysIso(jakartaNow.isoDate, 1),
     [jakartaNow.isoDate]
+  );
+
+  const prayerInfo = useMemo(
+    () =>
+      getPrayerStatusAtMinute(
+        jakartaNow.isoDate,
+        jakartaNow.minuteOfDay,
+        tomorrowIsoWib
+      ),
+    [jakartaNow.isoDate, jakartaNow.minuteOfDay, tomorrowIsoWib]
   );
 
   const skyAtmosphere = useMemo(
@@ -2234,6 +2310,12 @@ export const App: React.FC = () => {
         case 'open_quick_transaction':
           openQuickTransaction(action.draftText || '');
           break;
+        case 'open_tasbih':
+          setTasbihOpen(true);
+          break;
+        case 'open_apple_shortcuts':
+          setShortcutsDialogOpen(true);
+          break;
       }
     },
     [
@@ -2298,6 +2380,14 @@ export const App: React.FC = () => {
           departSlot: departWeatherSlot,
         },
         focusTimer,
+        prayerCountdown: {
+          nextLabel: prayerInfo.status.nextPrayer.label,
+          nextTimeLabel: prayerInfo.status.nextPrayer.timeLabel,
+          minutesUntilNext: prayerInfo.status.minutesUntilNext,
+          isPreAdzanWindow: prayerInfo.status.isPreAdzanWindow,
+          progressPercent: prayerInfo.status.progressPercent,
+          locationLabel: prayerInfo.schedule.locationLabel,
+        },
         uptimeMonitors: uptimeItems.map((u) => {
           const latencyMs = u.latest?.ms ?? u.avgMs ?? null;
           const status: 'online' | 'slow' | 'offline' = !u.latest
@@ -2338,6 +2428,7 @@ export const App: React.FC = () => {
       jakartaNow.isoDate,
       jakartaNow.minuteOfDay,
       nextUpcomingAgenda,
+      prayerInfo,
       safeToSpend,
       todayShiftInfo.code,
       uptimeItems,
@@ -2395,6 +2486,8 @@ export const App: React.FC = () => {
         window.open(mapsUrl, '_blank', 'noopener,noreferrer');
       } else if (target === 'open_focus_timer') {
         setTapticFocusDialogOpen(true);
+      } else if (target === 'open_quran') {
+        navigateToView('quran');
       } else if (target === 'open_monitor') {
         setUtilityTab('uptime');
         navigateToView('home');
@@ -4103,6 +4196,11 @@ export const App: React.FC = () => {
                                 Dana aman dikunci: {formatRupiah(safeToSpend.config.protectedReserve, isStealth)}
                               </span>
                             ) : null}
+                            {safeToSpend.lockedBillsAmount > 0 ? (
+                              <span>
+                                Tagihan diamankan: {formatRupiah(safeToSpend.lockedBillsAmount, isStealth)}
+                              </span>
+                            ) : null}
                           </div>
 
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
@@ -4114,6 +4212,7 @@ export const App: React.FC = () => {
                                 setStsPaydayInput(String(safeToSpendConfig.paydayDay));
                                 setStsReserveInput(String(safeToSpendConfig.protectedReserve));
                                 setStsCapInput(String(safeToSpendConfig.monthlyBudgetCap));
+                                setStsAutoLockBills(safeToSpendConfig.autoLockBills !== false);
                                 setStsEditorOpen((prev) => !prev);
                               }}
                             >
@@ -4164,6 +4263,17 @@ export const App: React.FC = () => {
                                   />
                                 </label>
                               </div>
+                              <label className="dh-sts-toggle-row">
+                                <input
+                                  type="checkbox"
+                                  className="dh-checkbox"
+                                  checked={stsAutoLockBills}
+                                  onChange={(e) => setStsAutoLockBills(e.target.checked)}
+                                />
+                                <span>
+                                  Kunci otomatis nominal tagihan rutin belum lunas dari jatah aman
+                                </span>
+                              </label>
                               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                                 <button type="submit" disabled={stsSaving} className="dh-btn dh-btn-primary">
                                   {stsSaving ? 'Menyimpan...' : 'Simpan Pengaturan'}
@@ -4174,6 +4284,84 @@ export const App: React.FC = () => {
                               </div>
                             </form>
                           ) : null}
+                        </div>
+                      ) : null}
+
+                      {(financeSummary.subscriptions || []).length > 0 ? (
+                        <div className="dh-bills-box" aria-label="Tagihan Rutin Bulan Ini">
+                          <div className="dh-sts-head">
+                            <div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: 740 }}>
+                                Tagihan Rutin Bulan Ini ({(financeSummary.subscriptions || []).length})
+                              </div>
+                              <div className="dh-person-sub tabular">
+                                Belum lunas: {formatRupiah(financeSummary.unpaidBillsTotal ?? 0, isStealth)}
+                              </div>
+                            </div>
+                            <span
+                              className={`badge ${
+                                (financeSummary.unpaidBillsTotal ?? 0) > 0 ? 'badge-amber' : 'badge-emerald'
+                              }`}
+                            >
+                              {(financeSummary.unpaidBillsTotal ?? 0) > 0 ? 'Dipantau' : 'Semua Lunas'}
+                            </span>
+                          </div>
+
+                          {billPayNotice ? (
+                            <div className="dh-person-sub" role="status" style={{ fontWeight: 650 }}>
+                              {billPayNotice}
+                            </div>
+                          ) : null}
+
+                          <div className="dh-bills-list">
+                            {(financeSummary.subscriptions || []).map((sub) => {
+                              const badgeClass =
+                                sub.dueStatus === 'paid'
+                                  ? 'badge-emerald'
+                                  : sub.dueStatus === 'overdue'
+                                  ? 'badge-danger'
+                                  : sub.dueStatus === 'due_today' || sub.dueStatus === 'due_soon'
+                                  ? 'badge-amber'
+                                  : '';
+                              const badgeLabel =
+                                sub.dueStatus === 'paid'
+                                  ? 'Lunas'
+                                  : sub.dueStatus === 'overdue'
+                                  ? `Telat ${Math.abs(sub.daysUntilDue)} hari`
+                                  : sub.dueStatus === 'due_today'
+                                  ? 'Hari ini'
+                                  : sub.dueStatus === 'due_soon'
+                                  ? `H-${sub.daysUntilDue}`
+                                  : `Tgl ${sub.dueDate}`;
+                              const isPaying = payingBillId === String(sub.id);
+                              return (
+                                <div key={String(sub.id)} className="dh-bill-row">
+                                  <div className="dh-bill-main">
+                                    <div className="dh-bill-name">{sub.name}</div>
+                                    <div className="dh-person-sub">
+                                      {sub.categoryName} • {sub.paymentMethod} • Jatuh tempo tgl {sub.dueDate}
+                                    </div>
+                                  </div>
+                                  <div className="dh-bill-right">
+                                    <span className="dh-bill-amount tabular">
+                                      {formatRupiah(sub.amount, isStealth)}
+                                    </span>
+                                    <span className={`badge ${badgeClass}`}>{badgeLabel}</span>
+                                    {!sub.isPaid ? (
+                                      <button
+                                        type="button"
+                                        className="dh-btn dh-btn-primary dh-bill-pay-btn"
+                                        disabled={payingBillId !== null}
+                                        onClick={() => void handlePaySubscription(sub)}
+                                      >
+                                        {isPaying ? 'Mencatat...' : 'Bayar'}
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       ) : null}
 
@@ -4393,6 +4581,56 @@ export const App: React.FC = () => {
                   </div>
                 ) : null}
 
+                <div
+                  className="dh-card dh-prayer-card stagger-in"
+                  style={{ '--i': 2 } as React.CSSProperties}
+                >
+                  <div className="dh-prayer-head">
+                    <div>
+                      <div className="dh-prayer-eyebrow">JADWAL SHOLAT · KEMENAG RI</div>
+                      <h2 className="dh-prayer-title">{prayerInfo.schedule.locationLabel}</h2>
+                      <div className="dh-prayer-countdown tabular">
+                        Menuju {prayerInfo.status.nextPrayer.label}
+                        {prayerInfo.status.isTomorrowNext ? ' (besok)' : ''} •{' '}
+                        {prayerInfo.status.nextPrayer.timeLabel} WIB ({formatDurationId(prayerInfo.status.minutesUntilNext)} lagi)
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="dh-btn"
+                      onClick={() => {
+                        fireTaptic('tap');
+                        setTasbihOpen(true);
+                      }}
+                    >
+                      Tasbih Haptic
+                    </button>
+                  </div>
+
+                  <div className="dh-prayer-grid" role="list" aria-label="Jadwal sholat 5 waktu Majalengka">
+                    {prayerInfo.schedule.prayers.map((slot) => {
+                      const isNext =
+                        !prayerInfo.status.isTomorrowNext &&
+                        prayerInfo.status.nextPrayer.key === slot.key;
+                      return (
+                        <div
+                          key={slot.key}
+                          role="listitem"
+                          className="dh-prayer-slot"
+                          data-next={isNext ? 'true' : 'false'}
+                        >
+                          <span className="dh-prayer-slot-label">{slot.label}</span>
+                          <span className="dh-prayer-slot-time tabular">{slot.timeLabel}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="dh-prayer-subline tabular">
+                    Imsak {prayerInfo.schedule.imsakLabel} WIB • Syuruq {prayerInfo.schedule.syuruqLabel} WIB • Hitungan astronomis offline
+                  </div>
+                </div>
+
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                   {QURAN_ROUTINES.map((routine, idx) => {
                     const checked = Boolean(todayQuranRecord[routine.id]);
@@ -4493,14 +4731,26 @@ export const App: React.FC = () => {
                     <span>Beranda</span>
                   </button>
 
-                  <a
-                    href={DITYA_TOOLS_WEB_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="dh-btn dh-btn-primary"
-                  >
-                    Buka Web Ditya Tools Penuh
-                  </a>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <button
+                      type="button"
+                      className="dh-btn"
+                      onClick={() => {
+                        fireTaptic('tap');
+                        setShortcutsDialogOpen(true);
+                      }}
+                    >
+                      Siri &amp; Back Tap
+                    </button>
+                    <a
+                      href={DITYA_TOOLS_WEB_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="dh-btn dh-btn-primary"
+                    >
+                      Buka Web Ditya Tools Penuh
+                    </a>
+                  </div>
                 </div>
 
                 <div className="stagger-in" style={{ '--i': 1, marginBottom: '1rem' } as React.CSSProperties}>
@@ -4845,6 +5095,7 @@ export const App: React.FC = () => {
             quranDoneCount={completedQuranTodayCount}
             quranTotalCount={QURAN_ROUTINES.length}
             todayLabel={formatDateIdLong(jakartaNow.isoDate)}
+            prayerStatus={prayerInfo.status}
           />
         ) : null}
 
@@ -4873,6 +5124,21 @@ export const App: React.FC = () => {
             onTransactionSaved={async () => {
               await refreshFinanceSummary(financeConfig);
             }}
+            onTriggerTaptic={fireTaptic}
+          />
+        ) : null}
+        {tasbihOpen ? (
+          <TasbihHapticDialog
+            open={tasbihOpen}
+            onClose={() => setTasbihOpen(false)}
+            todayIso={jakartaNow.isoDate}
+            onTriggerTaptic={fireTaptic}
+          />
+        ) : null}
+        {shortcutsDialogOpen ? (
+          <AppleShortcutsDialog
+            open={shortcutsDialogOpen}
+            onClose={() => setShortcutsDialogOpen(false)}
             onTriggerTaptic={fireTaptic}
           />
         ) : null}

@@ -1,11 +1,13 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { ScheduleDataset, ShiftCode } from './shiftEngine';
 import {
+  evaluateSubscriptionItems,
   normalizeSafeToSpendConfig,
   resolveCategoryMatch,
   resolveWalletMatch,
   type FinanceCategoryOption,
   type FinanceCategoryRuleOption,
+  type FinanceSubscriptionItem,
   type FinanceWalletOption,
   type QuickTxType,
   type SafeToSpendConfig,
@@ -183,6 +185,8 @@ export interface FinanceLiveSummary {
   categories?: FinanceCategoryOption[];
   categoryRules?: FinanceCategoryRuleOption[];
   last31DaysExpenseByDate?: Record<string, number>;
+  subscriptions?: FinanceSubscriptionItem[];
+  unpaidBillsTotal?: number;
 }
 
 export async function syncDailyFinanceSnapshotToWorker(
@@ -207,6 +211,9 @@ export async function syncDailyFinanceSnapshotToWorker(
           : [],
         recentDays: Array.isArray(summary.recentDays)
           ? summary.recentDays.slice(0, 7)
+          : undefined,
+        subscriptions: Array.isArray(summary.subscriptions)
+          ? summary.subscriptions.slice(0, 40)
           : undefined,
       }),
     });
@@ -288,6 +295,7 @@ function isAfterReconciliation(
 interface RawTxRow {
   id?: string | number | null;
   amount: number | string | null;
+  category_id?: number | string | null;
   wallet_id: string | number | null;
   transaction_date: string | null;
   description?: string | null;
@@ -379,11 +387,11 @@ export async function fetchFinanceMonthlySummary(
 
   const user = session.user;
 
-  const [txRes, walletRes, transferRes, adjustmentRes, catRes, ruleRes] = await Promise.all([
+  const [txRes, walletRes, transferRes, adjustmentRes, catRes, ruleRes, subRes] = await Promise.all([
     fetchAllRows<RawTxRow>(() =>
       client
         .from('transactions')
-        .select('id, amount, wallet_id, transaction_date, description, created_at, tags, categories(name, type), wallets(name)')
+        .select('id, amount, category_id, wallet_id, transaction_date, description, created_at, tags, categories(name, type), wallets(name)')
         .eq('user_id', user.id)
         .order('transaction_date', { ascending: false })
         .order('created_at', { ascending: false })
@@ -417,6 +425,11 @@ export async function fetchFinanceMonthlySummary(
       .eq('user_id', user.id)
       .eq('is_active', true)
       .order('priority', { ascending: true }),
+    client
+      .from('subscriptions')
+      .select('id, name, amount, category_id, payment_method, due_date, categories(name)')
+      .eq('user_id', user.id)
+      .order('due_date', { ascending: true }),
   ]);
 
   if (txRes.error) {
@@ -649,6 +662,21 @@ export async function fetchFinanceMonthlySummary(
     totalBalance = walletsTotal + unlinkedNet;
   }
 
+  const currentMonthPrefix = todayIso.slice(0, 7);
+  const currentMonthTxs = transactions.filter((tx) =>
+    String(tx.transaction_date || '').startsWith(currentMonthPrefix)
+  );
+  const rawSubs = (subRes.error ? [] : subRes.data || []) as Array<{
+    id: number | string;
+    name?: string | null;
+    amount?: number | string | null;
+    due_date?: number | string | null;
+    category_id?: number | string | null;
+    payment_method?: string | null;
+    categories?: { name?: string | null } | { name?: string | null }[] | null;
+  }>;
+  const billsEval = evaluateSubscriptionItems(rawSubs, currentMonthTxs, todayIso);
+
   return {
     userEmail: user.email || 'Akun Lar Finance',
     totalBalance,
@@ -668,6 +696,8 @@ export async function fetchFinanceMonthlySummary(
     categories,
     categoryRules,
     last31DaysExpenseByDate,
+    subscriptions: billsEval.subscriptions,
+    unpaidBillsTotal: billsEval.unpaidBillsTotal,
   };
 }
 
@@ -1566,6 +1596,7 @@ export interface CreateFinanceTransactionInput {
   walletName: string;
   timeWib?: string;
   sourceTag?: string;
+  extraTags?: string[];
 }
 
 export interface PendingQuickTransactionItem {
@@ -1575,6 +1606,8 @@ export interface PendingQuickTransactionItem {
   description: string;
   walletHint: string;
   categoryHint: string;
+  categoryId?: number | null;
+  billId?: number | string | null;
   dateIso: string;
   timeWib: string;
   createdAt: string;
@@ -1618,7 +1651,11 @@ export async function createFinanceTransaction(
     (input.description || '').trim().slice(0, 180) ||
     (input.type === 'income' ? 'Pemasukan' : 'Pengeluaran');
   const safeWalletName = (input.walletName || 'Manual').trim() || 'Manual';
-  const tags = [`time:${hhmm}`, (input.sourceTag || 'ditya-hub').trim()];
+  const tags = [
+    `time:${hhmm}`,
+    (input.sourceTag || 'ditya-hub').trim(),
+    ...(Array.isArray(input.extraTags) ? input.extraTags.filter(Boolean) : []),
+  ];
 
   const { data, error } = await client
     .from('transactions')
@@ -1755,13 +1792,19 @@ export async function flushPendingTelegramTransactions(
   const succeededIds: string[] = [];
   for (const item of queue) {
     const wallet = resolveWalletMatch(wallets, item.walletHint);
-    const category = resolveCategoryMatch(
-      categories,
-      item.type,
-      item.description,
-      item.categoryHint,
-      summary.categoryRules || []
-    );
+    const directCat =
+      item.categoryId != null
+        ? categories.find((c) => Number(c.id) === Number(item.categoryId)) || null
+        : null;
+    const category =
+      directCat ||
+      resolveCategoryMatch(
+        categories,
+        item.type,
+        item.description,
+        item.categoryHint,
+        summary.categoryRules || []
+      );
     if (!wallet || !category) continue;
     try {
       await createFinanceTransaction(client, {
@@ -1774,6 +1817,7 @@ export async function flushPendingTelegramTransactions(
         walletName: wallet.name,
         timeWib: item.timeWib,
         sourceTag: 'telegram',
+        extraTags: item.billId != null ? [`bill:${item.billId}`, 'tagihan-rutin'] : undefined,
       });
       succeededIds.push(item.queueId);
     } catch {
@@ -1786,4 +1830,122 @@ export async function flushPendingTelegramTransactions(
   }
 
   return { flushedCount: succeededIds.length };
+}
+
+export async function payFinanceSubscription(
+  client: SupabaseClient,
+  input: {
+    subscription: FinanceSubscriptionItem;
+    walletId: string;
+    walletName: string;
+    dateIso: string;
+    timeWib?: string;
+    fallbackCategoryId?: number | null;
+  }
+): Promise<{ id: number | string; createdAt: string }> {
+  const catId = input.subscription.categoryId ?? input.fallbackCategoryId;
+  if (catId == null || !Number.isFinite(Number(catId))) {
+    throw new Error('Kategori tagihan belum tersedia. Atur kategori di Lar Finance.');
+  }
+  return createFinanceTransaction(client, {
+    type: 'expense',
+    amount: Math.round(input.subscription.amount),
+    dateIso: input.dateIso,
+    description: input.subscription.name,
+    categoryId: Number(catId),
+    walletId: input.walletId,
+    walletName: input.walletName,
+    timeWib: input.timeWib,
+    sourceTag: 'ditya-hub',
+    extraTags: [`bill:${input.subscription.id}`, 'tagihan-rutin'],
+  });
+}
+
+export const DITYA_SHORTCUT_CONFIG_API_URL = '/api/shortcut-config';
+export const DITYA_SHORTCUT_API_URL = '/api/shortcut';
+
+export interface ShortcutBridgeStatus {
+  configured: boolean;
+  tokenPreview: string;
+  createdAt: string;
+  lastUsedAt: string;
+  lastAction: string;
+  hasEnvToken?: boolean;
+}
+
+export async function fetchShortcutBridgeStatus(): Promise<ShortcutBridgeStatus> {
+  const res = await fetch(DITYA_SHORTCUT_CONFIG_API_URL, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<ShortcutBridgeStatus> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal memuat status Apple Shortcuts (${res.status}).`);
+  }
+  return {
+    configured: Boolean(data.configured),
+    tokenPreview: typeof data.tokenPreview === 'string' ? data.tokenPreview : '',
+    createdAt: typeof data.createdAt === 'string' ? data.createdAt : '',
+    lastUsedAt: typeof data.lastUsedAt === 'string' ? data.lastUsedAt : '',
+    lastAction: typeof data.lastAction === 'string' ? data.lastAction : '',
+    ...(typeof data.hasEnvToken === 'boolean' ? { hasEnvToken: data.hasEnvToken } : {}),
+  };
+}
+
+export async function rotateShortcutBridgeToken(): Promise<{
+  ok: boolean;
+  token: string;
+  status: ShortcutBridgeStatus;
+}> {
+  const res = await fetch(DITYA_SHORTCUT_CONFIG_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    token?: string;
+    status?: ShortcutBridgeStatus;
+    error?: string;
+  };
+  if (!res.ok || !data?.token) {
+    throw new Error(data?.error || `Gagal membuat token Apple Shortcuts (${res.status}).`);
+  }
+  return {
+    ok: Boolean(data.ok),
+    token: data.token,
+    status: data.status || {
+      configured: true,
+      tokenPreview: `${data.token.slice(0, 8)}...${data.token.slice(-4)}`,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: '',
+      lastAction: '',
+    },
+  };
+}
+
+export async function testShortcutBridgeCall(
+  token: string,
+  action: 'shift' | 'sholat'
+): Promise<{ ok: boolean; speech: string }> {
+  const url = `${DITYA_SHORTCUT_API_URL}?action=${encodeURIComponent(action)}&day=today`;
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    speech?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data?.error || `Uji respon gagal (${res.status}).`);
+  }
+  return {
+    ok: Boolean(data.ok),
+    speech: String(data.speech || ''),
+  };
 }

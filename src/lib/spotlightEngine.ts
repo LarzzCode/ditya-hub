@@ -36,7 +36,9 @@ export type SpotlightAction =
   | { type: 'lock_app_now' }
   | { type: 'toggle_taptic' }
   | { type: 'toggle_jiggle_mode' }
-  | { type: 'open_quick_transaction'; draftText?: string };
+  | { type: 'open_quick_transaction'; draftText?: string }
+  | { type: 'open_tasbih' }
+  | { type: 'open_apple_shortcuts' };
 
 export interface SpotlightResultItem {
   id: string;
@@ -477,6 +479,46 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
       subtitle: 'Tampilan baca-saja untuk seluruh rekan WH-A & WH-CE tanpa Kunci Privasi',
       badge: 'Portal WH',
       action: { type: 'external_url', url: '/jadwal-wh' },
+    });
+  }
+
+  if (/(sholat|salat|adzan|azan|imsak|subuh|dzuhur|ashar|maghrib|isya)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'nav-prayer-times',
+      title: 'Jadwal Sholat Majalengka (Kemenag RI)',
+      subtitle: 'Lihat jadwal 5 waktu offline & hitung mundur adzan',
+      badge: 'Sholat',
+      action: { type: 'navigate', view: 'quran' },
+    });
+  }
+
+  if (/(tasbih|dzikir|zikir)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-tasbih',
+      title: 'Tasbih Haptic Digital',
+      subtitle: 'Penghitung dzikir 33/99 dengan umpan balik Taptic Engine',
+      badge: 'Tasbih',
+      action: { type: 'open_tasbih' },
+    });
+  }
+
+  if (/(tagihan|bill|langganan|cicilan|listrik|wifi)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'nav-finance-bills',
+      title: 'Tagihan & Langganan Rutin',
+      subtitle: 'Cek tagihan bulan ini dan status kunci otomatis jatah aman',
+      badge: 'Tagihan',
+      action: { type: 'navigate', view: 'finance' },
+    });
+  }
+
+  if (/(siri|shortcut|pintasan|back tap|iphone|otomasi)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'sys-apple-shortcuts',
+      title: 'Apple Shortcuts, Siri & Back Tap',
+      subtitle: 'Buat token aman dan salin resep pintasan untuk iPhone',
+      badge: 'iPhone',
+      action: { type: 'open_apple_shortcuts' },
     });
   }
 

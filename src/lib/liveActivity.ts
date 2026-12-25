@@ -5,6 +5,7 @@ import type { ShiftCalendarAgenda } from './shiftCalendar';
 export type LiveActivityKind =
   | 'commute_tracker'
   | 'focus_timer'
+  | 'prayer_countdown'
   | 'ecosystem_sentinel'
   | 'finance_guardrail'
   | 'cloud_inbox'
@@ -15,6 +16,7 @@ export type LiveActivityTone = 'cobalt' | 'emerald' | 'amber' | 'danger' | 'focu
 export type LiveActivityCtaTarget =
   | 'open_commute_maps'
   | 'open_focus_timer'
+  | 'open_quran'
   | 'open_monitor'
   | 'open_handoff'
   | 'open_drop'
@@ -71,10 +73,20 @@ export interface FinanceGuardrailInput {
   isStealth: boolean;
 }
 
+export interface PrayerCountdownActivityInput {
+  nextLabel: string;
+  nextTimeLabel: string;
+  minutesUntilNext: number;
+  isPreAdzanWindow: boolean;
+  progressPercent?: number;
+  locationLabel?: string;
+}
+
 export interface BuildLiveActivitiesInput {
   nowMs?: number;
   commute?: CommuteActivityInput | null;
   focusTimer?: FocusTimerState | null;
+  prayerCountdown?: PrayerCountdownActivityInput | null;
   uptimeMonitors?: ReadonlyArray<UptimeMonitorSummary>;
   financeGuardrail?: FinanceGuardrailInput | null;
   unreadHandoffCount?: number;
@@ -197,6 +209,31 @@ export function buildLiveActivities(input: BuildLiveActivitiesInput): LiveActivi
       progressPercent: pct,
       ctaLabel: 'Timer',
       ctaTarget: 'open_focus_timer',
+    });
+  }
+
+  // 1b. Pre-adzan live countdown (Majalengka Kemenag RI, H-30m window only)
+  if (
+    input.prayerCountdown &&
+    input.prayerCountdown.isPreAdzanWindow &&
+    input.prayerCountdown.minutesUntilNext >= 0 &&
+    input.prayerCountdown.minutesUntilNext <= 30
+  ) {
+    const pc = input.prayerCountdown;
+    const mins = Math.max(0, Math.round(pc.minutesUntilNext));
+    items.push({
+      id: 'prayer-countdown',
+      kind: 'prayer_countdown',
+      priority: mins <= 10 ? 1 : 2,
+      tone: 'emerald',
+      badge: 'Adzan',
+      compactTitle: `${pc.nextLabel} ${pc.nextTimeLabel} WIB`,
+      compactSubtitle: mins === 0 ? 'Waktu adzan tiba' : `${mins} mnt lagi · Majalengka`,
+      expandedHeadline: `Menuju Adzan ${pc.nextLabel} (${pc.nextTimeLabel} WIB)`,
+      expandedDetail: `${mins === 0 ? 'Waktu sholat baru saja masuk' : `Tersisa ${mins} menit menuju adzan`} untuk wilayah ${pc.locationLabel || 'Pilangsari, Majalengka'} (Kemenag RI).`,
+      progressPercent: Math.max(5, Math.min(100, Math.round(((30 - mins) / 30) * 100))),
+      ctaLabel: 'Jadwal Sholat',
+      ctaTarget: 'open_quran',
     });
   }
 

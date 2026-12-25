@@ -39,6 +39,7 @@ export interface SafeToSpendConfig {
   paydayDay: number;
   protectedReserve: number;
   monthlyBudgetCap: number;
+  autoLockBills?: boolean;
   updatedAt?: string;
 }
 
@@ -49,6 +50,7 @@ export interface SafeToSpendSummary {
   remainingToday: number;
   todayExpense: number;
   spendablePool: number;
+  lockedBillsAmount: number;
   daysRemaining: number;
   nextPaydayIso: string;
   usedPercent: number;
@@ -56,10 +58,26 @@ export interface SafeToSpendSummary {
   config: SafeToSpendConfig;
 }
 
+export type BillDueStatus = 'paid' | 'overdue' | 'due_today' | 'due_soon' | 'upcoming';
+
+export interface FinanceSubscriptionItem {
+  id: number | string;
+  name: string;
+  amount: number;
+  dueDate: number;
+  categoryId: number | null;
+  categoryName: string;
+  paymentMethod: string;
+  isPaid: boolean;
+  daysUntilDue: number;
+  dueStatus: BillDueStatus;
+}
+
 export const DEFAULT_SAFE_TO_SPEND_CONFIG: SafeToSpendConfig = {
   paydayDay: 25,
   protectedReserve: 0,
   monthlyBudgetCap: 0,
+  autoLockBills: true,
 };
 
 const COMMON_WALLET_TOKENS = new Set([
@@ -436,11 +454,13 @@ export function normalizeSafeToSpendConfig(raw: unknown): SafeToSpendConfig {
     Number.isFinite(rawCap) && rawCap > 0 ? Math.min(10000000000, rawCap) : 0;
 
   const updatedAt = typeof obj.updatedAt === 'string' ? obj.updatedAt.trim() : undefined;
+  const autoLockBills = obj.autoLockBills !== false;
 
   return {
     paydayDay,
     protectedReserve,
     monthlyBudgetCap,
+    autoLockBills,
     ...(updatedAt ? { updatedAt } : {}),
   };
 }
@@ -489,6 +509,7 @@ export function computeSafeToSpend(input: {
   todayIso: string;
   totalBalance: number;
   todayExpense: number;
+  unpaidBillsTotal?: number;
   last31DaysExpenseByDate?: Record<string, number>;
   config?: SafeToSpendConfig | null;
 }): SafeToSpendSummary {
@@ -515,11 +536,15 @@ export function computeSafeToSpend(input: {
     0,
     Number.isFinite(Number(input.todayExpense)) ? Math.round(Number(input.todayExpense)) : 0
   );
+  const lockedBillsAmount =
+    config.autoLockBills !== false
+      ? Math.max(0, Number.isFinite(Number(input.unpaidBillsTotal)) ? Math.round(Number(input.unpaidBillsTotal)) : 0)
+      : 0;
 
-  // Use start-of-day liquid balance so today's spending drains remainingToday directly
+  // Use start-of-day liquid balance minus protected reserve and auto-locked unpaid bills
   const startOfDayLiquid = Math.max(
     0,
-    Math.round(safeTotalBalance + safeTodayExpense - config.protectedReserve)
+    Math.round(safeTotalBalance + safeTodayExpense - config.protectedReserve - lockedBillsAmount)
   );
 
   let spendablePool = startOfDayLiquid;
@@ -557,7 +582,7 @@ export function computeSafeToSpend(input: {
     paceStatus = 'over';
   } else if (
     (dailyAllowance > 0 && safeTodayExpense >= dailyAllowance * 0.75) ||
-    (dailyAllowance === 0 && safeTodayExpense === 0 && config.protectedReserve > 0)
+    (dailyAllowance === 0 && safeTodayExpense === 0 && config.protectedReserve + lockedBillsAmount > 0)
   ) {
     paceStatus = 'caution';
   }
@@ -567,11 +592,123 @@ export function computeSafeToSpend(input: {
     remainingToday,
     todayExpense: safeTodayExpense,
     spendablePool,
+    lockedBillsAmount,
     daysRemaining,
     nextPaydayIso,
     usedPercent,
     paceStatus,
     config,
+  };
+}
+
+function normLabel(value: unknown): string {
+  return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function evaluateSubscriptionItems(
+  rawSubs: Array<{
+    id: number | string;
+    name?: string | null;
+    amount?: number | string | null;
+    due_date?: number | string | null;
+    dueDate?: number | string | null;
+    category_id?: number | string | null;
+    categoryId?: number | string | null;
+    categoryName?: string | null;
+    payment_method?: string | null;
+    paymentMethod?: string | null;
+    categories?: { name?: string | null } | { name?: string | null }[] | null;
+  }>,
+  monthTransactions: Array<{
+    description?: string | null;
+    amount?: number | string | null;
+    category_id?: number | string | null;
+    categoryId?: number | string | null;
+    tags?: string[] | null;
+  }>,
+  todayIso: string
+): {
+  subscriptions: FinanceSubscriptionItem[];
+  unpaidBillsTotal: number;
+  unpaidCount: number;
+  dueSoonCount: number;
+} {
+  const safeToday = isValidIsoDate(todayIso) ? todayIso : '2026-12-25';
+  const [y, m1, d] = safeToday.split('-').map(Number);
+  const maxDay = daysInMonthUtc(y, m1 - 1);
+  const subs = Array.isArray(rawSubs) ? rawSubs : [];
+  const txs = Array.isArray(monthTransactions) ? monthTransactions : [];
+
+  const evaluated: FinanceSubscriptionItem[] = subs
+    .filter((sub) => sub && sub.id != null && String(sub.name || '').trim())
+    .map((sub) => {
+      const id = sub.id;
+      const name = String(sub.name || '').trim().slice(0, 80);
+      const amount = Math.max(0, Math.round(Number(sub.amount || 0)));
+      const rawDue = Math.round(Number(sub.due_date ?? sub.dueDate ?? 1));
+      const dueDate = Number.isFinite(rawDue) ? Math.min(31, Math.max(1, rawDue)) : 1;
+      const rawCatId = sub.category_id ?? sub.categoryId;
+      const categoryId = rawCatId != null && Number.isFinite(Number(rawCatId)) ? Number(rawCatId) : null;
+      const catRel = Array.isArray(sub.categories) ? sub.categories[0] : sub.categories;
+      const categoryName = String(sub.categoryName || catRel?.name || '').trim() || 'Tagihan Rutin';
+      const paymentMethod = String(sub.payment_method ?? sub.paymentMethod ?? 'Rutin').trim() || 'Rutin';
+
+      const billTag = `bill:${String(id).toLowerCase()}`;
+      const isPaid = txs.some((tx) => {
+        const hasTag =
+          Array.isArray(tx.tags) &&
+          tx.tags.some((t) => String(t || '').trim().toLowerCase() === billTag);
+        if (hasTag) return true;
+        const txCatId = tx.category_id ?? tx.categoryId;
+        return (
+          normLabel(tx.description) === normLabel(name) &&
+          Math.round(Number(tx.amount || 0)) === amount &&
+          String(txCatId ?? '') === String(categoryId ?? '')
+        );
+      });
+
+      const clampedDueDay = Math.min(dueDate, maxDay);
+      const daysUntilDue = clampedDueDay - d;
+      let dueStatus: BillDueStatus = 'upcoming';
+      if (isPaid) dueStatus = 'paid';
+      else if (daysUntilDue < 0) dueStatus = 'overdue';
+      else if (daysUntilDue === 0) dueStatus = 'due_today';
+      else if (daysUntilDue <= 3) dueStatus = 'due_soon';
+
+      return {
+        id,
+        name,
+        amount,
+        dueDate,
+        categoryId,
+        categoryName,
+        paymentMethod,
+        isPaid,
+        daysUntilDue,
+        dueStatus,
+      };
+    })
+    .sort((a, b) => {
+      if (a.isPaid !== b.isPaid) return a.isPaid ? 1 : -1;
+      return a.dueDate - b.dueDate;
+    });
+
+  let unpaidBillsTotal = 0;
+  let unpaidCount = 0;
+  let dueSoonCount = 0;
+  for (const item of evaluated) {
+    if (!item.isPaid) {
+      unpaidBillsTotal += item.amount;
+      unpaidCount += 1;
+      if (item.daysUntilDue <= 3) dueSoonCount += 1;
+    }
+  }
+
+  return {
+    subscriptions: evaluated,
+    unpaidBillsTotal,
+    unpaidCount,
+    dueSoonCount,
   };
 }
 

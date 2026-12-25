@@ -11124,3 +11124,403 @@ html.jwh-vt-cards {
     transition-duration: 1ms !important;
   }
 }
+
+/* =========================================================
+   v52: Prayer Times, Haptic Tasbih, Bills Sentinel, Shortcuts
+   ========================================================= */
+.dh-prayer-card {
+  margin-block-end: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.dh-prayer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.dh-prayer-eyebrow {
+  font-size: 0.7rem;
+  font-weight: 760;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.dh-prayer-title {
+  margin: 0.14rem 0 0;
+  font-size: 1.05rem;
+  font-weight: 760;
+  color: var(--text-primary);
+}
+
+.dh-prayer-countdown {
+  margin-top: 0.24rem;
+  font-size: 0.84rem;
+  font-weight: 680;
+  color: var(--emerald-tint-text);
+}
+
+.dh-prayer-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.dh-prayer-slot {
+  padding: 0.65rem 0.5rem;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  text-align: center;
+}
+
+.dh-prayer-slot[data-next="true"] {
+  border-color: var(--emerald-tint-border);
+  background: var(--emerald-tint-bg);
+}
+
+.dh-prayer-slot-label {
+  font-size: 0.74rem;
+  font-weight: 680;
+  color: var(--text-secondary);
+}
+
+.dh-prayer-slot[data-next="true"] .dh-prayer-slot-label {
+  color: var(--emerald-tint-text);
+}
+
+.dh-prayer-slot-time {
+  font-size: 0.96rem;
+  font-weight: 780;
+  color: var(--text-primary);
+}
+
+.dh-prayer-subline {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+@media (max-width: 560px) {
+  .dh-prayer-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.dh-tasbih-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+.dh-tasbih-presets,
+.dh-tasbih-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.dh-tasbih-pill {
+  min-block-size: 40px;
+  padding: 0.4rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 680;
+  cursor: pointer;
+}
+
+.dh-tasbih-pill[aria-pressed="true"] {
+  border-color: var(--emerald-tint-border);
+  background: var(--emerald-tint-bg);
+  color: var(--emerald-tint-text);
+}
+
+.dh-tasbih-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding-block: 0.4rem;
+}
+
+.dh-tasbih-orb {
+  position: relative;
+  inline-size: 196px;
+  block-size: 196px;
+  border-radius: 50%;
+  border: 1px solid var(--border-control);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 90ms ease, border-color 140ms ease;
+}
+
+.dh-tasbih-orb:active {
+  transform: scale(0.97);
+  border-color: var(--emerald-tint-border);
+}
+
+.dh-tasbih-ring {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.dh-tasbih-ring-arc {
+  transition: stroke-dashoffset 180ms ease;
+}
+
+.dh-tasbih-orb-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.16rem;
+}
+
+.dh-tasbih-count {
+  font-size: 2.9rem;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--text-primary);
+}
+
+.dh-tasbih-preset-label {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.dh-tasbih-sub {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.dh-tasbih-note {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  text-align: center;
+  min-block-size: 1.3em;
+}
+
+.dh-tasbih-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--border-subtle);
+}
+
+.dh-tasbih-total {
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+
+.dh-tasbih-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.dh-sts-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-block-size: 44px;
+  font-size: 0.84rem;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.dh-bills-box {
+  margin-block-start: 0.95rem;
+  padding: 0.95rem;
+  border-radius: 18px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.dh-bills-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.dh-bill-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  min-block-size: 56px;
+}
+
+.dh-bill-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+  min-inline-size: 0;
+  flex: 1 1 180px;
+}
+
+.dh-bill-name {
+  font-size: 0.92rem;
+  font-weight: 720;
+  color: var(--text-primary);
+}
+
+.dh-bill-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.dh-bill-amount {
+  font-size: 0.92rem;
+  font-weight: 760;
+  color: var(--text-primary);
+}
+
+.dh-bill-pay-btn {
+  min-block-size: 44px;
+  padding-inline: 0.95rem;
+}
+
+.dh-shortcut-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.dh-shortcut-status,
+.dh-shortcut-token-box,
+.dh-shortcut-test-box,
+.dh-shortcut-recipe {
+  padding: 0.88rem 0.95rem;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.dh-shortcut-token-box {
+  border-color: var(--emerald-tint-border);
+  background: var(--emerald-tint-bg);
+}
+
+.dh-shortcut-status-head,
+.dh-shortcut-token-head,
+.dh-shortcut-recipe-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.dh-shortcut-status-title,
+.dh-shortcut-recipe-title {
+  font-size: 0.94rem;
+  font-weight: 740;
+  color: var(--text-primary);
+}
+
+.dh-shortcut-actions,
+.dh-shortcut-test-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.dh-shortcut-input {
+  font-size: 1rem;
+  min-block-size: 44px;
+}
+
+.dh-shortcut-code {
+  display: block;
+  padding: 0.58rem 0.7rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.dh-shortcut-speech {
+  padding: 0.62rem 0.78rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.dh-shortcut-speech p {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.dh-shortcut-error {
+  margin: 0;
+  padding: 0.65rem 0.8rem;
+  border-radius: 12px;
+  border: 1px solid var(--danger-tint-border);
+  background: var(--danger-tint-bg);
+  color: var(--danger-tint-text);
+  font-size: 0.84rem;
+}
+
+.dh-shortcut-recipes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dh-tasbih-orb,
+  .dh-tasbih-ring-arc {
+    transition-duration: 1ms !important;
+  }
+}
+

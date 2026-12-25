@@ -43,6 +43,19 @@ function renderKindIcon(kind: LiveActivityKind) {
       </svg>
     );
   }
+  if (kind === 'prayer_countdown') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <path
+          d="M13.8 14.3A6.5 6.5 0 0 1 6.7 4.2a6.6 6.6 0 1 0 9.1 9.1c-.6.4-1.3.8-2 1Z"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
   if (kind === 'cloud_inbox') {
     return (
       <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
