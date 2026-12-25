@@ -11511,6 +11511,55 @@ html.jwh-vt-cards {
   font-size: 0.84rem;
 }
 
+.dh-shortcut-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.35rem;
+  padding: 0.28rem;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+}
+
+.dh-shortcut-tab {
+  min-block-size: 44px;
+  padding: 0.45rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 720;
+  cursor: pointer;
+}
+
+.dh-shortcut-tab[aria-selected="true"] {
+  background: var(--bg-surface);
+  border-color: var(--border-control);
+  color: var(--text-primary);
+}
+
+.dh-shortcut-steps-list {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+  font-size: 0.84rem;
+  line-height: 1.48;
+  color: var(--text-primary);
+}
+
+.dh-shortcut-steps-list code {
+  padding: 0.08rem 0.32rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+}
+
 .dh-shortcut-recipes {
   display: flex;
   flex-direction: column;

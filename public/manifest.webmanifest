@@ -22,5 +22,31 @@
       "type": "image/png",
       "purpose": "any maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Catat Kas Cepat",
+      "short_name": "Catat Kas",
+      "description": "Buka langsung modal catat transaksi cepat Lar Finance.",
+      "url": "/?open=catat"
+    },
+    {
+      "name": "Ditya Drop",
+      "short_name": "Drop",
+      "description": "Kirim catatan atau berkas lintas perangkat.",
+      "url": "/?open=drop"
+    },
+    {
+      "name": "Jadwal Sholat & Tasbih",
+      "short_name": "Sholat",
+      "description": "Lihat jadwal sholat Majalengka dan tasbih haptic.",
+      "url": "/?open=sholat"
+    },
+    {
+      "name": "Mode StandBy",
+      "short_name": "StandBy",
+      "description": "Buka tampilan jam meja layar penuh.",
+      "url": "/?open=standby"
+    }
   ]
 }

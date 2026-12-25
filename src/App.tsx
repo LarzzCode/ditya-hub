@@ -1115,6 +1115,40 @@ export const App: React.FC = () => {
     setQuickTxOpen(true);
   }, []);
 
+  const deepLinkHandledRef = useRef(false);
+  useEffect(() => {
+    if (deepLinkHandledRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const target = (params.get('open') || params.get('action') || '').trim().toLowerCase();
+    if (!target) return;
+    const draft = (params.get('text') || '').trim();
+    let matched = true;
+    if (target === 'catat' || target === 'keuangan') {
+      setActiveView('finance');
+      openQuickTransaction(draft);
+    } else if (target === 'drop') {
+      setDropDialogOpen(true);
+    } else if (target === 'sholat' || target === 'quran') {
+      setActiveView('quran');
+    } else if (target === 'tasbih') {
+      setActiveView('quran');
+      setTasbihOpen(true);
+    } else if (target === 'standby') {
+      setStandbyOpen(true);
+    } else if (target === 'tagihan' || target === 'finance') {
+      setActiveView('finance');
+    } else if (target === 'siri' || target === 'shortcuts') {
+      setActiveView('tools');
+      setShortcutsDialogOpen(true);
+    } else {
+      matched = false;
+    }
+    if (matched) {
+      deepLinkHandledRef.current = true;
+      window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+    }
+  }, [openQuickTransaction]);
+
   useEffect(() => {
     let active = true;
     void fetchSafeToSpendConfigFromWorker().then((remote) => {

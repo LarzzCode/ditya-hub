@@ -5331,3 +5331,199 @@ test('v52 Feature #3: Apple Shortcuts bridge hashes token with SHA-256 and suppo
   }
 });
 
+test('v52.1: Structured Siri Form/Multipart catat preserves normal Telegram flow, supports tagihan and ask router', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-v521-siri-'));
+  try {
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    const kvMap = new Map();
+    const mockKv = {
+      async get(key, type) {
+        if (!kvMap.has(key)) return null;
+        const raw = kvMap.get(key);
+        return type === 'json' ? JSON.parse(raw) : raw;
+      },
+      async put(key, value) {
+        kvMap.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+      },
+      async delete(key) {
+        kvMap.delete(key);
+      },
+    };
+
+    const env = {
+      DITYA_SYNC_KV: mockKv,
+      SUPABASE_URL: 'https://demo.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'srv-key',
+      SUPABASE_USER_ID: 'u-1',
+    };
+    const nowMs = Date.UTC(2026, 11, 25, 3, 0, 0);
+
+    // Seed bills cache for action=tagihan and ask router
+    await mockKv.put(
+      'ditya_finance_bills_v1',
+      JSON.stringify({
+        monthKey: '2026-12',
+        bills: [
+          { id: 'sub-wifi', name: 'IndiHome', amount: 300000, dueDate: 27, categoryId: 5, paymentMethod: 'Bank BCA', isPaid: false },
+          { id: 'sub-pln', name: 'PLN', amount: 200000, dueDate: 10, categoryId: 5, paymentMethod: 'Cash', isPaid: true },
+        ],
+      })
+    );
+
+    // Generate token
+    const postCfg = await workerMod.handleShortcutConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut-config', { method: 'POST' }),
+      env
+    );
+    const { token } = await postCfg.json();
+
+    const sbInserts = [];
+    const mockFetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('/rest/v1/wallets')) {
+        return new Response(
+          JSON.stringify([
+            { id: 'w-bca', name: 'Bank BCA', user_id: 'u-1' },
+            { id: 'w-cash', name: 'Cash', user_id: 'u-1' },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/rest/v1/categories')) {
+        return new Response(
+          JSON.stringify([
+            { id: 11, name: 'Makan & Minum', type: 'expense' },
+            { id: 22, name: 'Gaji & Bonus', type: 'income' },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/rest/v1/category_rules')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u.includes('/rest/v1/transactions') && init.method === 'POST') {
+        const body = JSON.parse(init.body);
+        sbInserts.push(body);
+        return new Response(
+          JSON.stringify([{ id: 1000 + sbInserts.length, created_at: '2026-12-25T03:00:00Z' }]),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    };
+
+    // 1. Structured application/x-www-form-urlencoded POST (multi-word wallet Bank BCA)
+    const formBody = new URLSearchParams({
+      type: 'Pengeluaran',
+      amount: '25.000',
+      description: 'Kopi susu',
+      wallet: 'Bank BCA',
+    });
+    const resForm = await workerMod.handleShortcutBridgeRequest(
+      new Request(
+        `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=catat&format=text&token=${token}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: formBody.toString(),
+        }
+      ),
+      env,
+      { nowMs, fetchImpl: mockFetch }
+    );
+    assert.equal(resForm.status, 200);
+    const textForm = await resForm.text();
+    assert.ok(textForm.includes('25.000'));
+    assert.ok(textForm.includes('Bank BCA'));
+    assert.equal(textForm.includes('\u2014'), false);
+    assert.equal(sbInserts[0].amount, 25000);
+    assert.equal(sbInserts[0].description, 'Kopi susu');
+    assert.equal(sbInserts[0].wallet_id, 'w-bca');
+    assert.ok(sbInserts[0].tags.includes('apple-shortcut'));
+
+    // 2. Structured multipart/form-data POST (income with 150k suffix)
+    const mp = new FormData();
+    mp.set('type', 'Pemasukan');
+    mp.set('amount', '150k');
+    mp.set('description', 'Bonus lembur');
+    const resMp = await workerMod.handleShortcutBridgeRequest(
+      new Request(
+        `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=catat&token=${token}`,
+        { method: 'POST', body: mp }
+      ),
+      env,
+      { nowMs, fetchImpl: mockFetch }
+    );
+    assert.equal(resMp.status, 200);
+    const jsonMp = await resMp.json();
+    assert.equal(jsonMp.ok, true);
+    assert.equal(sbInserts[1].amount, 150000);
+    assert.equal(sbInserts[1].category_id, 22);
+    assert.ok(sbInserts[1].tags.includes('apple-shortcut'));
+
+    // 3. Normal Telegram /catat remains 100% intact with 'telegram' tag
+    const tgRes = await workerMod.executeTelegramBotCommandWithMarkup(
+      '/catat -20k bensin',
+      env,
+      { nowMs, fetchImpl: mockFetch }
+    );
+    assert.ok(tgRes.text.includes('20.000'));
+    assert.equal(sbInserts[2].amount, 20000);
+    assert.ok(sbInserts[2].tags.includes('telegram'));
+    assert.equal(sbInserts[2].tags.includes('apple-shortcut'), false);
+
+    // 4. action=tagihan speech
+    const tagihanRes = await workerMod.handleShortcutBridgeRequest(
+      new Request(
+        `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=tagihan&format=text&token=${token}`
+      ),
+      env,
+      { nowMs, fetchImpl: mockFetch }
+    );
+    assert.equal(tagihanRes.status, 200);
+    const tagihanText = await tagihanRes.text();
+    assert.ok(tagihanText.includes('IndiHome'));
+    assert.ok(tagihanText.includes('300.000'));
+    assert.equal(tagihanText.includes('\u2014'), false);
+
+    // 5. All-in-One action=ask via form-urlencoded
+    const askCases = [
+      { q: 'besok', expect: 'Jadwal besok' },
+      { q: 'cek adzan', expect: 'Sholat berikutnya' },
+      { q: 'tagihan', expect: 'IndiHome' },
+      { q: 'drop catatan siri', expect: 'Ditya Drop' },
+    ];
+    for (const c of askCases) {
+      const r = await workerMod.handleShortcutBridgeRequest(
+        new Request(
+          `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=ask&format=text&token=${token}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ q: c.q }).toString(),
+          }
+        ),
+        env,
+        { nowMs, fetchImpl: mockFetch }
+      );
+      assert.equal(r.status, 200, `ask failed for ${c.q}`);
+      const t = await r.text();
+      assert.ok(t.includes(c.expect), `Expected "${c.expect}" in "${t}"`);
+      assert.equal(t.includes('\u2014'), false);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+

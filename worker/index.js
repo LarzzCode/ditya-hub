@@ -2788,6 +2788,117 @@ export async function handleShortcutConfigRequest(request, env) {
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+function parseStructuredShortcutTransaction(searchParams, body = {}) {
+  const safeBody = body && typeof body === 'object' ? body : {};
+  const rawAmount = String(
+    safeBody.amount ??
+      safeBody.nominal ??
+      searchParams.get('amount') ??
+      searchParams.get('nominal') ??
+      ''
+  ).trim();
+  if (!rawAmount) return null;
+
+  const compactAmount = rawAmount
+    .replace(/\s+/g, '')
+    .replace(/^([+-])?rp\.?/i, '$1');
+  let parsedAmount = parseAmountTokenWorker(compactAmount);
+  if (!parsedAmount) {
+    const digitsOnly = compactAmount.replace(/^[+-]/, '').replace(/[.,]/g, '');
+    if (/^\d+$/.test(digitsOnly)) {
+      const numeric = parseInt(digitsOnly, 10);
+      if (Number.isFinite(numeric) && numeric > 0 && numeric <= 1000000000) {
+        parsedAmount = {
+          amount: numeric,
+          explicitSign: compactAmount.startsWith('+')
+            ? '+'
+            : compactAmount.startsWith('-')
+            ? '-'
+            : null,
+          hasSuffixOrSign: true,
+        };
+      }
+    }
+  }
+  if (!parsedAmount || parsedAmount.amount <= 0) {
+    return {
+      invalid: true,
+      error: 'Nominal transaksi tidak valid. Contoh: 25000 atau 25k.',
+    };
+  }
+
+  const rawType = String(
+    safeBody.type ??
+      safeBody.jenis ??
+      searchParams.get('type') ??
+      searchParams.get('jenis') ??
+      ''
+  )
+    .trim()
+    .toLowerCase();
+
+  let type = 'expense';
+  if (/^(income|in|masuk|pemasukan|omzet|gaji|bonus|\+)$/.test(rawType)) {
+    type = 'income';
+  } else if (/^(expense|out|keluar|pengeluaran|beli|bayar|-)$/.test(rawType)) {
+    type = 'expense';
+  } else if (parsedAmount.explicitSign === '+') {
+    type = 'income';
+  }
+
+  const rawDescription = String(
+    safeBody.description ??
+      safeBody.desc ??
+      safeBody.deskripsi ??
+      safeBody.note ??
+      safeBody.catatan ??
+      searchParams.get('description') ??
+      searchParams.get('desc') ??
+      searchParams.get('deskripsi') ??
+      ''
+  )
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 180);
+  const description = rawDescription || (type === 'income' ? 'Pemasukan' : 'Pengeluaran');
+
+  const walletHint = String(
+    safeBody.wallet ??
+      safeBody.dompet ??
+      searchParams.get('wallet') ??
+      searchParams.get('dompet') ??
+      ''
+  )
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 60);
+
+  const categoryHint = String(
+    safeBody.category ??
+      safeBody.kategori ??
+      searchParams.get('category') ??
+      searchParams.get('kategori') ??
+      ''
+  )
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 60);
+
+  const rawDate = String(
+    safeBody.date ?? safeBody.dateIso ?? searchParams.get('date') ?? ''
+  ).trim();
+
+  return {
+    type,
+    amount: parsedAmount.amount,
+    description,
+    walletHint,
+    categoryHint,
+    ...(isIsoDate(rawDate) ? { dateIso: rawDate } : {}),
+    rawText: `${type === 'income' ? '+' : '-'}${parsedAmount.amount} ${description}`,
+  };
+}
+
 export async function handleShortcutBridgeRequest(
   request,
   env,
@@ -2806,6 +2917,18 @@ export async function handleShortcutBridgeRequest(
     const cType = (request.headers.get('Content-Type') || '').toLowerCase();
     if (cType.includes('application/json')) {
       body = (await request.json().catch(() => ({}))) || {};
+    } else if (cType.includes('application/x-www-form-urlencoded')) {
+      const formText = await request.text().catch(() => '');
+      body = Object.fromEntries(new URLSearchParams(formText));
+    } else if (cType.includes('multipart/form-data')) {
+      const formData = await request.formData().catch(() => null);
+      if (formData) {
+        for (const [key, value] of formData.entries()) {
+          if (typeof value === 'string') {
+            body[key] = value;
+          }
+        }
+      }
     } else {
       const plain = await request.text().catch(() => '');
       if (plain.trim()) body = { text: plain.trim() };
@@ -2850,11 +2973,47 @@ export async function handleShortcutBridgeRequest(
     return jsonResponse({ error: 'Token Apple Shortcuts tidak valid.' }, 401, request);
   }
 
-  const action = String(url.searchParams.get('action') || body.action || 'shift').trim().toLowerCase();
-  const day = String(url.searchParams.get('day') || body.day || 'today').trim().toLowerCase();
-  const textArg = String(url.searchParams.get('text') || url.searchParams.get('q') || body.text || body.q || '').trim();
+  const rawAction = String(url.searchParams.get('action') || body.action || 'shift').trim().toLowerCase();
+  let action = rawAction;
+  let day = String(url.searchParams.get('day') || body.day || 'today').trim().toLowerCase();
+  let textArg = String(url.searchParams.get('text') || url.searchParams.get('q') || body.text || body.q || '').trim();
   const format = String(url.searchParams.get('format') || body.format || 'json').trim().toLowerCase();
   const clock = getJakartaBriefingClock(nowMs);
+
+  // All-in-One Siri router: dispatches natural voice command text to the matching action
+  if (action === 'ask') {
+    const hasStructuredAmount = Boolean(
+      String(
+        body.amount ??
+          body.nominal ??
+          url.searchParams.get('amount') ??
+          url.searchParams.get('nominal') ??
+          ''
+      ).trim()
+    );
+    if (hasStructuredAmount) {
+      action = 'catat';
+    } else if (
+      /^[+-]\s*(?:rp\.?\s*)?\d/i.test(textArg) ||
+      /^(?:\/?catat|keluar|masuk|pengeluaran|pemasukan|beli|bayar|jajan)\b/i.test(textArg)
+    ) {
+      action = 'catat';
+    } else if (/^(?:\/?drop|kirim(?:\s+ke)?\s+drop|simpan\s+catatan)\b/i.test(textArg)) {
+      action = 'drop';
+      textArg = textArg
+        .replace(/^(?:\/?drop|kirim(?:\s+ke)?\s+drop|simpan\s+catatan)\s*/i, '')
+        .trim();
+    } else if (/\b(sholat|salat|adzan|azan|imsak|subuh|dzuhur|ashar|maghrib|isya)\b/i.test(textArg)) {
+      action = 'sholat';
+    } else if (/\b(tagihan|bill|langganan|cicilan)\b/i.test(textArg)) {
+      action = 'tagihan';
+    } else if (/\b(kunci|lock)\b/i.test(textArg)) {
+      action = 'lock';
+    } else {
+      action = 'shift';
+      day = /\b(besok|tomorrow)\b/i.test(textArg) ? 'tomorrow' : 'today';
+    }
+  }
 
   let speech = '';
   let data = {};
@@ -2880,21 +3039,61 @@ export async function handleShortcutBridgeRequest(
     const dur = hrs > 0 ? `${hrs} jam ${mins} menit` : `${mins} menit`;
     speech = `Sholat berikutnya${prayerInfo.isTomorrowNext ? ' besok' : ''}: ${prayerInfo.nextPrayer.label} pukul ${prayerInfo.nextPrayer.timeLabel} WIB, ${dur} lagi.`;
     data = prayerInfo;
-  } else if (action === 'catat') {
-    if (!textArg) {
-      return jsonResponse({ error: 'Parameter text wajib diisi untuk action=catat.' }, 400, request);
+  } else if (action === 'tagihan') {
+    const billsRes = await fetchFinanceBillsForWorker(env, clock.todayIso, fetchImpl);
+    const unpaid = billsRes.bills.filter((b) => !b.isPaid);
+    if (unpaid.length === 0) {
+      speech =
+        billsRes.bills.length > 0
+          ? 'Semua tagihan rutin bulan ini sudah lunas.'
+          : 'Belum ada data tagihan rutin yang tersinkron di Ditya Hub.';
+    } else {
+      const preview = unpaid
+        .slice(0, 3)
+        .map((b) => `${b.name} ${formatRupiahWorker(b.amount)}`)
+        .join(', ');
+      speech = `Ada ${unpaid.length} tagihan belum lunas bulan ini dengan total ${formatRupiahWorker(billsRes.unpaidBillsTotal)}: ${preview}.`;
     }
-    const res = await recordQuickTransactionFromWorker(env, textArg, { nowMs, fetchImpl });
+    data = {
+      unpaidCount: unpaid.length,
+      unpaidBillsTotal: billsRes.unpaidBillsTotal,
+      bills: billsRes.bills,
+    };
+  } else if (action === 'catat') {
+    const structured = parseStructuredShortcutTransaction(url.searchParams, body);
+    if (structured?.invalid) {
+      return jsonResponse({ ok: false, action, error: structured.error, speech: structured.error }, 400, request);
+    }
+    if (!structured && !textArg) {
+      return jsonResponse(
+        { error: 'Isi nominal (amount) atau parameter text untuk mencatat transaksi.' },
+        400,
+        request
+      );
+    }
+    const res = structured
+      ? await recordQuickTransactionFromWorker(env, structured.rawText, {
+          nowMs,
+          fetchImpl,
+          parsedOverride: structured,
+          sourceTag: 'apple-shortcut',
+        })
+      : await recordQuickTransactionFromWorker(env, textArg, {
+          nowMs,
+          fetchImpl,
+          sourceTag: 'apple-shortcut',
+        });
     if (!res.ok) {
       return jsonResponse({ ok: false, action, error: res.error, speech: res.error }, 400, request);
     }
+    const walletLabel = res.item?.wallet && res.item.wallet !== 'Auto' ? ` via ${res.item.wallet}` : '';
     const stsText =
       res.safeToSpend && typeof res.safeToSpend.remainingToday === 'number'
         ? res.safeToSpend.remainingToday < 0
           ? ` Perhatian, jatah harian terlewati ${formatRupiahWorker(Math.abs(res.safeToSpend.remainingToday))}.`
           : ` Sisa jatah aman hari ini ${formatRupiahWorker(res.safeToSpend.remainingToday)}.`
         : '';
-    speech = `Tercatat ${res.item.type === 'income' ? 'pemasukan' : 'pengeluaran'} ${formatRupiahWorker(res.item.amount)} untuk ${res.item.description}.${stsText}`;
+    speech = `Tercatat ${res.item.type === 'income' ? 'pemasukan' : 'pengeluaran'} ${formatRupiahWorker(res.item.amount)} untuk ${res.item.description}${walletLabel}.${stsText}`;
     data = { mode: res.mode, item: res.item, safeToSpend: res.safeToSpend };
   } else if (action === 'drop') {
     if (!textArg) {
@@ -3163,9 +3362,9 @@ async function applyDeltaToFinanceKvSnapshot(env, dateIso, item, mode = 'add') {
 export async function recordQuickTransactionFromWorker(
   env,
   rawText,
-  { nowMs = Date.now(), fetchImpl = fetch } = {}
+  { nowMs = Date.now(), fetchImpl = fetch, parsedOverride = null, sourceTag = 'telegram' } = {}
 ) {
-  const parsed = parseQuickFinanceCommand(rawText);
+  const parsed = parsedOverride || parseQuickFinanceCommand(rawText);
   if (!parsed) {
     return {
       ok: false,
@@ -3240,10 +3439,12 @@ export async function recordQuickTransactionFromWorker(
     const rules = rulesRes && rulesRes.ok ? ((await rulesRes.json().catch(() => [])) || []) : [];
 
     const refinedParsed =
+      parsedOverride ||
       parseQuickFinanceCommand(
         rawText,
         wallets.map((w) => String(w?.name || ''))
-      ) || parsed;
+      ) ||
+      parsed;
     const { wallet, category } = matchFinanceWalletAndCategory(refinedParsed, wallets, categories, rules);
 
     if (!wallet) {
@@ -3273,7 +3474,7 @@ export async function recordQuickTransactionFromWorker(
         category_id: Number(category.id),
         wallet_id: wallet.id,
         payment_method: String(wallet.name || 'Manual').trim() || 'Manual',
-        tags: [timeTag, 'telegram'],
+        tags: [timeTag, String(sourceTag || 'telegram')],
       }),
     });
 

@@ -1928,9 +1928,14 @@ export async function rotateShortcutBridgeToken(): Promise<{
 
 export async function testShortcutBridgeCall(
   token: string,
-  action: 'shift' | 'sholat'
+  action: 'shift' | 'sholat' | 'tagihan' | 'ask',
+  queryText?: string
 ): Promise<{ ok: boolean; speech: string }> {
-  const url = `${DITYA_SHORTCUT_API_URL}?action=${encodeURIComponent(action)}&day=today`;
+  const qs = new URLSearchParams({ action, day: 'today' });
+  if (queryText && queryText.trim()) {
+    qs.set('q', queryText.trim());
+  }
+  const url = `${DITYA_SHORTCUT_API_URL}?${qs.toString()}`;
   const res = await fetch(url, {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
