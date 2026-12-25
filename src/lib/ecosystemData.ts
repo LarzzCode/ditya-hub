@@ -2076,3 +2076,100 @@ export async function testShortcutBridgeCall(
     speech: String(data.speech || ''),
   };
 }
+
+export const DITYA_FINANCE_WORKER_AUTH_API_URL = '/api/finance-worker-auth';
+
+export interface FinanceWorkerAuthStatus {
+  configured: boolean;
+  source: 'env' | 'kv_session' | 'none';
+  emailMasked: string;
+  updatedAt: string;
+  hasEnvCredentials?: boolean;
+}
+
+export async function fetchFinanceWorkerAuthStatus(): Promise<FinanceWorkerAuthStatus> {
+  const res = await fetch(DITYA_FINANCE_WORKER_AUTH_API_URL, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<FinanceWorkerAuthStatus> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal memuat status koneksi database (${res.status}).`);
+  }
+  const src =
+    data.source === 'env' || data.source === 'kv_session' ? data.source : 'none';
+  return {
+    configured: Boolean(data.configured),
+    source: src,
+    emailMasked: typeof data.emailMasked === 'string' ? data.emailMasked : '',
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+    ...(typeof data.hasEnvCredentials === 'boolean'
+      ? { hasEnvCredentials: data.hasEnvCredentials }
+      : {}),
+  };
+}
+
+export async function connectFinanceWorkerAuth(input: {
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  email: string;
+  password: string;
+}): Promise<FinanceWorkerAuthStatus> {
+  const res = await fetch(DITYA_FINANCE_WORKER_AUTH_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    status?: Partial<FinanceWorkerAuthStatus>;
+    error?: string;
+  };
+  if (!res.ok || !data?.status) {
+    throw new Error(data?.error || `Gagal mengaktifkan simpan langsung (${res.status}).`);
+  }
+  const src =
+    data.status.source === 'env' || data.status.source === 'kv_session'
+      ? data.status.source
+      : 'none';
+  return {
+    configured: Boolean(data.status.configured),
+    source: src,
+    emailMasked: typeof data.status.emailMasked === 'string' ? data.status.emailMasked : '',
+    updatedAt: typeof data.status.updatedAt === 'string' ? data.status.updatedAt : '',
+    ...(typeof data.status.hasEnvCredentials === 'boolean'
+      ? { hasEnvCredentials: data.status.hasEnvCredentials }
+      : {}),
+  };
+}
+
+export async function disconnectFinanceWorkerAuth(): Promise<FinanceWorkerAuthStatus> {
+  const res = await fetch(DITYA_FINANCE_WORKER_AUTH_API_URL, {
+    method: 'DELETE',
+    cache: 'no-store',
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    status?: Partial<FinanceWorkerAuthStatus>;
+    error?: string;
+  };
+  if (!res.ok || !data?.status) {
+    throw new Error(data?.error || `Gagal memutuskan sesi database (${res.status}).`);
+  }
+  const src =
+    data.status.source === 'env' || data.status.source === 'kv_session'
+      ? data.status.source
+      : 'none';
+  return {
+    configured: Boolean(data.status.configured),
+    source: src,
+    emailMasked: typeof data.status.emailMasked === 'string' ? data.status.emailMasked : '',
+    updatedAt: typeof data.status.updatedAt === 'string' ? data.status.updatedAt : '',
+    ...(typeof data.status.hasEnvCredentials === 'boolean'
+      ? { hasEnvCredentials: data.status.hasEnvCredentials }
+      : {}),
+  };
+}

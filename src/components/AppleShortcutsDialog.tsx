@@ -1,8 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  connectFinanceWorkerAuth,
+  disconnectFinanceWorkerAuth,
+  fetchFinanceWorkerAuthStatus,
   fetchShortcutBridgeStatus,
   rotateShortcutBridgeToken,
   testShortcutBridgeCall,
+  type FinanceConnectionConfig,
+  type FinanceWorkerAuthStatus,
   type ShortcutBridgeStatus,
 } from '../lib/ecosystemData';
 import type { TapticKind } from '../lib/tapticEngine';
@@ -12,6 +17,8 @@ interface AppleShortcutsDialogProps {
   open: boolean;
   onClose: () => void;
   onTriggerTaptic: (kind: TapticKind) => void;
+  financeConfig?: FinanceConnectionConfig | null;
+  defaultEmail?: string;
 }
 
 type ShortcutsTab = 'instant' | 'siri';
@@ -47,9 +54,17 @@ export const AppleShortcutsDialog: React.FC<AppleShortcutsDialogProps> = ({
   open,
   onClose,
   onTriggerTaptic,
+  financeConfig = null,
+  defaultEmail = '',
 }) => {
   const [activeTab, setActiveTab] = useState<ShortcutsTab>('instant');
   const [status, setStatus] = useState<ShortcutBridgeStatus | null>(null);
+  const [workerAuthStatus, setWorkerAuthStatus] = useState<FinanceWorkerAuthStatus | null>(null);
+  const [workerAuthOpen, setWorkerAuthOpen] = useState(false);
+  const [workerAuthEmail, setWorkerAuthEmail] = useState(defaultEmail);
+  const [workerAuthPassword, setWorkerAuthPassword] = useState('');
+  const [workerAuthBusy, setWorkerAuthBusy] = useState(false);
+  const [workerAuthNotice, setWorkerAuthNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -63,8 +78,12 @@ export const AppleShortcutsDialog: React.FC<AppleShortcutsDialogProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const data = await fetchShortcutBridgeStatus();
+      const [data, authData] = await Promise.all([
+        fetchShortcutBridgeStatus(),
+        fetchFinanceWorkerAuthStatus().catch(() => null),
+      ]);
       setStatus(data);
+      if (authData) setWorkerAuthStatus(authData);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Gagal memuat status Apple Shortcuts.'
@@ -78,8 +97,69 @@ export const AppleShortcutsDialog: React.FC<AppleShortcutsDialogProps> = ({
     if (!open) return;
     setTestResult(null);
     setCopiedId(null);
+    setWorkerAuthNotice(null);
+    setWorkerAuthPassword('');
+    if (defaultEmail) {
+      setWorkerAuthEmail((prev) => prev || defaultEmail);
+    }
     void loadStatus();
-  }, [loadStatus, open]);
+  }, [defaultEmail, loadStatus, open]);
+
+  const handleConnectWorkerAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (workerAuthBusy) return;
+    if (!financeConfig?.supabaseUrl || !financeConfig?.supabaseAnonKey) {
+      setErrorMsg('Hubungkan Lar Finance di tab Finance terlebih dahulu.');
+      return;
+    }
+    const cleanEmail = workerAuthEmail.trim();
+    const rawPassword = workerAuthPassword;
+    if (!cleanEmail || !rawPassword) {
+      setErrorMsg('Email dan kata sandi Lar Finance wajib diisi.');
+      return;
+    }
+    setWorkerAuthBusy(true);
+    setErrorMsg(null);
+    setWorkerAuthNotice(null);
+    try {
+      const nextStatus = await connectFinanceWorkerAuth({
+        supabaseUrl: financeConfig.supabaseUrl,
+        supabaseAnonKey: financeConfig.supabaseAnonKey,
+        email: cleanEmail,
+        password: rawPassword,
+      });
+      setWorkerAuthStatus(nextStatus);
+      setWorkerAuthOpen(false);
+      setWorkerAuthNotice('Simpan langsung 24/7 aktif. Transaksi kini masuk Supabase secara instan.');
+      onTriggerTaptic('success');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal mengaktifkan simpan langsung.'
+      );
+    } finally {
+      setWorkerAuthPassword('');
+      setWorkerAuthBusy(false);
+    }
+  };
+
+  const handleDisconnectWorkerAuth = async () => {
+    if (workerAuthBusy) return;
+    setWorkerAuthBusy(true);
+    setErrorMsg(null);
+    setWorkerAuthNotice(null);
+    try {
+      const nextStatus = await disconnectFinanceWorkerAuth();
+      setWorkerAuthStatus(nextStatus);
+      setWorkerAuthNotice('Sesi langsung Worker diputuskan. Transaksi beralih ke mode antrean.');
+      onTriggerTaptic('toggle');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal memutuskan sesi database Worker.'
+      );
+    } finally {
+      setWorkerAuthBusy(false);
+    }
+  };
 
   const handleRotateToken = async () => {
     if (rotating) return;
@@ -203,6 +283,7 @@ export const AppleShortcutsDialog: React.FC<AppleShortcutsDialogProps> = ({
   ];
 
   const isConfigured = Boolean(status?.configured);
+  const workerDirectReady = Boolean(workerAuthStatus?.configured);
 
   return (
     <NativeDialog
@@ -271,6 +352,119 @@ export const AppleShortcutsDialog: React.FC<AppleShortcutsDialogProps> = ({
           </div>
         ) : (
           <div className="dh-shortcut-stack" role="tabpanel">
+            <div className="dh-shortcut-status">
+              <div className="dh-shortcut-status-head">
+                <div>
+                  <div className="dh-shortcut-status-title">Simpan Langsung ke Database 24/7</div>
+                  <div className="dh-person-sub">
+                    {workerAuthStatus?.source === 'env'
+                      ? 'Aktif langsung ke Supabase melalui secret Cloudflare Worker.'
+                      : workerAuthStatus?.source === 'kv_session'
+                      ? `Aktif langsung ke Supabase (${workerAuthStatus.emailMasked || 'sesi aktif'}). Transaksi dari Siri, AssistiveTouch, dan Telegram langsung masuk database tanpa membuka Ditya Hub.`
+                      : 'Aktifkan sekali agar transaksi dari Siri, AssistiveTouch, dan Telegram langsung masuk ke Lar Finance tanpa perlu membuka Ditya Hub.'}
+                  </div>
+                </div>
+                <span className={`badge ${workerDirectReady ? 'badge-emerald' : 'badge-amber'}`}>
+                  {workerDirectReady ? 'Langsung 24/7' : 'Mode Antrean'}
+                </span>
+              </div>
+
+              {workerAuthNotice ? (
+                <p className="dh-person-sub" role="status" style={{ margin: 0, color: 'var(--emerald-tint-text)', fontWeight: 650 }}>
+                  {workerAuthNotice}
+                </p>
+              ) : null}
+
+              {workerAuthStatus?.source === 'kv_session' ? (
+                <div className="dh-shortcut-actions">
+                  <button
+                    type="button"
+                    className="dh-btn"
+                    disabled={workerAuthBusy}
+                    onClick={() => void handleDisconnectWorkerAuth()}
+                  >
+                    {workerAuthBusy ? 'Memutuskan...' : 'Putuskan Sesi'}
+                  </button>
+                </div>
+              ) : workerAuthStatus?.source !== 'env' ? (
+                <div className="dh-shortcut-actions">
+                  <button
+                    type="button"
+                    className="dh-btn dh-btn-primary"
+                    disabled={workerAuthBusy}
+                    onClick={() => {
+                      onTriggerTaptic('tap');
+                      setWorkerAuthOpen((prev) => !prev);
+                    }}
+                  >
+                    {workerAuthOpen ? 'Tutup Form' : 'Aktifkan Simpan Langsung'}
+                  </button>
+                </div>
+              ) : null}
+
+              {workerAuthOpen && workerAuthStatus?.source !== 'env' ? (
+                <form
+                  onSubmit={(e) => void handleConnectWorkerAuth(e)}
+                  style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginTop: '0.2rem' }}
+                >
+                  {!financeConfig?.supabaseUrl || !financeConfig?.supabaseAnonKey ? (
+                    <p className="dh-person-sub" style={{ margin: 0 }}>
+                      Hubungkan akun Lar Finance di tab Finance terlebih dahulu agar alamat database terbaca otomatis.
+                    </p>
+                  ) : (
+                    <>
+                      <label className="dh-quick-tx-field">
+                        <span className="dh-stat-label">Email Lar Finance</span>
+                        <input
+                          type="email"
+                          required
+                          autoComplete="username"
+                          value={workerAuthEmail}
+                          onChange={(e) => setWorkerAuthEmail(e.target.value)}
+                          placeholder="nama@email.com"
+                          className="dh-input dh-shortcut-input"
+                        />
+                      </label>
+                      <label className="dh-quick-tx-field">
+                        <span className="dh-stat-label">Kata Sandi Lar Finance</span>
+                        <input
+                          type="password"
+                          required
+                          autoComplete="current-password"
+                          value={workerAuthPassword}
+                          onChange={(e) => setWorkerAuthPassword(e.target.value)}
+                          placeholder="Masukkan kata sandi"
+                          className="dh-input dh-shortcut-input"
+                        />
+                      </label>
+                      <p className="dh-person-sub" style={{ margin: 0 }}>
+                        Server membuat sesi login terpisah dan tidak menyimpan kata sandi Anda.
+                      </p>
+                      <div className="dh-shortcut-actions">
+                        <button
+                          type="submit"
+                          className="dh-btn dh-btn-primary"
+                          disabled={workerAuthBusy}
+                        >
+                          {workerAuthBusy ? 'Menghubungkan...' : 'Aktifkan Sekarang'}
+                        </button>
+                        <button
+                          type="button"
+                          className="dh-btn"
+                          onClick={() => {
+                            setWorkerAuthPassword('');
+                            setWorkerAuthOpen(false);
+                          }}
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </form>
+              ) : null}
+            </div>
+
             <div className="dh-shortcut-status">
               <div className="dh-shortcut-status-head">
                 <div>

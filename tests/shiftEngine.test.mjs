@@ -5725,5 +5725,210 @@ test('v52.2: 4-layer anti-duplicate protection (15s worker dedup, claim lease, s
   }
 });
 
+test('v53: Direct-to-Supabase 24/7 Worker session (/api/finance-worker-auth) never stores password, auto-refreshes, and disconnects cleanly', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-v53-auth-'));
+  try {
+    const workerOut = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: workerOut,
+    });
+    const workerMod = await import(pathToFileURL(workerOut).href);
+
+    const kvMap = new Map();
+    const mockKv = {
+      async get(key, type) {
+        if (!kvMap.has(key)) return null;
+        const raw = kvMap.get(key);
+        return type === 'json' ? JSON.parse(raw) : raw;
+      },
+      async put(key, value) {
+        kvMap.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+      },
+      async delete(key) {
+        kvMap.delete(key);
+      },
+    };
+    const env = { DITYA_SYNC_KV: mockKv };
+
+    const authCalls = [];
+    const sbInserts = [];
+    const mockFetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('grant_type=password')) {
+        authCalls.push('password');
+        return new Response(
+          JSON.stringify({
+            access_token: 'acc-tok-1',
+            refresh_token: 'ref-tok-1',
+            expires_in: 3600,
+            user: { id: 'u-worker-1' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('grant_type=refresh_token')) {
+        authCalls.push('refresh');
+        return new Response(
+          JSON.stringify({
+            access_token: 'acc-tok-2',
+            refresh_token: 'ref-tok-2',
+            expires_in: 3600,
+            user: { id: 'u-worker-1' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/rest/v1/wallets')) {
+        return new Response(
+          JSON.stringify([{ id: 'w-cash', name: 'Cash', user_id: 'u-worker-1' }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/rest/v1/categories')) {
+        return new Response(
+          JSON.stringify([{ id: 7, name: 'Makan', type: 'expense' }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/rest/v1/category_rules')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u.includes('/rest/v1/transactions') && init.method === 'POST') {
+        sbInserts.push({
+          auth: init.headers?.Authorization || '',
+          body: JSON.parse(init.body),
+        });
+        return new Response(
+          JSON.stringify([{ id: 2000 + sbInserts.length, created_at: '2026-12-25T18:00:00Z' }]),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    };
+
+    // 1. Connect via POST /api/finance-worker-auth
+    const connRes = await workerMod.handleFinanceWorkerAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-worker-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          supabaseUrl: 'https://demo.supabase.co',
+          supabaseAnonKey: 'anon-key-xyz',
+          email: 'gilar@example.com',
+          password: 'SecretPass123!',
+        }),
+      }),
+      env,
+      { fetchImpl: mockFetch, nowMs: Date.now() }
+    );
+    assert.equal(connRes.status, 200);
+    const connJson = await connRes.json();
+    assert.equal(connJson.status.source, 'kv_session');
+    assert.equal(connJson.status.emailMasked, 'gi***@example.com');
+
+    // Password is NEVER persisted in KV
+    const rawKv = kvMap.get('ditya_finance_worker_session_v1');
+    assert.equal(rawKv.includes('SecretPass123!'), false);
+
+    // GET never leaks tokens
+    const getRes = await workerMod.handleFinanceWorkerAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-worker-auth'),
+      env,
+      { fetchImpl: mockFetch }
+    );
+    const getJson = await getRes.json();
+    assert.equal(getJson.configured, true);
+    assert.equal(getJson.source, 'kv_session');
+    assert.equal(JSON.stringify(getJson).includes('acc-tok-1'), false);
+    assert.equal(JSON.stringify(getJson).includes('ref-tok-1'), false);
+
+    // Generate shortcut token & send Siri transaction -> direct supabase_live write!
+    const scRes = await workerMod.handleShortcutConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut-config', { method: 'POST' }),
+      env
+    );
+    const { token } = await scRes.json();
+
+    const t0 = Date.UTC(2026, 11, 25, 18, 0, 0);
+    const siri1 = await (
+      await workerMod.handleShortcutBridgeRequest(
+        new Request(
+          `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=catat&token=${token}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              type: 'Pengeluaran',
+              amount: '15000',
+              description: 'Mie ayam',
+              wallet: 'Cash',
+            }).toString(),
+          }
+        ),
+        env,
+        { nowMs: t0, fetchImpl: mockFetch }
+      )
+    ).json();
+    assert.equal(siri1.ok, true);
+    assert.equal(siri1.data.mode, 'supabase_live');
+    assert.equal(sbInserts.length, 1);
+    assert.equal(sbInserts[0].auth, 'Bearer acc-tok-1');
+    assert.ok(sbInserts[0].body.tags.includes('apple-shortcut'));
+
+    // 2. Expire session -> auto-refresh rotates refresh token and inserts directly
+    const savedBefore = JSON.parse(kvMap.get('ditya_finance_worker_session_v1'));
+    savedBefore.expiresAtMs = Date.now() - 10000;
+    kvMap.set('ditya_finance_worker_session_v1', JSON.stringify(savedBefore));
+
+    const siri2 = await (
+      await workerMod.handleShortcutBridgeRequest(
+        new Request(
+          `https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=catat&token=${token}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              type: 'Pengeluaran',
+              amount: '12000',
+              description: 'Es teh',
+              wallet: 'Cash',
+            }).toString(),
+          }
+        ),
+        env,
+        { nowMs: t0 + 30000, fetchImpl: mockFetch }
+      )
+    ).json();
+    assert.equal(siri2.ok, true);
+    assert.equal(siri2.data.mode, 'supabase_live');
+    assert.equal(sbInserts.length, 2);
+    assert.equal(sbInserts[1].auth, 'Bearer acc-tok-2');
+    assert.ok(authCalls.includes('refresh'));
+    const savedAfter = JSON.parse(kvMap.get('ditya_finance_worker_session_v1'));
+    assert.equal(savedAfter.refreshToken, 'ref-tok-2');
+
+    // 3. DELETE disconnects session cleanly
+    const delJson = await (
+      await workerMod.handleFinanceWorkerAuthRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-worker-auth', {
+          method: 'DELETE',
+        }),
+        env
+      )
+    ).json();
+    assert.equal(delJson.ok, true);
+    assert.equal(delJson.status.source, 'none');
+    assert.equal(kvMap.has('ditya_finance_worker_session_v1'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 
 

@@ -5174,6 +5174,8 @@ export const App: React.FC = () => {
             open={shortcutsDialogOpen}
             onClose={() => setShortcutsDialogOpen(false)}
             onTriggerTaptic={fireTaptic}
+            financeConfig={financeConfig}
+            defaultEmail={financeSummary?.userEmail || ''}
           />
         ) : null}
       </Suspense>

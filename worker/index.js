@@ -40,6 +40,7 @@ const FINANCE_DAILY_LATEST_BAL_KV_KEY = 'ditya_finance_latest_balance_v1';
 const FINANCE_BUDGET_CONFIG_KV_KEY = 'ditya_finance_budget_config_v1';
 const FINANCE_PENDING_QUEUE_KV_KEY = 'ditya_finance_pending_tx_v1';
 const FINANCE_TX_DEDUP_KV_KEY = 'ditya_finance_last_tx_sig_v1';
+const FINANCE_WORKER_SESSION_KV_KEY = 'ditya_finance_worker_session_v1';
 const FINANCE_BILLS_KV_KEY = 'ditya_finance_bills_v1';
 const SHORTCUT_BRIDGE_KV_KEY = 'ditya_shortcut_bridge_v1';
 const MAX_FINANCE_PENDING_QUEUE = 30;
@@ -2789,6 +2790,161 @@ export async function handleShortcutConfigRequest(request, env) {
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+function maskEmailWorker(email) {
+  const raw = String(email || '').trim();
+  const at = raw.indexOf('@');
+  if (at <= 1) return raw ? '***' : '';
+  const name = raw.slice(0, at);
+  const domain = raw.slice(at);
+  return `${name.slice(0, Math.min(2, name.length))}***${domain}`;
+}
+
+export async function handleFinanceWorkerAuthRequest(
+  request,
+  env,
+  { fetchImpl = fetch, nowMs = Date.now() } = {}
+) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
+  }
+  if (!env?.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV DITYA_SYNC_KV belum terkonfigurasi.' }, 503, request);
+  }
+
+  const envUrl = String(env?.SUPABASE_URL || env?.VITE_SUPABASE_URL || '').trim();
+  const envAnon = String(env?.SUPABASE_ANON_KEY || env?.VITE_SUPABASE_KEY || '').trim();
+  const hasEnvCredentials = Boolean(
+    envUrl &&
+      (String(env?.SUPABASE_SERVICE_ROLE_KEY || '').trim() ||
+        (envAnon &&
+          String(env?.SUPABASE_EMAIL || '').trim() &&
+          String(env?.SUPABASE_PASSWORD || '').trim()))
+  );
+
+  if (request.method === 'GET') {
+    const saved = await env.DITYA_SYNC_KV.get(FINANCE_WORKER_SESSION_KV_KEY, 'json').catch(() => null);
+    const hasKvSession = Boolean(saved && (saved.refreshToken || saved.accessToken));
+    const source = hasEnvCredentials ? 'env' : hasKvSession ? 'kv_session' : 'none';
+    return jsonResponse(
+      {
+        configured: source !== 'none',
+        source,
+        emailMasked: typeof saved?.emailMasked === 'string' ? saved.emailMasked : '',
+        updatedAt: typeof saved?.updatedAt === 'string' ? saved.updatedAt : '',
+        hasEnvCredentials,
+      },
+      200,
+      request
+    );
+  }
+
+  if (request.method === 'POST') {
+    const body = (await request.json().catch(() => null)) || {};
+    const cleanUrl = String(body.supabaseUrl || envUrl || '').trim().replace(/\/+$/, '');
+    const cleanAnon = String(body.supabaseAnonKey || envAnon || '').trim();
+    const cleanEmail = String(body.email || '').trim();
+    const rawPassword = String(body.password || '');
+
+    if (!cleanUrl.startsWith('https://') || !cleanAnon || !cleanEmail || !rawPassword) {
+      return jsonResponse(
+        { error: 'URL Supabase HTTPS, anon key, email, dan kata sandi wajib diisi.' },
+        400,
+        request
+      );
+    }
+
+    let authRes;
+    try {
+      authRes = await fetchImpl(`${cleanUrl}/auth/v1/token?grant_type=password`, {
+        method: 'POST',
+        headers: {
+          apikey: cleanAnon,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email: cleanEmail, password: rawPassword }),
+      });
+    } catch {
+      return jsonResponse({ error: 'Tidak dapat terhubung ke server Supabase.' }, 502, request);
+    }
+
+    if (!authRes.ok) {
+      return jsonResponse(
+        { error: 'Email atau kata sandi Lar Finance tidak cocok.' },
+        401,
+        request
+      );
+    }
+
+    const authJson = await authRes.json().catch(() => null);
+    if (!authJson?.access_token || !authJson?.refresh_token) {
+      return jsonResponse(
+        { error: 'Respon autentikasi Supabase tidak lengkap.' },
+        502,
+        request
+      );
+    }
+
+    const expiresAtMs = nowMs + Math.max(60, Number(authJson.expires_in || 3600)) * 1000;
+    const emailMasked = maskEmailWorker(cleanEmail);
+    const updatedAt = new Date(nowMs).toISOString();
+    const userId = String(authJson?.user?.id || '').trim();
+
+    await env.DITYA_SYNC_KV.put(
+      FINANCE_WORKER_SESSION_KV_KEY,
+      JSON.stringify({
+        supabaseUrl: cleanUrl,
+        anonKey: cleanAnon,
+        accessToken: authJson.access_token,
+        refreshToken: authJson.refresh_token,
+        expiresAtMs,
+        userId,
+        emailMasked,
+        updatedAt,
+      }),
+      { expirationTtl: 90 * 86400 }
+    );
+
+    return jsonResponse(
+      {
+        ok: true,
+        status: {
+          configured: true,
+          source: 'kv_session',
+          emailMasked,
+          updatedAt,
+          hasEnvCredentials,
+        },
+      },
+      200,
+      request
+    );
+  }
+
+  if (request.method === 'DELETE') {
+    await env.DITYA_SYNC_KV.delete(FINANCE_WORKER_SESSION_KV_KEY);
+    return jsonResponse(
+      {
+        ok: true,
+        status: {
+          configured: hasEnvCredentials,
+          source: hasEnvCredentials ? 'env' : 'none',
+          emailMasked: '',
+          updatedAt: '',
+          hasEnvCredentials,
+        },
+      },
+      200,
+      request
+    );
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
 function parseStructuredShortcutTransaction(searchParams, body = {}) {
   const safeBody = body && typeof body === 'object' ? body : {};
   const rawAmount = String(
@@ -3229,46 +3385,112 @@ export function matchFinanceWalletAndCategory(parsed, wallets = [], categories =
 }
 
 async function resolveWorkerSupabaseAuth(env, fetchImpl = fetch) {
-  const supabaseUrl = String(env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supabaseUrl = String(env?.SUPABASE_URL || env?.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const serviceKey = String(env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  const anonKey = String(env?.SUPABASE_ANON_KEY || '').trim();
+  const anonKey = String(env?.SUPABASE_ANON_KEY || env?.VITE_SUPABASE_KEY || '').trim();
   const email = String(env?.SUPABASE_EMAIL || '').trim();
   const password = String(env?.SUPABASE_PASSWORD || '').trim();
   const userIdFilter = String(env?.SUPABASE_USER_ID || '').trim();
 
-  if (!supabaseUrl.startsWith('https://')) return null;
+  if (supabaseUrl.startsWith('https://')) {
+    if (serviceKey) {
+      return {
+        supabaseUrl,
+        apiKey: serviceKey,
+        bearer: serviceKey,
+        userId: userIdFilter,
+      };
+    }
 
-  if (serviceKey) {
-    return {
-      supabaseUrl,
-      apiKey: serviceKey,
-      bearer: serviceKey,
-      userId: userIdFilter,
-    };
+    if (anonKey && email && password) {
+      const authRes = await fetchImpl(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
+        method: 'POST',
+        headers: {
+          apikey: anonKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email, password }),
+      });
+      if (!authRes.ok) {
+        throw new Error(`Supabase auth ${authRes.status}`);
+      }
+      const authJson = await authRes.json();
+      if (!authJson?.access_token) {
+        throw new Error('Missing access_token');
+      }
+      return {
+        supabaseUrl,
+        apiKey: anonKey,
+        bearer: authJson.access_token,
+        userId: userIdFilter || String(authJson?.user?.id || '').trim(),
+      };
+    }
   }
 
-  if (anonKey && email && password) {
-    const authRes = await fetchImpl(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
-      method: 'POST',
-      headers: {
-        apikey: anonKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ email, password }),
-    });
-    if (!authRes.ok) {
-      throw new Error(`Supabase auth ${authRes.status}`);
+  // Priority 3: Dedicated KV Worker session (auto-refreshes without touching browser sessions)
+  if (env?.DITYA_SYNC_KV) {
+    try {
+      const saved = await env.DITYA_SYNC_KV.get(FINANCE_WORKER_SESSION_KV_KEY, 'json');
+      if (
+        saved &&
+        typeof saved.supabaseUrl === 'string' &&
+        saved.supabaseUrl.startsWith('https://') &&
+        saved.anonKey &&
+        (saved.accessToken || saved.refreshToken)
+      ) {
+        const nowMs = Date.now();
+        if (saved.accessToken && Number(saved.expiresAtMs || 0) - nowMs > 180000) {
+          return {
+            supabaseUrl: saved.supabaseUrl,
+            apiKey: saved.anonKey,
+            bearer: saved.accessToken,
+            userId: String(saved.userId || '').trim(),
+          };
+        }
+        if (saved.refreshToken) {
+          const refRes = await fetchImpl(
+            `${saved.supabaseUrl}/auth/v1/token?grant_type=refresh_token`,
+            {
+              method: 'POST',
+              headers: {
+                apikey: saved.anonKey,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ refresh_token: saved.refreshToken }),
+            }
+          );
+          if (refRes.ok) {
+            const refJson = await refRes.json().catch(() => null);
+            if (refJson?.access_token) {
+              const nextRefresh = String(refJson.refresh_token || saved.refreshToken);
+              const nextExpiresAtMs =
+                nowMs + Math.max(60, Number(refJson.expires_in || 3600)) * 1000;
+              const nextUserId = String(refJson?.user?.id || saved.userId || '').trim();
+              await env.DITYA_SYNC_KV.put(
+                FINANCE_WORKER_SESSION_KV_KEY,
+                JSON.stringify({
+                  ...saved,
+                  accessToken: refJson.access_token,
+                  refreshToken: nextRefresh,
+                  expiresAtMs: nextExpiresAtMs,
+                  userId: nextUserId,
+                  updatedAt: new Date(nowMs).toISOString(),
+                }),
+                { expirationTtl: 90 * 86400 }
+              );
+              return {
+                supabaseUrl: saved.supabaseUrl,
+                apiKey: saved.anonKey,
+                bearer: refJson.access_token,
+                userId: nextUserId,
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      return null;
     }
-    const authJson = await authRes.json();
-    if (!authJson?.access_token) {
-      throw new Error('Missing access_token');
-    }
-    return {
-      supabaseUrl,
-      apiKey: anonKey,
-      bearer: authJson.access_token,
-      userId: userIdFilter || String(authJson?.user?.id || '').trim(),
-    };
   }
 
   return null;
@@ -3831,37 +4053,10 @@ export async function fetchDailyFinanceRecap(env, targetIso, fetchImpl = fetch) 
     }
   }
 
-  const supabaseUrl = String(env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const serviceKey = String(env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  const anonKey = String(env?.SUPABASE_ANON_KEY || '').trim();
-  const email = String(env?.SUPABASE_EMAIL || '').trim();
-  const password = String(env?.SUPABASE_PASSWORD || '').trim();
-  const userIdFilter = String(env?.SUPABASE_USER_ID || '').trim();
-
-  if (supabaseUrl.startsWith('https://') && (serviceKey || (anonKey && email && password))) {
+  const auth = await resolveWorkerSupabaseAuth(env, fetchImpl).catch(() => null);
+  if (auth) {
     try {
-      let apiKey = serviceKey;
-      let bearer = serviceKey;
-
-      if (!bearer) {
-        const authRes = await fetchImpl(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
-          method: 'POST',
-          headers: {
-            apikey: anonKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ email, password }),
-        });
-        if (!authRes.ok) {
-          throw new Error(`Supabase auth ${authRes.status}`);
-        }
-        const authJson = await authRes.json();
-        if (!authJson?.access_token) {
-          throw new Error('Missing access_token');
-        }
-        apiKey = anonKey;
-        bearer = authJson.access_token;
-      }
+      const { supabaseUrl, apiKey, bearer, userId: userIdFilter } = auth;
 
       const params = [
         'select=id,amount,transaction_date,description,payment_method,created_at,tags,categories(name,type),wallets(name)',
@@ -4174,29 +4369,10 @@ export async function fetchWeeklyWrappedData(env, endIso, fetchImpl = fetch) {
     }
   }
 
-  const supabaseUrl = String(env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const serviceKey = String(env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  const anonKey = String(env?.SUPABASE_ANON_KEY || '').trim();
-  const email = String(env?.SUPABASE_EMAIL || '').trim();
-  const password = String(env?.SUPABASE_PASSWORD || '').trim();
-  const userIdFilter = String(env?.SUPABASE_USER_ID || '').trim();
-
-  if (supabaseUrl.startsWith('https://') && (serviceKey || (anonKey && email && password))) {
+  const auth = await resolveWorkerSupabaseAuth(env, fetchImpl).catch(() => null);
+  if (auth) {
     try {
-      let apiKey = serviceKey;
-      let bearer = serviceKey;
-      if (!bearer) {
-        const authRes = await fetchImpl(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
-          method: 'POST',
-          headers: { apikey: anonKey, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password }),
-        });
-        if (!authRes.ok) throw new Error(`auth ${authRes.status}`);
-        const authJson = await authRes.json();
-        if (!authJson?.access_token) throw new Error('missing token');
-        apiKey = anonKey;
-        bearer = authJson.access_token;
-      }
+      const { supabaseUrl, apiKey, bearer, userId: userIdFilter } = auth;
       const params = [
         'select=id,amount,transaction_date,categories(name,type)',
         `transaction_date=gte.${encodeURIComponent(startIso)}`,
@@ -8264,6 +8440,9 @@ export default {
     }
     if (url.pathname === '/api/finance-quick-queue') {
       return handleFinanceQuickQueueRequest(request, env);
+    }
+    if (url.pathname === '/api/finance-worker-auth') {
+      return handleFinanceWorkerAuthRequest(request, env);
     }
     if (url.pathname === '/api/shortcut-config') {
       return handleShortcutConfigRequest(request, env);
