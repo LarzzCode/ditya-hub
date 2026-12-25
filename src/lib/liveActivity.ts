@@ -1,10 +1,12 @@
 import { formatFocusCountdown, type FocusTimerState } from './tapticEngine';
+import { formatCompactRupiah } from './quickFinanceEngine';
 import type { ShiftCalendarAgenda } from './shiftCalendar';
 
 export type LiveActivityKind =
   | 'commute_tracker'
   | 'focus_timer'
   | 'ecosystem_sentinel'
+  | 'finance_guardrail'
   | 'cloud_inbox'
   | 'upcoming_agenda';
 
@@ -16,7 +18,9 @@ export type LiveActivityCtaTarget =
   | 'open_monitor'
   | 'open_handoff'
   | 'open_drop'
-  | 'open_jadwal';
+  | 'open_jadwal'
+  | 'open_finance'
+  | 'open_quick_transaction';
 
 export interface LiveActivityStage {
   label: string;
@@ -58,11 +62,21 @@ export interface CommuteActivityInput {
   } | null;
 }
 
+export interface FinanceGuardrailInput {
+  paceStatus: 'safe' | 'caution' | 'over';
+  dailyAllowance: number;
+  remainingToday: number;
+  todayExpense: number;
+  daysRemaining: number;
+  isStealth: boolean;
+}
+
 export interface BuildLiveActivitiesInput {
   nowMs?: number;
   commute?: CommuteActivityInput | null;
   focusTimer?: FocusTimerState | null;
   uptimeMonitors?: ReadonlyArray<UptimeMonitorSummary>;
+  financeGuardrail?: FinanceGuardrailInput | null;
   unreadHandoffCount?: number;
   activeDropCount?: number;
   upcomingAgenda?: ShiftCalendarAgenda | null;
@@ -245,6 +259,44 @@ export function buildLiveActivities(input: BuildLiveActivitiesInput): LiveActivi
         ctaTarget: 'open_monitor',
       });
     }
+  }
+
+  // 2b. Finance Safe-to-Spend Guardrail (active only on caution/over)
+  if (
+    input.financeGuardrail &&
+    input.financeGuardrail.dailyAllowance > 0 &&
+    (input.financeGuardrail.paceStatus === 'over' ||
+      input.financeGuardrail.paceStatus === 'caution')
+  ) {
+    const fg = input.financeGuardrail;
+    const isOver = fg.paceStatus === 'over';
+    const compactDelta = fg.isStealth
+      ? 'Mode sensor aktif'
+      : isOver
+      ? `Lebih ${formatCompactRupiah(Math.abs(fg.remainingToday), false)} · H-${fg.daysRemaining} gajian`
+      : `Sisa ${formatCompactRupiah(fg.remainingToday, false)} · H-${fg.daysRemaining} gajian`;
+    const detailText = fg.isStealth
+      ? `Pengeluaran harian ${isOver ? 'telah melewati' : 'mendekati'} batas aman (${fg.daysRemaining} hari menuju gajian). Matikan Stealth untuk lihat nominal.`
+      : isOver
+      ? `Pengeluaran hari ini ${formatCompactRupiah(fg.todayExpense, false)} melewati jatah ${formatCompactRupiah(fg.dailyAllowance, false)}/hari (${fg.daysRemaining} hari menuju gajian).`
+      : `Pengeluaran hari ini ${formatCompactRupiah(fg.todayExpense, false)} dari jatah ${formatCompactRupiah(fg.dailyAllowance, false)}/hari (${fg.daysRemaining} hari menuju gajian).`;
+
+    items.push({
+      id: 'finance-guardrail',
+      kind: 'finance_guardrail',
+      priority: isOver ? 2 : 3,
+      tone: isOver ? 'danger' : 'amber',
+      badge: isOver ? 'Batas Kas' : 'Jatah Kas',
+      compactTitle: isOver ? 'Melewati Jatah Harian' : 'Mendekati Batas Harian',
+      compactSubtitle: compactDelta,
+      expandedHeadline: isOver ? 'Pengeluaran Melewati Batas Aman' : 'Mendekati Jatah Aman Hari Ini',
+      expandedDetail: detailText,
+      progressPercent: isOver
+        ? 100
+        : Math.min(99, Math.round((fg.todayExpense / fg.dailyAllowance) * 100)),
+      ctaLabel: 'Cek Kas',
+      ctaTarget: 'open_finance',
+    });
   }
 
   // 3. Cloud Inbox (Unread Handoff links + Active Ditya Drop items)

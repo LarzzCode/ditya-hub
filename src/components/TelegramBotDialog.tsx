@@ -28,6 +28,7 @@ const DEFAULT_COMMAND_HINTS: Array<TelegramBotCommandItem & { sample: string }> 
   { command: 'handoff', sample: '/handoff https://elearning.ut.ac.id', description: 'Lempar link ke antrean baca laptop' },
   { command: 'quran', sample: '/quran', description: 'Lihat progres wirid Al-Waqiah, Al-Mulk, Al-Baqarah' },
   { command: 'ceklis', sample: '/ceklis waqiah', description: 'Centang wirid langsung dari Telegram' },
+  { command: 'catat', sample: '/catat -25k kopi bca', description: 'Catat cepat pengeluaran atau pemasukan langsung ke Lar Finance' },
   { command: 'transaksi', sample: '/transaksi', description: 'Lihat detail transaksi harian Lar Finance (otomatis tiap 21:00 WIB)' },
   { command: 'wrapped', sample: '/wrapped', description: 'Rapor mingguan 7 hari keuangan, habit & wirid (otomatis Minggu 20:00 WIB)' },
 ];

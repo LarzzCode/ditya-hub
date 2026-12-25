@@ -67,6 +67,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/publicWarehouseEngine.ts',
     'src/lib/scheduleParser.ts',
     'src/lib/ecosystemData.ts',
+    'src/lib/quickFinanceEngine.ts',
     'src/lib/commuteWeather.ts',
     'src/lib/spotlightEngine.ts',
     'src/lib/scheduleShareCard.ts',
@@ -87,6 +88,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/NativeDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
+    'src/components/QuickTransactionDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/QuranQuickReaderDialog.tsx',
     'src/components/ScheduleShareDialog.tsx',
@@ -131,6 +133,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/shiftEngine.ts',
     'src/lib/publicWarehouseEngine.ts',
     'src/lib/ecosystemData.ts',
+    'src/lib/quickFinanceEngine.ts',
     'src/lib/commuteWeather.ts',
     'src/lib/spotlightEngine.ts',
     'src/lib/scheduleShareCard.ts',
@@ -149,6 +152,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/IosSwitch.tsx',
     'src/components/TapticFocusDialog.tsx',
     'src/components/FinanceConnectDialog.tsx',
+    'src/components/QuickTransactionDialog.tsx',
     'src/components/PersonDetailDialog.tsx',
     'src/components/ScheduleImportDialog.tsx',
     'src/components/QuranQuickReaderDialog.tsx',
@@ -220,14 +224,28 @@ test('NextUp countdown helpers exist and handle mid-shift, pre-shift, and midnig
 
 async function transpileTsToTempDir(relFiles, tempDir) {
   const ts = await import('typescript');
-  for (const rel of relFiles) {
-    const src = fs.readFileSync(path.join(root, rel), 'utf8');
+  const queue = [...relFiles];
+  const visited = new Set();
+  while (queue.length > 0) {
+    const rel = queue.shift();
+    if (!rel || visited.has(rel)) continue;
+    visited.add(rel);
+    const fullPath = path.join(root, rel);
+    const src = fs.readFileSync(fullPath, 'utf8');
     let out = ts.default.transpileModule(src, {
       compilerOptions: {
         module: ts.default.ModuleKind.ESNext,
         target: ts.default.ScriptTarget.ES2022,
       },
     }).outputText;
+    const dirRel = path.posix.dirname(rel.replace(/\\/g, '/'));
+    const siblingMatches = [...out.matchAll(/from\s+['"]\.\/([a-zA-Z0-9_-]+)['"]/g)];
+    for (const m of siblingMatches) {
+      const siblingRel = `${dirRel}/${m[1]}.ts`;
+      if (!visited.has(siblingRel) && fs.existsSync(path.join(root, siblingRel))) {
+        queue.push(siblingRel);
+      }
+    }
     out = out.replace(/from ['"]\.\/([a-zA-Z0-9_-]+)['"]/g, "from './$1.mjs'");
     const targetPath = path.join(tempDir, `${path.basename(rel, '.ts')}.mjs`);
     fs.writeFileSync(targetPath, out, 'utf8');
@@ -1455,7 +1473,7 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   const setupJson = await resSetup.json();
   assert.equal(setupJson.active, true);
   assert.equal(setupJson.callbackEnabled, true);
-  assert.equal(setupJson.commandsCount, 16);
+  assert.equal(setupJson.commandsCount, 17);
   assert.equal(JSON.stringify(setupJson).includes(mockEnv.TELEGRAM_BOT_TOKEN), false);
 
   const setWhCall = tgRequests.find((r) => r.url.endsWith('/setWebhook'));
@@ -1464,7 +1482,7 @@ test('Worker 2-way Telegram webhook validates secret/chat_id and executes all co
   assert.equal(setWhCall.body.secret_token, validSecret);
   assert.deepEqual(setWhCall.body.allowed_updates, ['message', 'callback_query']);
   assert.ok(setCmdCall);
-  assert.equal(setCmdCall.body.commands.length, 16);
+  assert.equal(setCmdCall.body.commands.length, 17);
   assert.ok(setCmdCall.body.commands.some((c) => c.command === 'lock'));
 
   // 4. Execute every command directly via executeTelegramBotCommand (fixed timestamp 2026-12-11 10:00 WIB)
@@ -4423,6 +4441,450 @@ test('buildLiveActivities emits commute_tracker with 4 stages in H-2h window and
       commute: { shiftCode: '2', minuteOfDay: 10 * 60, departSlot: null },
     });
     assert.equal(earlyList.some((a) => a.kind === 'commute_tracker'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('quickFinanceEngine parses Indonesian shorthand, matches wallets/categories/rules, and computes Safe-to-Spend accurately', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-qfin-'));
+  try {
+    await transpileTsToTempDir(['src/lib/quickFinanceEngine.ts'], tmpDir);
+    const mod = await import(pathToFileURL(path.join(tmpDir, 'quickFinanceEngine.mjs')).href);
+
+    // Shorthand parser cases
+    const p1 = mod.parseQuickTransactionInput('-25k kopi bca');
+    assert.equal(p1.type, 'expense');
+    assert.equal(p1.amount, 25000);
+    assert.equal(p1.description, 'kopi');
+    assert.equal(p1.walletHint, 'bca');
+
+    const p2 = mod.parseQuickTransactionInput('+150k omzet tunai');
+    assert.equal(p2.type, 'income');
+    assert.equal(p2.amount, 150000);
+    assert.equal(p2.description, 'omzet');
+    assert.equal(p2.walletHint, 'tunai');
+
+    const p3 = mod.parseQuickTransactionInput('25rb makan siang gopay');
+    assert.equal(p3.type, 'expense');
+    assert.equal(p3.amount, 25000);
+    assert.equal(p3.description, 'makan siang');
+    assert.equal(p3.walletHint, 'gopay');
+
+    const p4 = mod.parseQuickTransactionInput('keluar 18.500 bensin @cash #transport 2026-12-20');
+    assert.equal(p4.type, 'expense');
+    assert.equal(p4.amount, 18500);
+    assert.equal(p4.description, 'bensin');
+    assert.equal(p4.walletHint, 'cash');
+    assert.equal(p4.categoryHint, 'transport');
+    assert.equal(p4.dateIso, '2026-12-20');
+
+    const p5 = mod.parseQuickTransactionInput('masuk 1.5jt gaji seabank');
+    assert.equal(p5.type, 'income');
+    assert.equal(p5.amount, 1500000);
+    assert.equal(p5.description, 'gaji');
+    assert.equal(p5.walletHint, 'seabank');
+
+    const p6 = mod.parseQuickTransactionInput('kopi 12,5k');
+    assert.equal(p6.type, 'expense');
+    assert.equal(p6.amount, 12500);
+    assert.equal(p6.description, 'kopi');
+    assert.equal(p6.walletHint, '');
+
+    assert.equal(mod.parseQuickTransactionInput('beli 2 kopi'), null);
+
+    // Wallet / category / rules matching
+    const wallets = [
+      { id: 'w-bca', name: 'BCA' },
+      { id: 'w-cash', name: 'Cash' },
+      { id: 'w-sea', name: 'SeaBank' },
+    ];
+    assert.equal(mod.resolveWalletMatch(wallets, 'tunai')?.id, 'w-cash');
+    assert.equal(mod.resolveWalletMatch(wallets, 'bca')?.id, 'w-bca');
+    assert.equal(mod.resolveWalletMatch(wallets, '', 'w-sea')?.id, 'w-sea');
+
+    const categories = [
+      { id: 1, name: 'Makan & Minum', type: 'expense' },
+      { id: 2, name: 'Transportasi', type: 'expense' },
+      { id: 3, name: 'Lainnya', type: 'expense' },
+      { id: 10, name: 'Side Income', type: 'income' },
+      { id: 11, name: 'Gaji Utama', type: 'income' },
+    ];
+    const rules = [
+      {
+        transactionType: 'expense',
+        matchOperator: 'contains',
+        matchValue: 'kopi kenangan',
+        categoryId: 3,
+        walletId: 'w-bca',
+        priority: 1,
+      },
+    ];
+    assert.equal(mod.resolveCategoryMatch(categories, 'expense', 'kopi susu', '', [])?.id, 1);
+    assert.equal(mod.resolveCategoryMatch(categories, 'expense', 'bensin', 'transport', [])?.id, 2);
+    assert.equal(mod.resolveCategoryMatch(categories, 'expense', 'kopi kenangan', '', rules)?.id, 3);
+    assert.equal(mod.resolveCategoryMatch(categories, 'income', 'gaji desember', '', [])?.id, 11);
+
+    // Safe-to-Spend calculations
+    // Before payday: Dec 20 -> payday Dec 25 -> 5 days remaining
+    const stsBefore = mod.computeSafeToSpend({
+      todayIso: '2026-12-20',
+      totalBalance: 900000,
+      todayExpense: 100000,
+      config: { paydayDay: 25, protectedReserve: 500000, monthlyBudgetCap: 0 },
+    });
+    // startOfDayLiquid = 900k + 100k - 500k = 500k -> 500k / 5 = 100k/day -> remaining 0 -> caution
+    assert.equal(stsBefore.daysRemaining, 5);
+    assert.equal(stsBefore.nextPaydayIso, '2026-12-25');
+    assert.equal(stsBefore.dailyAllowance, 100000);
+    assert.equal(stsBefore.remainingToday, 0);
+    assert.equal(stsBefore.paceStatus, 'caution');
+
+    // On payday: Dec 25 -> rolls to Jan 25 (31 days)
+    const stsRollover = mod.computeSafeToSpend({
+      todayIso: '2026-12-25',
+      totalBalance: 3100000,
+      todayExpense: 0,
+      config: { paydayDay: 25, protectedReserve: 0, monthlyBudgetCap: 0 },
+    });
+    assert.equal(stsRollover.nextPaydayIso, '2027-01-25');
+    assert.equal(stsRollover.daysRemaining, 31);
+    assert.equal(stsRollover.dailyAllowance, 100000);
+    assert.equal(stsRollover.paceStatus, 'safe');
+
+    // Feb 28 clamping for paydayDay = 31 (non-leap year 2026)
+    const stsFeb = mod.computeSafeToSpend({
+      todayIso: '2026-02-18',
+      totalBalance: 1000000,
+      todayExpense: 150000,
+      config: { paydayDay: 31, protectedReserve: 0, monthlyBudgetCap: 0 },
+    });
+    assert.equal(stsFeb.nextPaydayIso, '2026-02-28');
+    assert.equal(stsFeb.daysRemaining, 10);
+    // startOfDay = 1.15M -> allowance 115k -> spent 150k -> over
+    assert.equal(stsFeb.dailyAllowance, 115000);
+    assert.equal(stsFeb.remainingToday, -35000);
+    assert.equal(stsFeb.paceStatus, 'over');
+
+    // Monthly budget cap clamps pool
+    const stsCap = mod.computeSafeToSpend({
+      todayIso: '2026-12-20',
+      totalBalance: 5000000,
+      todayExpense: 20000,
+      last31DaysExpenseByDate: { '2026-12-10': 600000 },
+      config: { paydayDay: 25, protectedReserve: 0, monthlyBudgetCap: 1000000 },
+    });
+    // remainingCapBeforeToday = 400k / 5 days = 80k/day -> remainingToday = 60k -> safe
+    assert.equal(stsCap.dailyAllowance, 80000);
+    assert.equal(stsCap.remainingToday, 60000);
+    assert.equal(stsCap.paceStatus, 'safe');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Spotlight surfaces quick transaction shorthand and liveActivity emits finance_guardrail safely', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-spot-fin-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/spotlightEngine.ts', 'src/lib/liveActivity.ts'],
+      tmpDir
+    );
+    const spotMod = await import(pathToFileURL(path.join(tmpDir, 'spotlightEngine.mjs')).href);
+    const liveMod = await import(pathToFileURL(path.join(tmpDir, 'liveActivity.mjs')).href);
+
+    const mockDataset = { label: 'Mock', dates: ['2026-12-25'], people: [] };
+    const results = spotMod.querySpotlight('-25k kopi bca', {
+      dataset: mockDataset,
+      todayIso: '2026-12-25',
+      tomorrowIso: '2026-12-26',
+      financeSummary: {
+        userEmail: 'u@example.com',
+        totalBalance: 1000000,
+        todayExpense: 0,
+        walletCount: 1,
+        fetchedAt: '10:00',
+        wallets: [{ id: 'w1', name: 'BCA' }],
+      },
+      isStealth: false,
+      remindersEnabled: false,
+    });
+    assert.equal(results[0].action.type, 'open_quick_transaction');
+    assert.equal(results[0].action.draftText, '-25k kopi bca');
+    assert.ok(results[0].title.includes('25.000'));
+
+    // Guardrail hidden on safe
+    const safeActs = liveMod.buildLiveActivities({
+      financeGuardrail: {
+        paceStatus: 'safe',
+        dailyAllowance: 100000,
+        remainingToday: 60000,
+        todayExpense: 40000,
+        daysRemaining: 10,
+        isStealth: false,
+      },
+    });
+    assert.equal(safeActs.some((a) => a.kind === 'finance_guardrail'), false);
+
+    // Guardrail caution emits amber
+    const cautionActs = liveMod.buildLiveActivities({
+      financeGuardrail: {
+        paceStatus: 'caution',
+        dailyAllowance: 100000,
+        remainingToday: 15000,
+        todayExpense: 85000,
+        daysRemaining: 5,
+        isStealth: false,
+      },
+    });
+    const cautionItem = cautionActs.find((a) => a.kind === 'finance_guardrail');
+    assert.ok(cautionItem);
+    assert.equal(cautionItem.tone, 'amber');
+    assert.ok(cautionItem.compactSubtitle.includes('Rp15rb'));
+
+    // Guardrail over emits danger and respects Stealth Mode
+    const overStealthActs = liveMod.buildLiveActivities({
+      financeGuardrail: {
+        paceStatus: 'over',
+        dailyAllowance: 100000,
+        remainingToday: -25000,
+        todayExpense: 125000,
+        daysRemaining: 5,
+        isStealth: true,
+      },
+    });
+    const overItem = overStealthActs.find((a) => a.kind === 'finance_guardrail');
+    assert.ok(overItem);
+    assert.equal(overItem.tone, 'danger');
+    assert.equal(overItem.compactSubtitle, 'Mode sensor aktif');
+    assert.equal(overItem.expandedDetail.includes('25rb'), false);
+    assert.equal(overItem.ctaTarget, 'open_finance');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Worker /catat, shorthand +/- messages, fin:undo callback, KV queue fallback, and budget config routes', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-worker-catat-'));
+  try {
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    const kvMap = new Map();
+    const mockKv = {
+      async get(key, type) {
+        if (!kvMap.has(key)) return null;
+        const raw = kvMap.get(key);
+        return type === 'json' ? JSON.parse(raw) : raw;
+      },
+      async put(key, value) {
+        kvMap.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+      },
+      async delete(key) {
+        kvMap.delete(key);
+      },
+    };
+
+    // 1. Budget config route GET/POST
+    const envBase = {
+      DITYA_SYNC_KV: mockKv,
+      TELEGRAM_BOT_TOKEN: '123456:TESTTOKEN',
+      TELEGRAM_CHAT_ID: '999888777',
+    };
+    const saveCfgRes = await workerMod.handleFinanceBudgetConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-budget-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paydayDay: 45, protectedReserve: 500000, monthlyBudgetCap: -10 }),
+      }),
+      envBase
+    );
+    assert.equal(saveCfgRes.status, 200);
+    const saveCfgJson = await saveCfgRes.json();
+    assert.equal(saveCfgJson.config.paydayDay, 31);
+    assert.equal(saveCfgJson.config.protectedReserve, 500000);
+    assert.equal(saveCfgJson.config.monthlyBudgetCap, 0);
+
+    // Seed balance so Safe-to-Spend renders
+    await mockKv.put(
+      'ditya_finance_latest_balance_v1',
+      JSON.stringify({ totalBalance: 1500000, dateIso: '2026-12-25', updatedAt: '2026-12-25T01:00:00Z' })
+    );
+
+    // 2. Live Supabase mode: /catat -25k kopi bca + fin:undo:sb
+    const insertCalls = [];
+    const deleteCalls = [];
+    const tgCalls = [];
+    const mockFetchLive = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes('/rest/v1/wallets')) {
+        return new Response(
+          JSON.stringify([
+            { id: 'w-bca-1', name: 'BCA', user_id: 'user-uuid-1' },
+            { id: 'w-cash-1', name: 'Cash', user_id: 'user-uuid-1' },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/rest/v1/categories')) {
+        return new Response(
+          JSON.stringify([
+            { id: 11, name: 'Makan & Minum', type: 'expense' },
+            { id: 22, name: 'Side Income', type: 'income' },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/rest/v1/category_rules')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u.includes('/rest/v1/transactions') && init.method === 'POST') {
+        const body = JSON.parse(init.body);
+        insertCalls.push(body);
+        return new Response(
+          JSON.stringify([{ id: 777, created_at: '2026-12-25T03:00:00Z' }]),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (u.includes('/rest/v1/transactions') && init.method === 'DELETE') {
+        deleteCalls.push(u);
+        return new Response(null, { status: 204 });
+      }
+      if (u.includes('api.telegram.org')) {
+        tgCalls.push({ url: u, body: JSON.parse(init.body || '{}') });
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not mocked', { status: 404 });
+    };
+
+    const envLive = {
+      ...envBase,
+      SUPABASE_URL: 'https://demo.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'srv-key',
+      SUPABASE_USER_ID: 'user-uuid-1',
+    };
+    const nowMs = Date.UTC(2026, 11, 25, 3, 0, 0); // 2026-12-25 10:00 WIB
+
+    const catatRes = await workerMod.executeTelegramBotCommandWithMarkup(
+      '/catat -25k kopi bca',
+      envLive,
+      { nowMs, fetchImpl: mockFetchLive }
+    );
+    assert.equal(insertCalls.length, 1);
+    assert.equal(insertCalls[0].user_id, 'user-uuid-1');
+    assert.equal(insertCalls[0].amount, 25000);
+    assert.equal(insertCalls[0].category_id, 11);
+    assert.equal(insertCalls[0].wallet_id, 'w-bca-1');
+    assert.equal(insertCalls[0].payment_method, 'BCA');
+    assert.ok(insertCalls[0].tags.includes('time:10:00'));
+    assert.ok(insertCalls[0].tags.includes('telegram'));
+    assert.ok(catatRes.text.includes('Jatah Aman Hari Ini'));
+    const undoBtn = catatRes.replyMarkup.inline_keyboard[0][0];
+    assert.equal(undoBtn.callback_data, 'fin:undo:sb:777:2026-12-25');
+
+    // Verify shorthand without /catat also works
+    const shortRes = await workerMod.executeTelegramBotCommandWithMarkup(
+      '-15k roti cash',
+      envLive,
+      { nowMs, fetchImpl: mockFetchLive }
+    );
+    assert.equal(insertCalls.length, 2);
+    assert.equal(insertCalls[1].amount, 15000);
+    assert.equal(insertCalls[1].wallet_id, 'w-cash-1');
+    assert.ok(shortRes.text.includes('Tercatat'));
+
+    // Undo callback deletes Supabase record and reverses KV balance
+    const undoCbRes = await workerMod.handleTelegramCallbackQuery(
+      {
+        id: 'cb-1',
+        data: 'fin:undo:sb:777:2026-12-25',
+        from: { id: 999888777 },
+        message: { message_id: 55, chat: { id: 999888777 } },
+      },
+      envLive,
+      { nowMs, fetchImpl: mockFetchLive }
+    );
+    assert.equal(undoCbRes.handled, true);
+    assert.equal(undoCbRes.action, 'fin_undo');
+    assert.equal(deleteCalls.length, 1);
+    assert.ok(deleteCalls[0].includes('id=eq.777'));
+
+    // 3. KV queue fallback mode (no Supabase secrets) + /api/finance-quick-queue ack + fin:undo:q
+    const qRes = await workerMod.executeTelegramBotCommandWithMarkup(
+      '/catat +150k omzet tunai',
+      envBase,
+      { nowMs, fetchImpl: mockFetchLive }
+    );
+    assert.ok(qRes.text.includes('Masuk antrean Ditya Hub'));
+    const qUndoData = qRes.replyMarkup.inline_keyboard[0][0].callback_data;
+    assert.ok(qUndoData.startsWith('fin:undo:q:q_'));
+
+    const qListRes = await workerMod.handleFinanceQuickQueueRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-quick-queue'),
+      envBase
+    );
+    const qListJson = await qListRes.json();
+    assert.equal(qListJson.items.length, 1);
+    assert.equal(qListJson.items[0].amount, 150000);
+    assert.equal(qListJson.items[0].type, 'income');
+
+    // Cancel queued item via fin:undo:q
+    const qUndoCb = await workerMod.handleTelegramCallbackQuery(
+      {
+        id: 'cb-2',
+        data: qUndoData,
+        from: { id: 999888777 },
+        message: { message_id: 56, chat: { id: 999888777 } },
+      },
+      envBase,
+      { nowMs, fetchImpl: mockFetchLive }
+    );
+    assert.equal(qUndoCb.handled, true);
+
+    const qAfterUndo = await (
+      await workerMod.handleFinanceQuickQueueRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-quick-queue'),
+        envBase
+      )
+    ).json();
+    assert.equal(qAfterUndo.items.length, 0);
+
+    // Queue another item and ack via POST
+    await workerMod.executeTelegramBotCommandWithMarkup('/catat -10k parkir', envBase, {
+      nowMs,
+      fetchImpl: mockFetchLive,
+    });
+    const qSecondList = await (
+      await workerMod.handleFinanceQuickQueueRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-quick-queue'),
+        envBase
+      )
+    ).json();
+    assert.equal(qSecondList.items.length, 1);
+    const ackRes = await workerMod.handleFinanceQuickQueueRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-quick-queue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'ack', ids: [qSecondList.items[0].queueId] }),
+      }),
+      envBase
+    );
+    const ackJson = await ackRes.json();
+    assert.equal(ackJson.ok, true);
+    assert.equal(ackJson.remaining, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

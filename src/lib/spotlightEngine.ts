@@ -11,6 +11,7 @@ import {
   type HandoffItem,
   type QuickLinkItem,
 } from './ecosystemData';
+import { parseQuickTransactionInput } from './quickFinanceEngine';
 
 export type SpotlightAction =
   | { type: 'navigate'; view: 'home' | 'shift' | 'finance' | 'quran' | 'tools' }
@@ -34,7 +35,8 @@ export type SpotlightAction =
   | { type: 'open_privacy_lock' }
   | { type: 'lock_app_now' }
   | { type: 'toggle_taptic' }
-  | { type: 'toggle_jiggle_mode' };
+  | { type: 'toggle_jiggle_mode' }
+  | { type: 'open_quick_transaction'; draftText?: string };
 
 export interface SpotlightResultItem {
   id: string;
@@ -87,6 +89,13 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
         action: { type: 'navigate', view: 'finance' },
       },
       {
+        id: 'quick-catat',
+        title: 'Catat Transaksi Cepat',
+        subtitle: 'Input 3 detik (contoh: -25k kopi bca atau +150k omzet tunai)',
+        badge: 'Catat Kas',
+        action: { type: 'open_quick_transaction' },
+      },
+      {
         id: 'quick-waqiah',
         title: "Baca Surat Al-Waqi'ah",
         subtitle: 'Buka pembaca cepat atau lanjut ke Quran PWA',
@@ -113,6 +122,21 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
   const results: SpotlightResultItem[] = [];
   const seen = new Set<string>();
 
+  // 0. Quick Finance shorthand parsing (e.g. "-25k kopi bca", "+150k omzet tunai", "catat 25rb makan")
+  const explicitCatatPrefix = /^(?:\/?catat\b|keluar\b|masuk\b|[+-]\s*(?:rp\.?\s*)?\d)/i.test(raw);
+  const walletNames = (ctx.financeSummary?.wallets || []).map((w) => w.name);
+  const parsedTx = parseQuickTransactionInput(raw, walletNames);
+  if (parsedTx && (explicitCatatPrefix || raw.split(/\s+/).length >= 2)) {
+    const labelType = parsedTx.type === 'income' ? 'Pemasukan' : 'Pengeluaran';
+    addUnique(results, seen, {
+      id: 'quick-tx-parsed',
+      title: `Catat ${labelType} ${formatRupiah(parsedTx.amount, ctx.isStealth)}`,
+      subtitle: `${parsedTx.description}${parsedTx.walletHint ? ` • Dompet: ${parsedTx.walletHint}` : ''} • Ketuk untuk simpan ke Lar Finance`,
+      badge: 'Catat Kas',
+      action: { type: 'open_quick_transaction', draftText: raw },
+    });
+  }
+
   // 1. Shift & roster filter commands
   const shiftQueries: Array<{ keys: string[]; tab: '1' | '2' | '3' | 'OFF'; label: string }> = [
     { keys: ['shift 1', 's1', 'pagi'], tab: '1', label: 'Shift 1 Pagi (06:00 - 14:00)' },
@@ -135,6 +159,16 @@ export function querySpotlight(query: string, ctx: SpotlightContext): SpotlightR
   }
 
   // 2. Finance queries
+  if (/(catat|jajan|beli|pengeluaran|pemasukan|gajian|safe|jatah|budget)/.test(q)) {
+    addUnique(results, seen, {
+      id: 'quick-tx-open',
+      title: 'Catat Transaksi Cepat',
+      subtitle: 'Buka form input cepat ke akun Supabase Lar Finance',
+      badge: 'Catat Kas',
+      action: { type: 'open_quick_transaction', draftText: parsedTx ? raw : undefined },
+    });
+  }
+
   if (/(saldo|pengeluaran|kas|uang|finance|duit|belanja)/.test(q)) {
     addUnique(results, seen, {
       id: 'finance-summary',

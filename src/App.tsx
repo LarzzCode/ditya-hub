@@ -58,7 +58,9 @@ import {
   STEALTH_STORAGE_KEY,
   fetchDityaHubCloudState,
   fetchFinanceMonthlySummary,
+  fetchSafeToSpendConfigFromWorker,
   fetchSharedQuranChecks,
+  flushPendingTelegramTransactions,
   formatRupiah,
   getFinanceSupabaseClient,
   getRoutineTimingForShift,
@@ -66,6 +68,7 @@ import {
   mergeRhythmChecks,
   postSharedQuranMerge,
   postSharedQuranToggle,
+  saveSafeToSpendConfigToWorker,
   syncDailyFinanceSnapshotToWorker,
   upsertDityaHubCloudState,
   fetchQuickLinks,
@@ -94,6 +97,13 @@ import {
   type QuranRoutineItem,
   type UptimeMonitorItem,
 } from './lib/ecosystemData';
+import {
+  computeSafeToSpend,
+  loadLocalSafeToSpendConfig,
+  normalizeSafeToSpendConfig,
+  saveLocalSafeToSpendConfig,
+  type SafeToSpendConfig,
+} from './lib/quickFinanceEngine';
 import { PersonDetailDialog } from './components/PersonDetailDialog';
 import {
   WorkspaceUtilityDeck,
@@ -121,6 +131,9 @@ const ScheduleImportDialog = lazy(() =>
 );
 const FinanceConnectDialog = lazy(() =>
   import('./components/FinanceConnectDialog').then((m) => ({ default: m.FinanceConnectDialog }))
+);
+const QuickTransactionDialog = lazy(() =>
+  import('./components/QuickTransactionDialog').then((m) => ({ default: m.QuickTransactionDialog }))
 );
 const QuranQuickReaderDialog = lazy(() =>
   import('./components/QuranQuickReaderDialog').then((m) => ({ default: m.QuranQuickReaderDialog }))
@@ -1068,6 +1081,93 @@ export const App: React.FC = () => {
   const [financeLoading, setFinanceLoading] = useState(false);
   const [financeError, setFinanceError] = useState<string | null>(null);
   const [financeDialogOpen, setFinanceDialogOpen] = useState(false);
+  const [quickTxOpen, setQuickTxOpen] = useState(false);
+  const [quickTxDraft, setQuickTxDraft] = useState('');
+  const [safeToSpendConfig, setSafeToSpendConfig] = useState<SafeToSpendConfig>(() =>
+    loadLocalSafeToSpendConfig()
+  );
+  const [stsEditorOpen, setStsEditorOpen] = useState(false);
+  const [stsPaydayInput, setStsPaydayInput] = useState(() => String(loadLocalSafeToSpendConfig().paydayDay));
+  const [stsReserveInput, setStsReserveInput] = useState(() => String(loadLocalSafeToSpendConfig().protectedReserve));
+  const [stsCapInput, setStsCapInput] = useState(() => String(loadLocalSafeToSpendConfig().monthlyBudgetCap));
+  const [stsSaving, setStsSaving] = useState(false);
+  const [stsNotice, setStsNotice] = useState<string | null>(null);
+
+  const openQuickTransaction = useCallback((draft = '') => {
+    setQuickTxDraft(draft);
+    setQuickTxOpen(true);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void fetchSafeToSpendConfigFromWorker().then((remote) => {
+      if (!active || !remote) return;
+      setSafeToSpendConfig((local) => {
+        const localTs = local.updatedAt ? Date.parse(local.updatedAt) : 0;
+        const remoteTs = remote.updatedAt ? Date.parse(remote.updatedAt) : 0;
+        if (local.updatedAt && remote.updatedAt && remoteTs < localTs) {
+          return local;
+        }
+        saveLocalSafeToSpendConfig(remote);
+        setStsPaydayInput(String(remote.paydayDay));
+        setStsReserveInput(String(remote.protectedReserve));
+        setStsCapInput(String(remote.monthlyBudgetCap));
+        return remote;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const safeToSpend = useMemo(
+    () =>
+      financeSummary
+        ? computeSafeToSpend({
+            todayIso: jakartaNow.isoDate,
+            totalBalance: financeSummary.totalBalance,
+            todayExpense: financeSummary.todayExpense,
+            last31DaysExpenseByDate: financeSummary.last31DaysExpenseByDate,
+            config: safeToSpendConfig,
+          })
+        : null,
+    [financeSummary, jakartaNow.isoDate, safeToSpendConfig]
+  );
+
+  const handleSaveSafeToSpendConfig = useCallback(
+    async (e?: React.FormEvent) => {
+      e?.preventDefault();
+      if (stsSaving) return;
+      setStsSaving(true);
+      setStsNotice(null);
+      const nextCfg = normalizeSafeToSpendConfig({
+        paydayDay: parseInt(stsPaydayInput.replace(/[^\d]/g, ''), 10) || 25,
+        protectedReserve: parseInt(stsReserveInput.replace(/[^\d]/g, ''), 10) || 0,
+        monthlyBudgetCap: parseInt(stsCapInput.replace(/[^\d]/g, ''), 10) || 0,
+        updatedAt: new Date().toISOString(),
+      });
+      setSafeToSpendConfig(nextCfg);
+      saveLocalSafeToSpendConfig(nextCfg);
+      setStsPaydayInput(String(nextCfg.paydayDay));
+      setStsReserveInput(String(nextCfg.protectedReserve));
+      setStsCapInput(String(nextCfg.monthlyBudgetCap));
+      try {
+        const savedRemote = await saveSafeToSpendConfigToWorker(nextCfg);
+        setSafeToSpendConfig(savedRemote);
+        saveLocalSafeToSpendConfig(savedRemote);
+        fireTaptic('success');
+        setStsNotice('Pengaturan jatah harian tersimpan dan disinkronkan ke bot Telegram.');
+        setStsEditorOpen(false);
+      } catch {
+        fireTaptic('toggle');
+        setStsNotice('Tersimpan lokal. Akan disinkronkan saat koneksi Worker tersedia.');
+        setStsEditorOpen(false);
+      } finally {
+        setStsSaving(false);
+      }
+    },
+    [fireTaptic, stsCapInput, stsPaydayInput, stsReserveInput, stsSaving]
+  );
 
   // Feature #2: Opt-in Local PWA Reminders & Live Next Up Countdown
   const [remindersEnabled, setRemindersEnabled] = useState<boolean>(() => {
@@ -1334,9 +1434,19 @@ export const App: React.FC = () => {
           setFinanceSummary(null);
           setCloudSyncStatus('needs_login');
         } else {
+          let activeSummary = summary;
+          const flushRes = await flushPendingTelegramTransactions(client, summary).catch(() => ({
+            flushedCount: 0,
+          }));
+          if (flushRes.flushedCount > 0) {
+            const refreshed = await fetchFinanceMonthlySummary(client, jakartaNow.isoDate).catch(
+              () => null
+            );
+            if (refreshed) activeSummary = refreshed;
+          }
           setFinanceNeedsLogin(false);
-          setFinanceSummary(summary);
-          void syncDailyFinanceSnapshotToWorker(summary);
+          setFinanceSummary(activeSummary);
+          void syncDailyFinanceSnapshotToWorker(activeSummary);
           void pullAndSyncCloudState(cfg);
         }
       } catch (err) {
@@ -2121,6 +2231,9 @@ export const App: React.FC = () => {
           navigateToView('home');
           setIsJiggleMode((prev) => !prev);
           break;
+        case 'open_quick_transaction':
+          openQuickTransaction(action.draftText || '');
+          break;
       }
     },
     [
@@ -2129,6 +2242,7 @@ export const App: React.FC = () => {
       handleSendTelegramBriefing,
       handleToggleReminders,
       navigateToView,
+      openQuickTransaction,
       toggleStealth,
     ]
   );
@@ -2204,15 +2318,27 @@ export const App: React.FC = () => {
         activeDropCount,
         upcomingAgenda: nextUpcomingAgenda,
         todayIso: jakartaNow.isoDate,
+        financeGuardrail: safeToSpend
+          ? {
+              paceStatus: safeToSpend.paceStatus,
+              dailyAllowance: safeToSpend.dailyAllowance,
+              remainingToday: safeToSpend.remainingToday,
+              todayExpense: safeToSpend.todayExpense,
+              daysRemaining: safeToSpend.daysRemaining,
+              isStealth,
+            }
+          : null,
       }),
     [
       activeDropCount,
       departWeatherSlot,
       focusTimer,
       handoffItems,
+      isStealth,
       jakartaNow.isoDate,
       jakartaNow.minuteOfDay,
       nextUpcomingAgenda,
+      safeToSpend,
       todayShiftInfo.code,
       uptimeItems,
     ]
@@ -2285,9 +2411,13 @@ export const App: React.FC = () => {
         setDropDialogOpen(true);
       } else if (target === 'open_jadwal') {
         navigateToView('shift');
+      } else if (target === 'open_finance') {
+        navigateToView('finance');
+      } else if (target === 'open_quick_transaction') {
+        openQuickTransaction('');
       }
     },
-    [navigateToView]
+    [navigateToView, openQuickTransaction]
   );
 
   // Feature #2 (Mobile Gestures): 60fps Live Swipe Left/Right Across 5 Tabs + Pull-to-Refresh + Taptic
@@ -3093,6 +3223,8 @@ export const App: React.FC = () => {
                           financeSummary={financeSummary}
                           hasFinanceConfig={Boolean(financeConfig)}
                           isStealth={isStealth}
+                          safeToSpend={safeToSpend}
+                          onOpenQuickTransaction={() => openQuickTransaction('')}
                           todayQuranRecord={todayQuranRecord}
                           quranStreakDays={quranStreakDays}
                           externalQuranUrl={externalQuranUrl}
@@ -3821,14 +3953,26 @@ export const App: React.FC = () => {
                     <span>Beranda</span>
                   </button>
 
-                  <a
-                    href={LAR_FINANCE_WEB_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="dh-btn dh-btn-primary"
-                  >
-                    Buka App Lar Finance Penuh
-                  </a>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fireTaptic('tap');
+                        openQuickTransaction('');
+                      }}
+                      className="dh-btn dh-btn-primary"
+                    >
+                      + Catat Cepat
+                    </button>
+                    <a
+                      href={LAR_FINANCE_WEB_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="dh-btn"
+                    >
+                      Buka App Lar Finance Penuh
+                    </a>
+                  </div>
                 </div>
 
                 <div className="stagger-in" style={{ '--i': 1, marginBottom: '1.1rem' } as React.CSSProperties}>
@@ -3838,7 +3982,7 @@ export const App: React.FC = () => {
                   <p className="subview-sub">
                     {financeSummary
                       ? `${financeSummary.userEmail}${financeSummary.walletCount > 0 ? ` • ${financeSummary.walletCount} dompet` : ''} • Sinkronisasi pukul ${financeSummary.fetchedAt} WIB`
-                      : 'Pantau sisa keseluruhan saldo dan pengeluaran hari ini tanpa mengubah data transaksi asli.'}
+                      : 'Pantau sisa saldo, jatah aman harian, dan catat transaksi cepat langsung ke Lar Finance.'}
                   </p>
                 </div>
 
@@ -3847,7 +3991,7 @@ export const App: React.FC = () => {
                     <div className="dh-state-box">
                       <div className="dh-obsidian-tags" style={{ marginBottom: '0.65rem' }}>
                         <span className="dh-obsidian-tag">
-                          {financeConfig ? 'Server Supabase Siap' : 'Read-Only Supabase'}
+                          {financeConfig ? 'Server Supabase Siap' : 'Supabase Sync'}
                         </span>
                         <span className="dh-obsidian-tag">Cloudflare Linked</span>
                       </div>
@@ -3890,7 +4034,7 @@ export const App: React.FC = () => {
                     </div>
                   ) : financeSummary ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
-                      <div className="dh-finance-grid">
+                      <div className="dh-finance-grid dh-finance-grid-3">
                         <div className="dh-stat-cell">
                           <div className="dh-stat-label">Sisa Keseluruhan Saldo</div>
                           <div className="dh-stat-val tabular">
@@ -3903,6 +4047,194 @@ export const App: React.FC = () => {
                             {formatRupiah(financeSummary.todayExpense, isStealth)}
                           </div>
                         </div>
+                        <div className="dh-stat-cell">
+                          <div className="dh-stat-label">Pemasukan Hari Ini</div>
+                          <div className="dh-stat-val tabular">
+                            {formatRupiah(financeSummary.todayIncome ?? 0, isStealth)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {safeToSpend ? (
+                        <div className="dh-sts-card" data-pace={safeToSpend.paceStatus}>
+                          <div className="dh-sts-head">
+                            <div>
+                              <div className="dh-stat-label">Jatah Aman Harian (Safe-to-Spend)</div>
+                              <div className="dh-sts-val tabular" data-pace={safeToSpend.paceStatus}>
+                                {safeToSpend.remainingToday < 0
+                                  ? `Lebih ${formatRupiah(Math.abs(safeToSpend.remainingToday), isStealth)}`
+                                  : formatRupiah(safeToSpend.remainingToday, isStealth)}
+                              </div>
+                            </div>
+                            <span
+                              className={`badge ${
+                                safeToSpend.paceStatus === 'over'
+                                  ? 'badge-danger'
+                                  : safeToSpend.paceStatus === 'caution'
+                                  ? 'badge-amber'
+                                  : 'badge-emerald'
+                              }`}
+                            >
+                              {safeToSpend.paceStatus === 'over'
+                                ? 'Melewati Jatah'
+                                : safeToSpend.paceStatus === 'caution'
+                                ? 'Waspada'
+                                : 'Aman'}
+                            </span>
+                          </div>
+
+                          <div className="dh-sts-bar-track" role="progressbar" aria-valuenow={safeToSpend.usedPercent} aria-valuemin={0} aria-valuemax={100} aria-label="Pemakaian jatah aman harian">
+                            <div
+                              className="dh-sts-bar-fill"
+                              data-pace={safeToSpend.paceStatus}
+                              style={{ transform: `scaleX(${Math.max(0.02, safeToSpend.usedPercent / 100)})` }}
+                            />
+                          </div>
+
+                          <div className="dh-sts-meta tabular">
+                            <span>
+                              Batas: <strong>{formatRupiah(safeToSpend.dailyAllowance, isStealth)}</strong>/hari
+                            </span>
+                            <span>
+                              H-{safeToSpend.daysRemaining} menuju gajian ({formatDateIdShort(safeToSpend.nextPaydayIso)})
+                            </span>
+                            {safeToSpend.config.protectedReserve > 0 ? (
+                              <span>
+                                Dana aman dikunci: {formatRupiah(safeToSpend.config.protectedReserve, isStealth)}
+                              </span>
+                            ) : null}
+                          </div>
+
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
+                            <button
+                              type="button"
+                              className="dh-btn"
+                              onClick={() => {
+                                fireTaptic('tap');
+                                setStsPaydayInput(String(safeToSpendConfig.paydayDay));
+                                setStsReserveInput(String(safeToSpendConfig.protectedReserve));
+                                setStsCapInput(String(safeToSpendConfig.monthlyBudgetCap));
+                                setStsEditorOpen((prev) => !prev);
+                              }}
+                            >
+                              {stsEditorOpen ? 'Tutup Pengaturan' : 'Atur Gajian & Dana Aman'}
+                            </button>
+                            {stsNotice ? (
+                              <span className="dh-person-sub" role="status" style={{ color: 'var(--emerald-tint-text)', fontWeight: 650 }}>
+                                {stsNotice}
+                              </span>
+                            ) : null}
+                          </div>
+
+                          {stsEditorOpen ? (
+                            <form className="dh-sts-editor" onSubmit={(e) => void handleSaveSafeToSpendConfig(e)}>
+                              <div className="dh-sts-editor-grid">
+                                <label className="dh-quick-tx-field">
+                                  <span className="dh-stat-label">Tanggal Gajian (1-31)</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={31}
+                                    inputMode="numeric"
+                                    value={stsPaydayInput}
+                                    onChange={(e) => setStsPaydayInput(e.target.value)}
+                                    className="dh-input dh-quick-tx-input tabular"
+                                  />
+                                </label>
+                                <label className="dh-quick-tx-field">
+                                  <span className="dh-stat-label">Dana Aman / Tabungan (Rp)</span>
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={stsReserveInput}
+                                    onChange={(e) => setStsReserveInput(e.target.value.replace(/[^\d]/g, ''))}
+                                    placeholder="0"
+                                    className="dh-input dh-quick-tx-input tabular"
+                                  />
+                                </label>
+                                <label className="dh-quick-tx-field">
+                                  <span className="dh-stat-label">Target Belanja Siklus (0 = auto)</span>
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={stsCapInput}
+                                    onChange={(e) => setStsCapInput(e.target.value.replace(/[^\d]/g, ''))}
+                                    placeholder="0"
+                                    className="dh-input dh-quick-tx-input tabular"
+                                  />
+                                </label>
+                              </div>
+                              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                <button type="submit" disabled={stsSaving} className="dh-btn dh-btn-primary">
+                                  {stsSaving ? 'Menyimpan...' : 'Simpan Pengaturan'}
+                                </button>
+                                <button type="button" className="dh-btn" onClick={() => setStsEditorOpen(false)}>
+                                  Batal
+                                </button>
+                              </div>
+                            </form>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      <div className="dh-today-tx-box">
+                        <div className="dh-sts-head">
+                          <div>
+                            <div style={{ fontSize: '0.9rem', fontWeight: 740 }}>
+                              Transaksi Hari Ini ({(financeSummary.todayTransactions || []).length})
+                            </div>
+                            <div className="dh-person-sub">
+                              Catatan terbaru langsung tersinkron dengan Telegram @DityaHub_Bot.
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="dh-btn"
+                            onClick={() => {
+                              fireTaptic('tap');
+                              openQuickTransaction('');
+                            }}
+                          >
+                            + Tambah
+                          </button>
+                        </div>
+
+                        {(financeSummary.todayTransactions || []).length === 0 ? (
+                          <div className="dh-state-box" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', alignItems: 'flex-start' }}>
+                            <p className="dh-person-sub" style={{ margin: 0 }}>
+                              Belum ada transaksi tercatat hari ini.
+                            </p>
+                            <button
+                              type="button"
+                              className="dh-btn dh-btn-primary"
+                              onClick={() => {
+                                fireTaptic('tap');
+                                openQuickTransaction('');
+                              }}
+                            >
+                              Catat Transaksi Hari Ini
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="dh-today-tx-list">
+                            {[...(financeSummary.todayTransactions || [])].reverse().map((tx) => (
+                              <div key={tx.id} className="dh-today-tx-row">
+                                <div style={{ minInlineSize: 0 }}>
+                                  <div className="dh-today-tx-desc">
+                                    {tx.description || tx.category}
+                                  </div>
+                                  <div className="dh-person-sub tabular">
+                                    {[tx.category, tx.wallet, tx.timeWib].filter(Boolean).join(' · ')}
+                                  </div>
+                                </div>
+                                <span className="dh-today-tx-amt tabular" data-type={tx.type}>
+                                  {tx.type === 'income' ? '+' : '-'}
+                                  {formatRupiah(tx.amount, isStealth)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
@@ -4526,6 +4858,24 @@ export const App: React.FC = () => {
             onTriggerTaptic={fireTaptic}
           />
         ) : null}
+        {quickTxOpen ? (
+          <QuickTransactionDialog
+            open={quickTxOpen}
+            onClose={() => setQuickTxOpen(false)}
+            initialDraftText={quickTxDraft}
+            financeConfig={financeConfig}
+            financeSummary={financeSummary}
+            safeToSpend={safeToSpend}
+            isStealth={isStealth}
+            todayIso={jakartaNow.isoDate}
+            jakartaTimeLabel={jakartaNow.timeLabel}
+            onOpenConnectFinance={() => setFinanceDialogOpen(true)}
+            onTransactionSaved={async () => {
+              await refreshFinanceSummary(financeConfig);
+            }}
+            onTriggerTaptic={fireTaptic}
+          />
+        ) : null}
       </Suspense>
 
       <ControlCenterDrawer
@@ -4553,6 +4903,7 @@ export const App: React.FC = () => {
         onOpenFocusTimer={() => setTapticFocusDialogOpen(true)}
         onOpenPrivacySettings={() => setPrivacyLockDialogOpen(true)}
         onOpenTelegramBot={() => setTelegramDialogOpen(true)}
+        onOpenQuickTransaction={() => openQuickTransaction('')}
         shiftTitle={todayMeta.title}
         shiftHours={todayMeta.hours}
         weatherSummary={

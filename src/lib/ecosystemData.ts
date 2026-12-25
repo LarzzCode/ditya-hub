@@ -1,5 +1,15 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { ScheduleDataset, ShiftCode } from './shiftEngine';
+import {
+  normalizeSafeToSpendConfig,
+  resolveCategoryMatch,
+  resolveWalletMatch,
+  type FinanceCategoryOption,
+  type FinanceCategoryRuleOption,
+  type FinanceWalletOption,
+  type QuickTxType,
+  type SafeToSpendConfig,
+} from './quickFinanceEngine';
 
 export const LAR_FINANCE_WEB_URL = 'https://lar-finance.wahidityagilar6.workers.dev';
 export const DITYA_TOOLS_WEB_URL = 'https://ditya-tools.vercel.app';
@@ -169,6 +179,10 @@ export interface FinanceLiveSummary {
   todayTransactions?: FinanceDailyTransactionItem[];
   todayTransfers?: FinanceDailyTransferItem[];
   recentDays?: FinanceDailyBucket[];
+  wallets?: FinanceWalletOption[];
+  categories?: FinanceCategoryOption[];
+  categoryRules?: FinanceCategoryRuleOption[];
+  last31DaysExpenseByDate?: Record<string, number>;
 }
 
 export async function syncDailyFinanceSnapshotToWorker(
@@ -365,7 +379,7 @@ export async function fetchFinanceMonthlySummary(
 
   const user = session.user;
 
-  const [txRes, walletRes, transferRes, adjustmentRes] = await Promise.all([
+  const [txRes, walletRes, transferRes, adjustmentRes, catRes, ruleRes] = await Promise.all([
     fetchAllRows<RawTxRow>(() =>
       client
         .from('transactions')
@@ -392,6 +406,17 @@ export async function fetchFinanceMonthlySummary(
       .from('wallet_adjustments')
       .select('wallet_id, adjustment_date, actual_balance, created_at')
       .eq('user_id', user.id),
+    client
+      .from('categories')
+      .select('id, name, type, icon')
+      .or(`user_id.is.null,user_id.eq.${user.id}`)
+      .order('name', { ascending: true }),
+    client
+      .from('category_rules')
+      .select('transaction_type, match_operator, match_value, category_id, wallet_id, priority, is_active')
+      .eq('user_id', user.id)
+      .eq('is_active', true)
+      .order('priority', { ascending: true }),
   ]);
 
   if (txRes.error) {
@@ -405,6 +430,34 @@ export async function fetchFinanceMonthlySummary(
   );
   const transfers = transferRes.error ? [] : dedupeById(transferRes.data || []);
   const adjustments = (adjustmentRes.error ? [] : adjustmentRes.data || []) as RawAdjustmentRow[];
+  const categories: FinanceCategoryOption[] = (catRes.error ? [] : catRes.data || [])
+    .filter((c: { id?: number | string; name?: string; type?: string }) => c && c.id != null && c.name)
+    .map((c: { id: number | string; name: string; type?: string; icon?: string | null }) => ({
+      id: Number(c.id),
+      name: String(c.name).trim(),
+      type: c.type === 'income' ? 'income' : 'expense',
+      ...(c.icon ? { icon: String(c.icon) } : {}),
+    }));
+  const categoryRules: FinanceCategoryRuleOption[] = (ruleRes.error ? [] : ruleRes.data || [])
+    .filter((r: { match_value?: string; category_id?: number | string | null }) => r && r.match_value && r.category_id != null)
+    .map((r: {
+      transaction_type?: string;
+      match_operator?: string;
+      match_value: string;
+      category_id: number | string;
+      wallet_id?: string | number | null;
+      priority?: number | null;
+    }) => ({
+      transactionType: r.transaction_type === 'income' ? 'income' : 'expense',
+      matchOperator:
+        r.match_operator === 'equals' || r.match_operator === 'starts_with'
+          ? r.match_operator
+          : 'contains',
+      matchValue: String(r.match_value).trim(),
+      categoryId: Number(r.category_id),
+      walletId: r.wallet_id != null ? String(r.wallet_id) : null,
+      priority: Number.isFinite(Number(r.priority)) ? Number(r.priority) : 100,
+    }));
 
   const recentDateSet = new Set<string>();
   const recentDateList: string[] = [];
@@ -424,6 +477,9 @@ export async function fetchFinanceMonthlySummary(
     });
   }
 
+  const expense31CutoffIso = shiftIsoDateUtc(todayIso, -31);
+  const last31DaysExpenseByDate: Record<string, number> = {};
+
   let todayIncome = 0;
   let todayExpense = 0;
   let lifetimeIncome = 0;
@@ -442,6 +498,15 @@ export async function fetchFinanceMonthlySummary(
       lifetimeExpense += amount;
       if (row.transaction_date === todayIso) {
         todayExpense += amount;
+      }
+      if (
+        row.transaction_date &&
+        row.transaction_date >= expense31CutoffIso &&
+        row.transaction_date <= todayIso &&
+        amount > 0
+      ) {
+        last31DaysExpenseByDate[row.transaction_date] =
+          (last31DaysExpenseByDate[row.transaction_date] || 0) + amount;
       }
     }
     if (row.transaction_date && recentDateSet.has(row.transaction_date)) {
@@ -495,6 +560,7 @@ export async function fetchFinanceMonthlySummary(
   const recentDays = recentDateList.map((dIso) => bucketMap.get(dIso)!).filter(Boolean);
 
   let totalBalance = lifetimeIncome - lifetimeExpense;
+  const walletOptions: FinanceWalletOption[] = [];
 
   if (wallets.length > 0) {
     const walletIds = new Set(wallets.map((w) => String(w.id)));
@@ -502,6 +568,7 @@ export async function fetchFinanceMonthlySummary(
 
     for (const wallet of wallets) {
       const wid = String(wallet.id);
+      const walletName = String(wallet.name || '').trim() || 'Dompet';
       const walletTx = transactions.filter((tx) => String(tx.wallet_id) === wid);
       const incoming = transfers.filter((item) => String(item.to_wallet_id) === wid);
       const outgoing = transfers.filter((item) => String(item.from_wallet_id) === wid);
@@ -518,6 +585,7 @@ export async function fetchFinanceMonthlySummary(
         );
 
       const latestReconciliation = walletAdjustments[walletAdjustments.length - 1] || null;
+      let walletBal = 0;
 
       if (
         latestReconciliation &&
@@ -536,7 +604,7 @@ export async function fetchFinanceMonthlySummary(
           isAfterReconciliation(item.transfer_date, item.created_at, anchorDate, anchorCreatedAt)
         );
 
-        const walletBal =
+        walletBal =
           Number(latestReconciliation.actual_balance || 0) +
           txAfter
             .filter((tx) => getTxType(tx) === 'income')
@@ -558,8 +626,15 @@ export async function fetchFinanceMonthlySummary(
           .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
         const wIn = incoming.reduce((sum, item) => sum + Number(item.amount || 0), 0);
         const wOut = outgoing.reduce((sum, item) => sum + Number(item.amount || 0), 0);
-        walletsTotal += startBal + wIncome - wExpense + wIn - wOut;
+        walletBal = startBal + wIncome - wExpense + wIn - wOut;
+        walletsTotal += walletBal;
       }
+
+      walletOptions.push({
+        id: wid,
+        name: walletName,
+        balance: walletBal,
+      });
     }
 
     // Include any transactions without a matching wallet_id so totals stay consistent
@@ -589,6 +664,10 @@ export async function fetchFinanceMonthlySummary(
     todayTransactions,
     todayTransfers,
     recentDays,
+    wallets: walletOptions,
+    categories,
+    categoryRules,
+    last31DaysExpenseByDate,
   };
 }
 
@@ -1472,4 +1551,239 @@ export async function activateTelegramWebhook(): Promise<{
     commandsCount: Number(data.commandsCount || 0),
     commands: Array.isArray(data.commands) ? data.commands : [],
   };
+}
+
+export const DITYA_FINANCE_BUDGET_API_URL = '/api/finance-budget-config';
+export const DITYA_FINANCE_QUEUE_API_URL = '/api/finance-quick-queue';
+
+export interface CreateFinanceTransactionInput {
+  type: QuickTxType;
+  amount: number;
+  dateIso: string;
+  description: string;
+  categoryId: number;
+  walletId: string;
+  walletName: string;
+  timeWib?: string;
+  sourceTag?: string;
+}
+
+export interface PendingQuickTransactionItem {
+  queueId: string;
+  type: QuickTxType;
+  amount: number;
+  description: string;
+  walletHint: string;
+  categoryHint: string;
+  dateIso: string;
+  timeWib: string;
+  createdAt: string;
+}
+
+function normalizeTimeTagHhMm(raw?: string): string {
+  const cleaned = String(raw || '').trim();
+  const match = cleaned.match(/^([01]?\d|2[0-3])[:.]([0-5]\d)/);
+  if (match) {
+    return `${match[1].padStart(2, '0')}:${match[2]}`;
+  }
+  return new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Jakarta',
+  }).format(new Date());
+}
+
+export async function createFinanceTransaction(
+  client: SupabaseClient,
+  input: CreateFinanceTransactionInput
+): Promise<{ id: number | string; createdAt: string }> {
+  const {
+    data: { session },
+    error: sessionErr,
+  } = await client.auth.getSession();
+
+  if (sessionErr) throw new Error(sessionErr.message);
+  if (!session?.user) {
+    throw new Error('Sesi Lar Finance belum aktif. Silakan masuk terlebih dahulu.');
+  }
+
+  const roundedAmount = Math.round(Number(input.amount));
+  if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
+    throw new Error('Nominal transaksi harus lebih dari Rp 0.');
+  }
+
+  const hhmm = normalizeTimeTagHhMm(input.timeWib);
+  const safeDesc =
+    (input.description || '').trim().slice(0, 180) ||
+    (input.type === 'income' ? 'Pemasukan' : 'Pengeluaran');
+  const safeWalletName = (input.walletName || 'Manual').trim() || 'Manual';
+  const tags = [`time:${hhmm}`, (input.sourceTag || 'ditya-hub').trim()];
+
+  const { data, error } = await client
+    .from('transactions')
+    .insert({
+      user_id: session.user.id,
+      amount: roundedAmount,
+      transaction_date: input.dateIso,
+      description: safeDesc,
+      category_id: Number(input.categoryId),
+      wallet_id: input.walletId,
+      payment_method: safeWalletName,
+      tags,
+    })
+    .select('id, created_at')
+    .single();
+
+  if (error) {
+    throw new Error(`Gagal menyimpan transaksi ke Lar Finance: ${error.message}`);
+  }
+
+  return {
+    id: data.id,
+    createdAt: String(data.created_at || new Date().toISOString()),
+  };
+}
+
+export async function deleteFinanceTransactionById(
+  client: SupabaseClient,
+  txId: number | string
+): Promise<void> {
+  const {
+    data: { session },
+    error: sessionErr,
+  } = await client.auth.getSession();
+
+  if (sessionErr) throw new Error(sessionErr.message);
+  if (!session?.user) {
+    throw new Error('Sesi Lar Finance belum aktif.');
+  }
+
+  const { error } = await client
+    .from('transactions')
+    .delete()
+    .eq('id', txId)
+    .eq('user_id', session.user.id);
+
+  if (error) {
+    throw new Error(`Gagal membatalkan transaksi: ${error.message}`);
+  }
+}
+
+export async function fetchSafeToSpendConfigFromWorker(): Promise<SafeToSpendConfig | null> {
+  if (typeof fetch !== 'function') return null;
+  try {
+    const res = await fetch(DITYA_FINANCE_BUDGET_API_URL, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as { config?: unknown } | null;
+    if (!data?.config) return null;
+    return normalizeSafeToSpendConfig(data.config);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSafeToSpendConfigToWorker(
+  config: SafeToSpendConfig
+): Promise<SafeToSpendConfig> {
+  const normalized = normalizeSafeToSpendConfig(config);
+  const res = await fetch(DITYA_FINANCE_BUDGET_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify(normalized),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    config?: unknown;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data?.error || `Gagal menyimpan pengaturan jatah harian (${res.status}).`);
+  }
+  return normalizeSafeToSpendConfig(data?.config || normalized);
+}
+
+export async function fetchPendingQuickTransactions(): Promise<PendingQuickTransactionItem[]> {
+  if (typeof fetch !== 'function') return [];
+  try {
+    const res = await fetch(DITYA_FINANCE_QUEUE_API_URL, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => null)) as {
+      items?: PendingQuickTransactionItem[];
+    } | null;
+    return Array.isArray(data?.items) ? data.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function ackPendingQuickTransactions(ids: string[]): Promise<void> {
+  if (!Array.isArray(ids) || ids.length === 0 || typeof fetch !== 'function') return;
+  try {
+    await fetch(DITYA_FINANCE_QUEUE_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ action: 'ack', ids }),
+    });
+  } catch {
+    // Retry next refresh if worker unreachable
+  }
+}
+
+export async function flushPendingTelegramTransactions(
+  client: SupabaseClient,
+  summary: FinanceLiveSummary
+): Promise<{ flushedCount: number }> {
+  const wallets = summary.wallets || [];
+  const categories = summary.categories || [];
+  if (wallets.length === 0 || categories.length === 0) {
+    return { flushedCount: 0 };
+  }
+
+  const queue = await fetchPendingQuickTransactions();
+  if (queue.length === 0) {
+    return { flushedCount: 0 };
+  }
+
+  const succeededIds: string[] = [];
+  for (const item of queue) {
+    const wallet = resolveWalletMatch(wallets, item.walletHint);
+    const category = resolveCategoryMatch(
+      categories,
+      item.type,
+      item.description,
+      item.categoryHint,
+      summary.categoryRules || []
+    );
+    if (!wallet || !category) continue;
+    try {
+      await createFinanceTransaction(client, {
+        type: item.type,
+        amount: item.amount,
+        dateIso: item.dateIso,
+        description: item.description,
+        categoryId: category.id,
+        walletId: wallet.id,
+        walletName: wallet.name,
+        timeWib: item.timeWib,
+        sourceTag: 'telegram',
+      });
+      succeededIds.push(item.queueId);
+    } catch {
+      // Leave failed item in queue for next sync
+    }
+  }
+
+  if (succeededIds.length > 0) {
+    await ackPendingQuickTransactions(succeededIds);
+  }
+
+  return { flushedCount: succeededIds.length };
 }

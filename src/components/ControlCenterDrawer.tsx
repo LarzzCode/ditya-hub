@@ -20,6 +20,7 @@ interface ControlCenterDrawerProps {
   onOpenFocusTimer: () => void;
   onOpenPrivacySettings: () => void;
   onOpenTelegramBot: () => void;
+  onOpenQuickTransaction: () => void;
   shiftTitle: string;
   shiftHours: string;
   weatherSummary: string;
@@ -44,6 +45,7 @@ export const ControlCenterDrawer: React.FC<ControlCenterDrawerProps> = ({
   onOpenFocusTimer,
   onOpenPrivacySettings,
   onOpenTelegramBot,
+  onOpenQuickTransaction,
   shiftTitle,
   shiftHours,
   weatherSummary,
@@ -428,8 +430,25 @@ export const ControlCenterDrawer: React.FC<ControlCenterDrawerProps> = ({
           </button>
         </div>
 
-        {/* Instant Telegram Actions */}
+        {/* Instant Quick Finance & Telegram Actions */}
         <div className="dh-cc-tg-box">
+          <button
+            type="button"
+            aria-label="Catat transaksi cepat ke Lar Finance"
+            title="Catat Transaksi Cepat"
+            className="dh-btn dh-btn-primary dh-cc-quick-catat-btn"
+            onClick={() => {
+              onTriggerTaptic('tap');
+              onClose();
+              onOpenQuickTransaction();
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <rect x="2.8" y="4.8" width="14.4" height="10.4" rx="2.5" stroke="currentColor" strokeWidth="1.7" />
+              <path d="M10 7.4V12.6M7.4 10H12.6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+            <span>Catat Transaksi Cepat</span>
+          </button>
           <div className="dh-cc-tg-grid" role="group" aria-label="Laporan instan Telegram">
             <button
               type="button"

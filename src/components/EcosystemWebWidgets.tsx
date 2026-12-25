@@ -14,12 +14,15 @@ import {
   pickFeaturedDityaTools,
   resolveWebHealthBadge,
 } from '../lib/iosWebWidgets';
+import type { SafeToSpendSummary } from '../lib/quickFinanceEngine';
 import type { TapticKind } from '../lib/tapticEngine';
 
 interface EcosystemWebWidgetsProps {
   financeSummary: FinanceLiveSummary | null;
   hasFinanceConfig: boolean;
   isStealth: boolean;
+  safeToSpend?: SafeToSpendSummary | null;
+  onOpenQuickTransaction?: () => void;
   todayQuranRecord: Record<string, boolean>;
   quranStreakDays: number;
   externalQuranUrl: string;
@@ -90,6 +93,8 @@ export const EcosystemSingleWidget: React.FC<EcosystemSingleWidgetProps> = ({
   financeSummary,
   hasFinanceConfig,
   isStealth,
+  safeToSpend,
+  onOpenQuickTransaction,
   todayQuranRecord,
   quranStreakDays,
   externalQuranUrl,
@@ -152,16 +157,34 @@ export const EcosystemSingleWidget: React.FC<EcosystemSingleWidgetProps> = ({
             </span>
           </button>
 
-          <a
-            href={LAR_FINANCE_WEB_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Buka aplikasi web Lar Finance di tab baru"
-            title="Buka web Lar Finance"
-            className="ios-widget-ext-btn"
-          >
-            {renderExternalGlyph()}
-          </a>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.32rem', flexShrink: 0 }}>
+            {onOpenQuickTransaction ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onTriggerTaptic?.('tap');
+                  onOpenQuickTransaction();
+                }}
+                aria-label="Catat transaksi cepat ke Lar Finance"
+                title="Catat Transaksi Cepat"
+                className="ios-widget-ext-btn"
+              >
+                <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M10 4.5V15.5M4.5 10H15.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                </svg>
+              </button>
+            ) : null}
+            <a
+              href={LAR_FINANCE_WEB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Buka aplikasi web Lar Finance di tab baru"
+              title="Buka web Lar Finance"
+              className="ios-widget-ext-btn"
+            >
+              {renderExternalGlyph()}
+            </a>
+          </div>
         </div>
 
         <button
@@ -188,9 +211,16 @@ export const EcosystemSingleWidget: React.FC<EcosystemSingleWidgetProps> = ({
               </span>
             </div>
             <div className="ios-widget-inset-cell">
-              <span className="ios-widget-cell-label">Status Kas</span>
-              <span className="ios-widget-cell-val tabular">
-                {financeSummary
+              <span className="ios-widget-cell-label">
+                {financeSummary && safeToSpend ? 'Jatah Hari Ini' : 'Status Kas'}
+              </span>
+              <span
+                className="ios-widget-cell-val tabular"
+                data-pace={financeSummary && safeToSpend ? safeToSpend.paceStatus : undefined}
+              >
+                {financeSummary && safeToSpend
+                  ? formatRupiah(safeToSpend.remainingToday, isStealth)
+                  : financeSummary
                   ? financeSummary.walletCount > 0
                     ? `${financeSummary.walletCount} Dompet`
                     : 'Tersinkron'

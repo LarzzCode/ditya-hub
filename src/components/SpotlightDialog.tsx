@@ -184,7 +184,7 @@ export const SpotlightDialog: React.FC<SpotlightDialogProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleInputKeyDown}
-            placeholder="Ketik: ajeng besok, siapa shift 2, sisa saldo, mulk..."
+            placeholder="Ketik: -25k kopi bca, ajeng besok, sisa saldo, mulk..."
             className="dh-input"
             style={{ flex: '1 1 auto' }}
           />
