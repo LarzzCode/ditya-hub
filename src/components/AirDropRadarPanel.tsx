@@ -589,6 +589,7 @@ export const AirDropRadarPanel: React.FC<AirDropRadarPanelProps> = ({ active }) 
     };
 
     const runPoll = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const res = await pollP2pRoom(roomCodeRef.current, myPeerId);
       if (cancelled) return;
       if (!res) {
@@ -602,14 +603,30 @@ export const AirDropRadarPanel: React.FC<AirDropRadarPanelProps> = ({ active }) 
       }
     };
 
+    const runVisibleAnnounce = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void runAnnounce();
+    };
+
     void runAnnounce();
     const pollTimer = window.setInterval(() => void runPoll(), 2000);
-    const heartbeatTimer = window.setInterval(() => void runAnnounce(), 12000);
+    const heartbeatTimer = window.setInterval(runVisibleAnnounce, 22000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void runAnnounce();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
 
     return () => {
       cancelled = true;
       window.clearInterval(pollTimer);
       window.clearInterval(heartbeatTimer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       void leaveP2pRoom(roomCode, myPeerId);
       closePeerConnection();
     };

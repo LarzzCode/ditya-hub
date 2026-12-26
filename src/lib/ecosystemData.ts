@@ -194,29 +194,55 @@ export async function syncDailyFinanceSnapshotToWorker(
 ): Promise<void> {
   if (!summary.todayIso || typeof fetch !== 'function') return;
   try {
-    await fetch('/api/finance-daily-sync', {
+    const payloadJson = JSON.stringify({
+      dateIso: summary.todayIso,
+      totalBalance: summary.totalBalance,
+      todayIncome: summary.todayIncome ?? 0,
+      todayExpense: summary.todayExpense ?? 0,
+      transactions: Array.isArray(summary.todayTransactions)
+        ? summary.todayTransactions.slice(0, 80)
+        : [],
+      transfers: Array.isArray(summary.todayTransfers)
+        ? summary.todayTransfers.slice(0, 40)
+        : [],
+      recentDays: Array.isArray(summary.recentDays)
+        ? summary.recentDays.slice(0, 7)
+        : undefined,
+      subscriptions: Array.isArray(summary.subscriptions)
+        ? summary.subscriptions.slice(0, 40)
+        : undefined,
+    });
+    const sigKey = 'ditya-hub-fin-sync-sig-v1';
+    if (typeof sessionStorage !== 'undefined') {
+      try {
+        const rawPrev = sessionStorage.getItem(sigKey);
+        if (rawPrev) {
+          const prev = JSON.parse(rawPrev) as { sig?: string; ts?: number };
+          if (
+            prev?.sig === payloadJson &&
+            typeof prev.ts === 'number' &&
+            Date.now() - prev.ts < 10 * 60 * 1000
+          ) {
+            return;
+          }
+        }
+      } catch {
+        // Proceed with sync if sessionStorage unreadable
+      }
+    }
+    const res = await fetch('/api/finance-daily-sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
-      body: JSON.stringify({
-        dateIso: summary.todayIso,
-        totalBalance: summary.totalBalance,
-        todayIncome: summary.todayIncome ?? 0,
-        todayExpense: summary.todayExpense ?? 0,
-        transactions: Array.isArray(summary.todayTransactions)
-          ? summary.todayTransactions.slice(0, 80)
-          : [],
-        transfers: Array.isArray(summary.todayTransfers)
-          ? summary.todayTransfers.slice(0, 40)
-          : [],
-        recentDays: Array.isArray(summary.recentDays)
-          ? summary.recentDays.slice(0, 7)
-          : undefined,
-        subscriptions: Array.isArray(summary.subscriptions)
-          ? summary.subscriptions.slice(0, 40)
-          : undefined,
-      }),
+      body: payloadJson,
     });
+    if (res.ok && typeof sessionStorage !== 'undefined') {
+      try {
+        sessionStorage.setItem(sigKey, JSON.stringify({ sig: payloadJson, ts: Date.now() }));
+      } catch {
+        // Ignore storage write error
+      }
+    }
   } catch {
     // Silent fallback when offline or worker unreachable
   }

@@ -519,6 +519,7 @@ export const ContinuityHubPanel: React.FC<ContinuityHubPanelProps> = ({
 
     const pollTimer = window.setInterval(async () => {
       if (cancelled) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const res = await pollP2pRoom(continuityRoom, currentPeerId);
       if (cancelled || !res) return;
       setPeers(res.peers);
@@ -527,18 +528,35 @@ export const ContinuityHubPanel: React.FC<ContinuityHubPanelProps> = ({
 
     const heartbeatTimer = window.setInterval(() => {
       if (cancelled) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void announceP2pPeer({
         room: continuityRoom,
         peerId: currentPeerId,
         name: deviceName,
         deviceType: deviceProfile.deviceType,
       });
-    }, 18_000);
+    }, 24_000);
+
+    const onVisibilityChange = () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      void announceP2pPeer({
+        room: continuityRoom,
+        peerId: currentPeerId,
+        name: deviceName,
+        deviceType: deviceProfile.deviceType,
+      });
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
 
     return () => {
       cancelled = true;
       window.clearInterval(pollTimer);
       window.clearInterval(heartbeatTimer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       stopLiveCamera();
       closeConnection(true);
       void leaveP2pRoom(continuityRoom, currentPeerId);

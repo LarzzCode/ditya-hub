@@ -5929,6 +5929,173 @@ test('v53: Direct-to-Supabase 24/7 Worker session (/api/finance-worker-auth) nev
   }
 });
 
+test('v53.1: Cloudflare KV write diet skips unchanged finance sync, uptime alerts, shortcut meta, and no-op P2P leave', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-v531-kv-'));
+  try {
+    const workerOut = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: workerOut,
+    });
+    const workerMod = await import(pathToFileURL(workerOut).href);
+
+    const kvMap = new Map();
+    const putKeys = [];
+    const mockKv = {
+      async get(key, type) {
+        if (!kvMap.has(key)) return null;
+        const raw = kvMap.get(key);
+        return type === 'json' ? JSON.parse(raw) : raw;
+      },
+      async put(key, value) {
+        putKeys.push(key);
+        kvMap.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+      },
+      async delete(key) {
+        kvMap.delete(key);
+      },
+    };
+    const env = { DITYA_SYNC_KV: mockKv };
+
+    // 1. finance-daily-sync diff check: 1st = 6 puts, 2nd identical = 0 puts, 3rd (1 tx + bal change) = 2 puts
+    const basePayload = {
+      dateIso: '2026-12-26',
+      totalBalance: 1000000,
+      todayIncome: 0,
+      todayExpense: 10000,
+      transactions: [
+        { id: 't1', type: 'expense', amount: 10000, category: 'Makan', wallet: 'Cash', description: 'Kopi', timeWib: '08:00 WIB' },
+      ],
+      transfers: [],
+      recentDays: [
+        { dateIso: '2026-12-25', transactions: [], transfers: [] },
+        { dateIso: '2026-12-24', transactions: [], transfers: [] },
+        { dateIso: '2026-12-23', transactions: [], transfers: [] },
+      ],
+      subscriptions: [
+        { id: 's1', name: 'IndiHome', amount: 300000, dueDate: 27, categoryId: 5, paymentMethod: 'BCA', isPaid: false },
+      ],
+    };
+
+    const sync1 = await (
+      await workerMod.handleFinanceDailySyncRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-daily-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(basePayload),
+        }),
+        env
+      )
+    ).json();
+    assert.equal(sync1.kvWrites, 6);
+
+    putKeys.length = 0;
+    const sync2 = await (
+      await workerMod.handleFinanceDailySyncRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-daily-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(basePayload),
+        }),
+        env
+      )
+    ).json();
+    assert.equal(sync2.kvWrites, 0);
+    assert.equal(putKeys.length, 0);
+
+    putKeys.length = 0;
+    const updatedPayload = {
+      ...basePayload,
+      totalBalance: 985000,
+      todayExpense: 25000,
+      transactions: [
+        ...basePayload.transactions,
+        { id: 't2', type: 'expense', amount: 15000, category: 'Makan', wallet: 'Cash', description: 'Roti', timeWib: '09:00 WIB' },
+      ],
+    };
+    const sync3 = await (
+      await workerMod.handleFinanceDailySyncRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/finance-daily-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updatedPayload),
+        }),
+        env
+      )
+    ).json();
+    assert.equal(sync3.kvWrites, 2);
+    assert.equal(putKeys.length, 2);
+
+    // 2. runUptimeChecks skips UPTIME_ALERTS_KV_KEY write when alert states are unchanged
+    let siteStatus = 200;
+    const mockUptimeFetch = async () => new Response('ok', { status: siteStatus });
+    putKeys.length = 0;
+    await workerMod.runUptimeChecks(env, { sendAlerts: false }, mockUptimeFetch);
+    assert.equal(putKeys.length, 2); // Initial seed of history + alerts
+
+    putKeys.length = 0;
+    await workerMod.runUptimeChecks(env, { sendAlerts: false }, mockUptimeFetch);
+    assert.equal(putKeys.length, 1); // Only history updated, alerts untouched
+
+    siteStatus = 500;
+    putKeys.length = 0;
+    await workerMod.runUptimeChecks(env, { sendAlerts: false }, mockUptimeFetch);
+    assert.equal(putKeys.length, 2); // Status flipped down -> alerts updated immediately
+
+    // 3. Shortcut metadata write throttled within 30m for identical action, immediate on action change
+    const scRes = await workerMod.handleShortcutConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut-config', { method: 'POST' }),
+      env
+    );
+    const { token } = await scRes.json();
+    const t0 = Date.UTC(2026, 11, 26, 1, 0, 0);
+
+    putKeys.length = 0;
+    await workerMod.handleShortcutBridgeRequest(
+      new Request(`https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=sholat&token=${token}`),
+      env,
+      { nowMs: t0, fetchImpl: mockUptimeFetch }
+    );
+    assert.equal(putKeys.filter((k) => k === 'ditya_shortcut_bridge_v1').length, 1);
+
+    putKeys.length = 0;
+    await workerMod.handleShortcutBridgeRequest(
+      new Request(`https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=sholat&token=${token}`),
+      env,
+      { nowMs: t0 + 60_000, fetchImpl: mockUptimeFetch }
+    );
+    assert.equal(putKeys.filter((k) => k === 'ditya_shortcut_bridge_v1').length, 0);
+
+    putKeys.length = 0;
+    await workerMod.handleShortcutBridgeRequest(
+      new Request(`https://ditya-hub.wahidityagilar6.workers.dev/api/shortcut?action=shift&token=${token}`),
+      env,
+      { nowMs: t0 + 65_000, fetchImpl: async () => new Response('{}', { status: 404 }) }
+    );
+    assert.equal(putKeys.filter((k) => k === 'ditya_shortcut_bridge_v1').length, 1);
+
+    // 4. P2P leave for absent peer performs 0 KV puts
+    putKeys.length = 0;
+    const leaveRes = await workerMod.handleP2pSignalRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/p2p-signal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'leave', room: 'TESTROOM', peerId: 'ghost-peer' }),
+      }),
+      env
+    );
+    assert.equal(leaveRes.status, 200);
+    assert.equal(putKeys.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 
 
 

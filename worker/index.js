@@ -1900,12 +1900,31 @@ export async function handleFinanceDailySyncRequest(request, env) {
         ? Math.round(Number(body.totalBalance))
         : null;
 
+    const isFinanceDaySnapshotEquivalent = (prev, next) => {
+      if (!prev || !next) return false;
+      return (
+        prev.dateIso === next.dateIso &&
+        prev.totalIncome === next.totalIncome &&
+        prev.totalExpense === next.totalExpense &&
+        prev.netFlow === next.netFlow &&
+        prev.totalBalance === next.totalBalance &&
+        JSON.stringify(prev.items || []) === JSON.stringify(next.items || []) &&
+        JSON.stringify(prev.transfers || []) === JSON.stringify(next.transfers || [])
+      );
+    };
+
     const snapshot = buildNormalizedSnapshot(body, dateIso, primaryBalance);
     let syncedDays = 1;
+    let kvWrites = 0;
 
-    await env.DITYA_SYNC_KV.put(`${FINANCE_DAILY_KV_PREFIX}${snapshot.dateIso}`, JSON.stringify(snapshot), {
-      expirationTtl: 7 * 86400,
-    });
+    const todayKey = `${FINANCE_DAILY_KV_PREFIX}${snapshot.dateIso}`;
+    const existingToday = await env.DITYA_SYNC_KV.get(todayKey, 'json').catch(() => null);
+    if (!isFinanceDaySnapshotEquivalent(existingToday, snapshot)) {
+      await env.DITYA_SYNC_KV.put(todayKey, JSON.stringify(snapshot), {
+        expirationTtl: 7 * 86400,
+      });
+      kvWrites += 1;
+    }
 
     if (Array.isArray(body?.recentDays)) {
       const seenDates = new Set([snapshot.dateIso]);
@@ -1917,19 +1936,32 @@ export async function handleFinanceDailySyncRequest(request, env) {
         if (!dayIso || seenDates.has(dayIso)) continue;
         seenDates.add(dayIso);
         const daySnap = buildNormalizedSnapshot(dayEntry, dayIso, null);
-        await env.DITYA_SYNC_KV.put(`${FINANCE_DAILY_KV_PREFIX}${dayIso}`, JSON.stringify(daySnap), {
-          expirationTtl: 7 * 86400,
-        });
+        const dayKey = `${FINANCE_DAILY_KV_PREFIX}${dayIso}`;
+        const existingDay = await env.DITYA_SYNC_KV.get(dayKey, 'json').catch(() => null);
+        if (!isFinanceDaySnapshotEquivalent(existingDay, daySnap)) {
+          await env.DITYA_SYNC_KV.put(dayKey, JSON.stringify(daySnap), {
+            expirationTtl: 7 * 86400,
+          });
+          kvWrites += 1;
+        }
         syncedDays += 1;
       }
     }
 
     if (primaryBalance !== null) {
-      await env.DITYA_SYNC_KV.put(
-        FINANCE_DAILY_LATEST_BAL_KV_KEY,
-        JSON.stringify({ totalBalance: primaryBalance, dateIso: snapshot.dateIso, updatedAt: snapshot.updatedAt }),
-        { expirationTtl: 30 * 86400 }
-      );
+      const existingBal = await env.DITYA_SYNC_KV.get(FINANCE_DAILY_LATEST_BAL_KV_KEY, 'json').catch(() => null);
+      if (
+        !existingBal ||
+        existingBal.totalBalance !== primaryBalance ||
+        existingBal.dateIso !== snapshot.dateIso
+      ) {
+        await env.DITYA_SYNC_KV.put(
+          FINANCE_DAILY_LATEST_BAL_KV_KEY,
+          JSON.stringify({ totalBalance: primaryBalance, dateIso: snapshot.dateIso, updatedAt: snapshot.updatedAt }),
+          { expirationTtl: 30 * 86400 }
+        );
+        kvWrites += 1;
+      }
     }
 
     let billCount = 0;
@@ -1951,19 +1983,28 @@ export async function handleFinanceDailySyncRequest(request, env) {
           isPaid: Boolean(b.isPaid),
         }));
       billCount = cleanBills.length;
-      await env.DITYA_SYNC_KV.put(
-        FINANCE_BILLS_KV_KEY,
-        JSON.stringify({
-          monthKey: snapshot.dateIso.slice(0, 7),
-          bills: cleanBills,
-          updatedAt: snapshot.updatedAt,
-        }),
-        { expirationTtl: 30 * 86400 }
-      );
+      const monthKey = snapshot.dateIso.slice(0, 7);
+      const existingBills = await env.DITYA_SYNC_KV.get(FINANCE_BILLS_KV_KEY, 'json').catch(() => null);
+      if (
+        !existingBills ||
+        existingBills.monthKey !== monthKey ||
+        JSON.stringify(existingBills.bills || []) !== JSON.stringify(cleanBills)
+      ) {
+        await env.DITYA_SYNC_KV.put(
+          FINANCE_BILLS_KV_KEY,
+          JSON.stringify({
+            monthKey,
+            bills: cleanBills,
+            updatedAt: snapshot.updatedAt,
+          }),
+          { expirationTtl: 30 * 86400 }
+        );
+        kvWrites += 1;
+      }
     }
 
     return jsonResponse(
-      { ok: true, dateIso: snapshot.dateIso, count: snapshot.items.length, transferCount: snapshot.transfers.length, billCount, syncedDays },
+      { ok: true, dateIso: snapshot.dateIso, count: snapshot.items.length, transferCount: snapshot.transfers.length, billCount, syncedDays, kvWrites },
       200,
       request
     );
@@ -3277,14 +3318,22 @@ export async function handleShortcutBridgeRequest(
   }
 
   if (usedKvToken && storedRec && env?.DITYA_SYNC_KV) {
-    await env.DITYA_SYNC_KV.put(
-      SHORTCUT_BRIDGE_KV_KEY,
-      JSON.stringify({
-        ...storedRec,
-        lastUsedAt: new Date(nowMs).toISOString(),
-        lastAction: action,
-      })
-    );
+    const lastUsedMs = storedRec.lastUsedAt ? Date.parse(storedRec.lastUsedAt) : 0;
+    const sameActionRecent =
+      storedRec.lastAction === action &&
+      Number.isFinite(lastUsedMs) &&
+      lastUsedMs > 0 &&
+      Math.abs(nowMs - lastUsedMs) < 30 * 60 * 1000;
+    if (!sameActionRecent) {
+      await env.DITYA_SYNC_KV.put(
+        SHORTCUT_BRIDGE_KV_KEY,
+        JSON.stringify({
+          ...storedRec,
+          lastUsedAt: new Date(nowMs).toISOString(),
+          lastAction: action,
+        })
+      );
+    }
   }
 
   if (format === 'text') {
@@ -5143,6 +5192,7 @@ export async function runUptimeChecks(
   const storedAlerts = await env.DITYA_SYNC_KV.get(UPTIME_ALERTS_KV_KEY, 'json');
   const alertsMap =
     storedAlerts && typeof storedAlerts === 'object' ? { ...storedAlerts } : {};
+  const prevAlertsJson = JSON.stringify(alertsMap);
 
   const results = await Promise.all(
     targets.map((target) => pingUptimeTarget(target, env, fetchImpl))
@@ -5196,7 +5246,10 @@ export async function runUptimeChecks(
 
   const checkedAt = new Date(nowMs).toISOString();
   await env.DITYA_SYNC_KV.put(UPTIME_HISTORY_KV_KEY, JSON.stringify(historyMap));
-  await env.DITYA_SYNC_KV.put(UPTIME_ALERTS_KV_KEY, JSON.stringify(alertsMap));
+  const nextAlertsJson = JSON.stringify(alertsMap);
+  if (nextAlertsJson !== prevAlertsJson) {
+    await env.DITYA_SYNC_KV.put(UPTIME_ALERTS_KV_KEY, nextAlertsJson);
+  }
 
   return {
     checkedAt,
@@ -6170,11 +6223,13 @@ export async function handleP2pSignalRequest(request, env, nowMs = Date.now()) {
       }
       const nextPeers = state.peers.filter((p) => p.id !== peerId);
       const nextSignals = state.signals.filter((s) => s.from !== peerId && s.to !== peerId);
-      await env.DITYA_SYNC_KV.put(
-        kvKey,
-        JSON.stringify({ peers: nextPeers, signals: nextSignals }),
-        { expirationTtl: 120 }
-      );
+      if (nextPeers.length !== state.peers.length || nextSignals.length !== state.signals.length) {
+        await env.DITYA_SYNC_KV.put(
+          kvKey,
+          JSON.stringify({ peers: nextPeers, signals: nextSignals }),
+          { expirationTtl: 120 }
+        );
+      }
       return jsonResponse({ ok: true }, 200, request);
     }
 
@@ -8478,10 +8533,19 @@ export default {
   },
   async scheduled(event, env, ctx) {
     const ts = event?.scheduledTime || Date.now();
+    const shouldCheckUptime = async () => {
+      if (new Date(ts).getUTCMinutes() < 15) return true;
+      if (!env?.DITYA_SYNC_KV) return false;
+      const alerts = await env.DITYA_SYNC_KV.get(UPTIME_ALERTS_KV_KEY, 'json').catch(() => null);
+      if (!alerts || typeof alerts !== 'object') return false;
+      return Object.values(alerts).some((entry) => Boolean(entry?.isDown));
+    };
     ctx.waitUntil(
       Promise.allSettled([
         runScheduledTelegramChecks(env, ts),
-        runUptimeChecks(env, { sendAlerts: true }),
+        shouldCheckUptime().then((runIt) =>
+          runIt ? runUptimeChecks(env, { sendAlerts: true }) : null
+        ),
       ])
     );
   },
