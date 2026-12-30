@@ -50,6 +50,8 @@ function compactShiftCodeLabel(code: ShiftCode): string {
   if (code === 'OFF') return 'OFF';
   if (code === 'MID') return 'MID';
   if (code === 'BACKUP') return 'BKP';
+  if (code === 'NON') return 'NON';
+  if (code === '5JK') return '5JK';
   return '-';
 }
 

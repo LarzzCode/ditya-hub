@@ -63,7 +63,7 @@ function getBadgeClassForShift(code: ShiftCode): string {
   if (code === '2') return 'badge-indigo';
   if (code === '3') return 'badge-violet';
   if (code === 'OFF') return 'badge-emerald';
-  if (code === 'MID' || code === 'BACKUP') return 'badge-amber';
+  if (code === 'MID' || code === 'BACKUP' || code === 'NON' || code === '5JK') return 'badge-amber';
   return 'badge-neutral';
 }
 
@@ -911,7 +911,7 @@ export const PublicWarehousePortal: React.FC = () => {
                   { id: '3' as PublicShiftFilter, label: `Shift 3 (${headcounts.s3})` },
                   { id: 'OFF' as PublicShiftFilter, label: `Libur OFF (${headcounts.off})` },
                   ...(headcounts.mid > 0
-                    ? [{ id: 'MID' as PublicShiftFilter, label: `MID / BKP (${headcounts.mid})` }]
+                    ? [{ id: 'MID' as PublicShiftFilter, label: `Non-Shift / MID (${headcounts.mid})` }]
                     : []),
                 ] as const
               ).map((pill) => (

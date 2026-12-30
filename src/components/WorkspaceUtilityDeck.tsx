@@ -73,6 +73,9 @@ function shortShiftLabel(code: ShiftCode): string {
   if (code === '2') return 'S2';
   if (code === '3') return 'S3';
   if (code === 'MID') return 'MID';
+  if (code === 'BACKUP') return 'BKP';
+  if (code === 'NON') return 'NON';
+  if (code === '5JK') return '5JK';
   return 'OFF';
 }
 
@@ -80,7 +83,7 @@ function shiftToneAttr(code: ShiftCode): string {
   if (code === '1') return 's1';
   if (code === '2') return 's2';
   if (code === '3') return 's3';
-  if (code === 'MID') return 'mid';
+  if (code === 'MID' || code === 'BACKUP' || code === 'NON' || code === '5JK') return 'mid';
   return 'off';
 }
 

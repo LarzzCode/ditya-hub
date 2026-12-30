@@ -45,7 +45,7 @@ const FINANCE_BILLS_KV_KEY = 'ditya_finance_bills_v1';
 const SHORTCUT_BRIDGE_KV_KEY = 'ditya_shortcut_bridge_v1';
 const MAX_FINANCE_PENDING_QUEUE = 30;
 const PUBLIC_ROSTER_KV_KEY = 'ditya_public_roster_v1';
-const VALID_PUBLIC_SHIFT_CODES = new Set(['1', '2', '3', 'OFF', 'MID', 'BACKUP', '']);
+const VALID_PUBLIC_SHIFT_CODES = new Set(['1', '2', '3', 'OFF', 'MID', 'BACKUP', 'NON', '5JK', '']);
 const VALID_PUBLIC_WAREHOUSES = new Set(['WH-A', 'WH-CE', 'All']);
 const VALID_PUBLIC_ROLE_GROUPS = new Set(['Manajemen', 'Admin WH', 'Checker', 'Picker', 'Operator']);
 const HOME_LAYOUT_KV_KEY = 'ditya_home_layout_v1';
@@ -5655,9 +5655,13 @@ export function sanitizePublicRosterPayload(raw) {
             ? '2'
             : candidate === 'S3' || candidate === 'SHIFT 3'
               ? '3'
-              : candidate === 'LIBUR' || candidate === 'L'
+              : candidate === 'LIBUR' || candidate === 'L' || candidate === 'CT' || candidate === 'CUTI'
                 ? 'OFF'
-                : candidate;
+                : candidate === 'NON SHIFT' || candidate === 'NS' || candidate === 'REGULER'
+                  ? 'NON'
+                  : candidate === 'SJK' || candidate === '5 JAM'
+                    ? '5JK'
+                    : candidate;
       if (VALID_PUBLIC_SHIFT_CODES.has(normalized) && normalized) {
         shifts[iso] = normalized;
       }

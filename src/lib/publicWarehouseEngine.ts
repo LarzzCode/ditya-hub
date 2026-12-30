@@ -196,7 +196,7 @@ export function computeDailyShiftHeadcounts(
     else if (code === '2') counts.s2 += 1;
     else if (code === '3') counts.s3 += 1;
     else if (code === 'OFF') counts.off += 1;
-    else if (code === 'MID' || code === 'BACKUP') counts.mid += 1;
+    else if (code === 'MID' || code === 'BACKUP' || code === 'NON' || code === '5JK') counts.mid += 1;
   }
 
   return counts;
@@ -206,10 +206,12 @@ const SHIFT_SORT_WEIGHT: Record<string, number> = {
   '1': 1,
   '2': 2,
   '3': 3,
-  MID: 4,
-  BACKUP: 5,
-  OFF: 6,
-  '': 7,
+  NON: 4,
+  '5JK': 5,
+  MID: 6,
+  BACKUP: 7,
+  OFF: 8,
+  '': 9,
 };
 
 export function filterPublicPersonnel(
@@ -239,7 +241,7 @@ export function filterPublicPersonnel(
     const code = resolvePublicPersonShift(person, opts.dateIso);
     if (shiftFilter !== 'ALL') {
       if (shiftFilter === 'MID') {
-        if (code !== 'MID' && code !== 'BACKUP') continue;
+        if (code !== 'MID' && code !== 'BACKUP' && code !== 'NON' && code !== '5JK') continue;
       } else if (code !== shiftFilter) {
         continue;
       }
@@ -481,7 +483,7 @@ export function buildPersonSpotlightModel(
     } else if (code === '3') {
       periodStats.s3 += 1;
       periodStats.workDays += 1;
-    } else if (code === 'MID' || code === 'BACKUP') {
+    } else if (code === 'MID' || code === 'BACKUP' || code === 'NON' || code === '5JK') {
       periodStats.mid += 1;
       periodStats.workDays += 1;
     } else if (code === 'OFF') {
@@ -542,12 +544,12 @@ function publicBadgeColorsForShift(code: ShiftCode): {
   if (code === 'OFF') {
     return { bg: '#064E3B', border: '#34D399', text: '#A7F3D0', label: 'OFF' };
   }
-  if (code === 'MID' || code === 'BACKUP') {
+  if (code === 'MID' || code === 'BACKUP' || code === 'NON' || code === '5JK') {
     return {
       bg: '#451A03',
       border: '#FBBF24',
       text: '#FDE68A',
-      label: code === 'MID' ? 'MID' : 'BKP',
+      label: code === 'MID' ? 'MID' : code === 'BACKUP' ? 'BKP' : code,
     };
   }
   return { bg: '#1A2440', border: '#5D74A8', text: '#F4F6FF', label: code || '-' };

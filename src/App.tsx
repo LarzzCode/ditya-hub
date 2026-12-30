@@ -282,7 +282,7 @@ function shiftBadgeClass(code: ShiftCode): string {
   if (code === '1' || code === '2') return 'badge-cobalt';
   if (code === '3') return 'badge-violet';
   if (code === 'OFF') return 'badge-emerald';
-  if (code === 'MID' || code === 'BACKUP') return 'badge-amber';
+  if (code === 'MID' || code === 'BACKUP' || code === 'NON' || code === '5JK') return 'badge-amber';
   return 'badge-neutral';
 }
 
@@ -1630,7 +1630,7 @@ export const App: React.FC = () => {
       if (c === '1') counts['1'] += 1;
       else if (c === '2') counts['2'] += 1;
       else if (c === '3') counts['3'] += 1;
-      else if (c === 'MID' || c === 'BACKUP') counts.MID_BACKUP += 1;
+      else if (c === 'MID' || c === 'BACKUP' || c === 'NON' || c === '5JK') counts.MID_BACKUP += 1;
       else if (c === 'OFF') counts.OFF += 1;
     }
     return counts;
@@ -1657,7 +1657,15 @@ export const App: React.FC = () => {
       if (rosterTab === '1' && code !== '1') return false;
       if (rosterTab === '2' && code !== '2') return false;
       if (rosterTab === '3' && code !== '3') return false;
-      if (rosterTab === 'MID_BACKUP' && code !== 'MID' && code !== 'BACKUP') return false;
+      if (
+        rosterTab === 'MID_BACKUP' &&
+        code !== 'MID' &&
+        code !== 'BACKUP' &&
+        code !== 'NON' &&
+        code !== '5JK'
+      ) {
+        return false;
+      }
       if (rosterTab === 'OFF' && code !== 'OFF') return false;
 
       if (warehouseFilter !== 'ALL_WH' && p.warehouse !== warehouseFilter) return false;
@@ -3879,7 +3887,7 @@ export const App: React.FC = () => {
                           { id: '1', label: `Shift 1 (06-14)`, count: shiftCountsOnDate['1'] },
                           { id: '2', label: `Shift 2 (14-22)`, count: shiftCountsOnDate['2'] },
                           { id: '3', label: `Shift 3 (22-06)`, count: shiftCountsOnDate['3'] },
-                          { id: 'MID_BACKUP', label: `MID & Backup`, count: shiftCountsOnDate.MID_BACKUP },
+                          { id: 'MID_BACKUP', label: `Non-Shift & MID`, count: shiftCountsOnDate.MID_BACKUP },
                           { id: 'OFF', label: `Sedang OFF`, count: shiftCountsOnDate.OFF },
                           { id: 'ALL', label: `Semua`, count: shiftCountsOnDate.ALL },
                         ] as Array<{ id: RosterTabFilter; label: string; count: number }>

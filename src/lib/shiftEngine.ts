@@ -1,4 +1,4 @@
-export type ShiftCode = '1' | '2' | '3' | 'OFF' | 'MID' | 'BACKUP' | '';
+export type ShiftCode = '1' | '2' | '3' | 'OFF' | 'MID' | 'BACKUP' | 'NON' | '5JK' | '';
 
 export interface PersonSchedule {
   id: string;
@@ -153,6 +153,8 @@ export function normalizeShiftCode(raw: string | undefined | null): ShiftCode {
   if (cleaned === 'OFF' || cleaned === 'LIBUR' || cleaned === 'L' || cleaned === 'CT' || cleaned === 'CUTI') return 'OFF';
   if (cleaned === 'MID' || cleaned === 'MIDDLE') return 'MID';
   if (cleaned === 'BACKUP' || cleaned === 'BKP') return 'BACKUP';
+  if (cleaned === 'NON' || cleaned === 'NON SHIFT' || cleaned === 'NS' || cleaned === 'REGULER') return 'NON';
+  if (cleaned === '5JK' || cleaned === 'SJK' || cleaned === '5 JAM') return '5JK';
   return '';
 }
 
@@ -215,6 +217,26 @@ export function getShiftMeta(code: ShiftCode): ShiftMeta {
         shortLabel: 'BKP',
         title: 'Siaga Backup',
         hours: 'Cadangan operasional',
+        departTime: null,
+        arriveHomeTime: null,
+        tone: 'amber',
+      };
+    case 'NON':
+      return {
+        code: 'NON',
+        shortLabel: 'NON',
+        title: 'Non-Shift Reguler',
+        hours: '08:00 - 16:00 WIB',
+        departTime: null,
+        arriveHomeTime: null,
+        tone: 'amber',
+      };
+    case '5JK':
+      return {
+        code: '5JK',
+        shortLabel: '5JK',
+        title: 'Non-Shift 5 Jam Kerja',
+        hours: '08:00 - 13:00 WIB',
         departTime: null,
         arriveHomeTime: null,
         tone: 'amber',

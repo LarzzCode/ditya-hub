@@ -22,7 +22,7 @@ function shiftBadgeClass(code: ShiftCode): string {
   if (code === '1' || code === '2') return 'badge-cobalt';
   if (code === '3') return 'badge-violet';
   if (code === 'OFF') return 'badge-emerald';
-  if (code === 'MID' || code === 'BACKUP') return 'badge-amber';
+  if (code === 'MID' || code === 'BACKUP' || code === 'NON' || code === '5JK') return 'badge-amber';
   return 'badge-neutral';
 }
 

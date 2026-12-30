@@ -6,19 +6,23 @@ import path from 'node:path';
 const root = process.cwd();
 const csvFile = fs.readFileSync(path.join(root, 'src/data/defaultScheduleCsv.ts'), 'utf8');
 
-test('Default schedule CSV embeds all 119 active warehouse personnel and Dec 2026 updates', () => {
-  assert.ok(csvFile.includes('42,Admin WH,Gilar Wahiditya Eka Putra'));
-  assert.ok(csvFile.includes('76,Supervisor,Daniel Fernanda'));
+test('Default schedule CSV embeds all 65 active warehouse personnel and Jan 2027 updates', () => {
+  assert.ok(csvFile.includes('39,Admin WH,Gilar Wahiditya Eka Putra'));
+  assert.ok(csvFile.includes('55,Supervisor,Daniel F Hutauruk'));
   assert.ok(csvFile.includes('3,Admin WH,Erlan,Existing (ex Nabati),Linc Contract,WH-A,Group A'));
-  assert.ok(csvFile.includes('29,Checker,Doni Muhamad Fatah,Existing (ex Nabati),OS - Indopsiko,WH-A,Group B'));
-  assert.ok(csvFile.includes('123,Oparator PM,PM9'));
+  assert.ok(csvFile.includes('27,Picker,Doni Muhamad Fatah,Existing (ex Nabati),OS - Indopsiko,WH-CE,Group B'));
+  assert.ok(csvFile.includes('53,Picker,Hendrik Herdiana,External (new hiring),OS - Indopsiko,WH-CE,Group C'));
+  assert.ok(csvFile.includes('60,Checker,Ade Suhada'));
+  assert.ok(csvFile.includes('64,Picker,Aris Yuniardi'));
+  assert.ok(csvFile.includes('41,Checker,Egi,LINC JKT,JKT,WH-A,NON SHIFT'));
 
-  const rows = csvFile
-    .split('DEFAULT_SCHEDULE_CSV = `')[1]
-    .split('`;')[0]
-    .trim()
-    .split(/\r?\n/);
-  assert.equal(rows.length, 120); // 1 header + 119 active personnel (4 VACANT excluded)
+  const defaultCsv = csvFile.split('DEFAULT_SCHEDULE_CSV = `')[1].split('`;')[0].trim();
+  const workerRosterFile = fs.readFileSync(path.join(root, 'worker/rosterData.js'), 'utf8');
+  const workerCsv = workerRosterFile.split('ROSTER_CSV = `')[1].split('`;')[0].trim();
+  assert.equal(defaultCsv, workerCsv, 'DEFAULT_SCHEDULE_CSV and worker/rosterData.js ROSTER_CSV must match exactly');
+
+  const rows = defaultCsv.split(/\r?\n/);
+  assert.equal(rows.length, 66); // 1 header + 65 active personnel (5 VACANT excluded)
   for (const r of rows) {
     assert.equal(r.split(',').length, 40, `Column count mismatch on row: ${r.slice(0, 40)}`);
   }
@@ -28,30 +32,51 @@ test('Default schedule CSV embeds all 119 active warehouse personnel and Dec 202
   const byName = (name) => rows.find((l) => l.includes(`,${name},`)).split(',');
 
   const gilar = byName('Gilar Wahiditya Eka Putra');
-  assert.equal(gilar[colOf('2026-12-03')], 'OFF');
-  assert.equal(gilar[colOf('2026-12-04')], '2');
-  assert.equal(gilar[colOf('2026-12-25')], '3');
+  assert.equal(gilar[colOf('2026-12-30')], '2');
+  assert.equal(gilar[colOf('2026-12-31')], '2');
+  assert.equal(gilar[colOf('2027-01-01')], 'OFF');
+  assert.equal(gilar[colOf('2027-01-02')], '2');
+  assert.equal(gilar[colOf('2027-01-03')], 'OFF');
+  assert.equal(gilar[colOf('2027-01-05')], '1');
+  assert.equal(gilar[colOf('2027-01-13')], '3');
+  assert.equal(gilar[colOf('2027-01-21')], '2');
+  assert.equal(gilar[colOf('2027-01-29')], '1');
+  assert.equal(gilar[colOf('2027-01-31')], '1');
 
   const erlan = byName('Erlan');
-  assert.equal(erlan[colOf('2026-12-25')], '1');
+  assert.equal(erlan[colOf('2027-01-01')], 'OFF');
+  assert.equal(erlan[colOf('2027-01-02')], '3');
+  assert.equal(erlan[colOf('2027-01-09')], '2');
+  assert.equal(erlan[colOf('2027-01-17')], '1');
 
   const yoga = byName('Yoga Saefulloh Immamudin');
-  assert.equal(yoga[colOf('2026-12-05')], 'OFF');
-  assert.equal(yoga[colOf('2026-12-25')], '2');
+  assert.equal(yoga[colOf('2026-12-31')], '1');
+  assert.equal(yoga[colOf('2027-01-01')], 'OFF');
+  assert.equal(yoga[colOf('2027-01-02')], '1');
+  assert.equal(yoga[colOf('2027-01-07')], '3');
+  assert.equal(yoga[colOf('2027-01-31')], '3');
 
-  const daniel = byName('Daniel Fernanda');
-  assert.equal(daniel[colOf('2026-12-04')], '3');
-  assert.equal(daniel[colOf('2026-12-06')], 'CT');
+  const daniel = byName('Daniel F Hutauruk');
+  assert.equal(daniel[colOf('2026-12-31')], '3');
+  assert.equal(daniel[colOf('2027-01-01')], 'OFF');
+  assert.equal(daniel[colOf('2027-01-03')], '2');
+  assert.equal(daniel[colOf('2027-01-11')], '1');
 
-  const hendrik = byName('Hendrik Herdiana');
-  assert.equal(hendrik[5], 'WH-A');
+  const egi = byName('Egi');
+  assert.equal(egi[colOf('2027-01-01')], 'NON');
+  assert.equal(egi[colOf('2027-01-02')], '5JK');
+  assert.equal(egi[colOf('2027-01-03')], 'OFF');
 
-  const deAkbar = byName('De Akbar Nurdiansyah');
-  assert.equal(deAkbar[colOf('2026-12-21')], '3');
-  assert.equal(deAkbar[colOf('2026-12-31')], '2');
+  const ilyas = byName('M. Ilyas');
+  assert.equal(ilyas[colOf('2027-01-02')], 'OFF');
+  assert.equal(ilyas[colOf('2027-01-16')], '5JK');
+  assert.equal(ilyas[colOf('2027-01-17')], 'OFF');
+  assert.equal(ilyas[colOf('2027-01-19')], 'OFF');
 
-  const reka = byName('Reka');
-  assert.equal(reka[colOf('2026-12-06')], '2');
+  const latif = byName('Abdul Latif');
+  assert.equal(latif[colOf('2027-01-11')], 'OFF');
+  assert.equal(latif[colOf('2027-01-16')], 'NON');
+  assert.equal(latif[colOf('2027-01-18')], 'OFF');
 });
 
 test('Codebase and UI copy contain zero em dashes per R-02', () => {
@@ -1016,6 +1041,25 @@ test('Telegram 30-min scheduler rules fire exact notifications across OFF, S1, S
   );
   assert.equal(rosterMod.resolveOwnerShiftFromRosterOrCycle('2026-12-11'), 'OFF');
   assert.equal(rosterMod.resolveOwnerShiftFromRosterOrCycle('2026-12-12'), '1');
+
+  assert.equal(rosterMod.resolveOwnerShiftFromRosterOrCycle('2027-01-01'), 'OFF');
+  assert.equal(rosterMod.resolveOwnerShiftFromRosterOrCycle('2027-01-02'), '2');
+  assert.equal(rosterMod.resolveOwnerShiftFromRosterOrCycle('2027-01-05'), '1');
+  assert.equal(rosterMod.resolveOwnerShiftFromRosterOrCycle('2027-01-13'), '3');
+
+  const teamJan2 = rosterMod.findTeammatesForShift('2027-01-02', '2');
+  assert.equal(teamJan2.fromDataset, true);
+  assert.ok(teamJan2.groupCTeammates.some((n) => n.includes('Ajeng Putri Wulan Guritno')));
+  assert.equal(teamJan2.groupCTeammates.some((n) => n.includes('Gilar Wahiditya Eka Putra')), false);
+  assert.equal(teamJan2.groupCTeammates.some((n) => n.includes('Egi')), false);
+  assert.equal(teamJan2.groupCTeammates.some((n) => n.includes('Hendrik Herdiana')), false);
+
+  const egiMatches = rosterMod.searchPersonnelRoster('Egi', ['2027-01-01', '2027-01-02', '2027-01-03']);
+  assert.ok(egiMatches.length >= 1);
+  assert.equal(egiMatches[0].name, 'Egi');
+  assert.equal(egiMatches[0].shifts['2027-01-01'], 'NON');
+  assert.equal(egiMatches[0].shifts['2027-01-02'], '5JK');
+  assert.equal(egiMatches[0].shifts['2027-01-03'], 'OFF');
 
   const typesAt = (params) =>
     workerMod.determineDueTelegramNotifications(params).map((d) => d.type);
@@ -2078,16 +2122,32 @@ test('shiftCalendar builds Monday-first monthly grid, 2027 projection, summary, 
     assert.equal(jan2027.cells.length, 35);
     assert.equal(jan2027.cells[0].isoDate, '2026-12-28'); // Monday
     assert.equal(jan2027.cells[0].inCurrentMonth, false);
+    const cell01 = jan2027.cells.find((c) => c.isoDate === '2027-01-01');
+    assert.ok(cell01);
+    assert.equal(cell01.shiftCode, 'OFF');
+    assert.equal(cell01.isProjected, false);
     const cell15 = jan2027.cells.find((c) => c.isoDate === '2027-01-15');
     assert.ok(cell15);
     assert.equal(cell15.isSelected, true);
-    assert.equal(cell15.isProjected, true);
+    assert.equal(cell15.isProjected, false);
     assert.equal(cell15.agendas.length, 1);
     assert.equal(
       jan2027.summary.s1Days + jan2027.summary.s2Days + jan2027.summary.s3Days + jan2027.summary.offDays,
       31
     );
     assert.equal(jan2027.summary.agendaCount, 1);
+
+    const feb2027 = calMod.buildMonthCalendarGrid({
+      year: 2027,
+      month: 2,
+      dataset,
+      todayIso: '2026-12-13',
+      selectedIso: '2027-02-15',
+      agendas: [],
+    });
+    const febCell15 = feb2027.cells.find((c) => c.isoDate === '2027-02-15');
+    assert.ok(febCell15);
+    assert.equal(febCell15.isProjected, true);
 
     const nextAg = calMod.findNextUpcomingAgenda(
       [
@@ -2098,7 +2158,7 @@ test('shiftCalendar builds Monday-first monthly grid, 2027 projection, summary, 
     );
     assert.equal(nextAg.id, 'next');
 
-    const { colleagues, totalCount } = calMod.pickTodayShiftColleagues(dataset, '2026-12-13', '1');
+    const { colleagues, totalCount } = calMod.pickTodayShiftColleagues(dataset, '2027-01-05', '1');
     assert.ok(totalCount > 10);
     assert.equal(colleagues.length, 4);
     assert.equal(colleagues.some((c) => c.name.includes('Gilar')), false);
@@ -2907,18 +2967,36 @@ test('Public Warehouse Portal engine and route isolation protect private modules
     assert.equal(s3AfterMidnight.activeShift, '3');
     assert.equal(s3AfterMidnight.usesPreviousCalendarDateForNightShift, true);
 
-    // Parse full 119-person schedule and verify headcounts, filter, matrix, and spotlight
-    const ds = parser.parseDelimitedSchedule(csvMod.DEFAULT_SCHEDULE_CSV, csvMod.DEFAULT_SCHEDULE_LABEL);
-    assert.equal(ds.people.length, 119);
+    const shiftMod = await import(pathToFileURL(path.join(tmpDir, 'shiftEngine.mjs')).href);
+    assert.equal(shiftMod.normalizeShiftCode('NON'), 'NON');
+    assert.equal(shiftMod.normalizeShiftCode('5JK'), '5JK');
+    assert.equal(shiftMod.normalizeShiftCode('SJK'), '5JK');
 
-    const counts = engine.computeDailyShiftHeadcounts(ds, '2026-12-04', 'SEMUA');
-    assert.equal(counts.total, 119);
-    assert.equal(counts.s1 + counts.s2 + counts.s3 + counts.off + counts.mid, 119);
+    // Parse full 65-person schedule and verify headcounts, filter, matrix, and spotlight
+    const ds = parser.parseDelimitedSchedule(csvMod.DEFAULT_SCHEDULE_CSV, csvMod.DEFAULT_SCHEDULE_LABEL);
+    assert.equal(ds.people.length, 65);
+
+    const countsJan1 = engine.computeDailyShiftHeadcounts(ds, '2027-01-01', 'SEMUA');
+    assert.equal(countsJan1.total, 65);
+    assert.equal(countsJan1.off, 59);
+    assert.equal(countsJan1.mid, 6);
+    assert.equal(countsJan1.s1, 0);
+    assert.equal(countsJan1.s2, 0);
+    assert.equal(countsJan1.s3, 0);
+
+    const countsJan2 = engine.computeDailyShiftHeadcounts(ds, '2027-01-02', 'SEMUA');
+    assert.equal(countsJan2.total, 65);
+    assert.equal(countsJan2.s1 + countsJan2.s2 + countsJan2.s3 + countsJan2.off + countsJan2.mid, 65);
+    assert.equal(countsJan2.s1, 15);
+    assert.equal(countsJan2.s2, 15);
+    assert.equal(countsJan2.s3, 15);
+    assert.equal(countsJan2.off, 16);
+    assert.equal(countsJan2.mid, 4);
 
     const erlan = ds.people.find((p) => p.name === 'Erlan');
     assert.ok(erlan);
     const filtered = engine.filterPublicPersonnel(ds, {
-      dateIso: '2026-12-04',
+      dateIso: '2027-01-02',
       warehouseTab: 'WH-A',
       groupFilter: 'Group A',
       pinnedPersonId: erlan.id,
@@ -2927,25 +3005,25 @@ test('Public Warehouse Portal engine and route isolation protect private modules
     assert.equal(filtered[0].person.id, erlan.id);
     assert.equal(filtered[0].isPinned, true);
 
-    const matrix = engine.buildWarehouseGroupMatrix(ds, '2026-12-04', 10);
+    const matrix = engine.buildWarehouseGroupMatrix(ds, '2027-01-01', 10);
     assert.equal(matrix.dates.length, 10);
     assert.equal(matrix.whA.length, 4);
     assert.equal(matrix.whCe.length, 4);
     assert.equal(matrix.whA[0].group, 'Group A');
     assert.equal(matrix.whCe[0].group, 'Group A');
 
-    const spotlight = engine.buildPersonSpotlightModel(ds, erlan, '2026-12-04');
+    const spotlight = engine.buildPersonSpotlightModel(ds, erlan, '2027-01-02');
     assert.equal(spotlight.sevenDayStrip.length, 7);
-    assert.equal(spotlight.todayCode, '1');
-    assert.equal(spotlight.nextOffIso, '2026-12-06');
-    assert.equal(spotlight.daysUntilOff, 2);
+    assert.equal(spotlight.todayCode, '3');
+    assert.equal(spotlight.nextOffIso, '2027-01-07');
+    assert.equal(spotlight.daysUntilOff, 5);
 
-    const groupSummaryDec25 = engine.buildDailyGroupSummary(ds, '2026-12-25');
-    assert.equal(groupSummaryDec25.length, 4);
-    assert.equal(groupSummaryDec25.find((g) => g.group === 'Group A')?.todayCode, '1');
-    assert.equal(groupSummaryDec25.find((g) => g.group === 'Group B')?.todayCode, '2');
-    assert.equal(groupSummaryDec25.find((g) => g.group === 'Group C')?.todayCode, '3');
-    assert.equal(groupSummaryDec25.find((g) => g.group === 'Group D')?.todayCode, 'OFF');
+    const groupSummaryJan2 = engine.buildDailyGroupSummary(ds, '2027-01-02');
+    assert.equal(groupSummaryJan2.length, 4);
+    assert.equal(groupSummaryJan2.find((g) => g.group === 'Group A')?.todayCode, '3');
+    assert.equal(groupSummaryJan2.find((g) => g.group === 'Group B')?.todayCode, '1');
+    assert.equal(groupSummaryJan2.find((g) => g.group === 'Group C')?.todayCode, '2');
+    assert.equal(groupSummaryJan2.find((g) => g.group === 'Group D')?.todayCode, 'OFF');
 
     // Static isolation checks: /jadwal-wh is universal, shows creator credit & portfolio, never leaks private modules, and R-10 <= 2
     const mainSrc = fs.readFileSync(path.join(root, 'src/main.tsx'), 'utf8');

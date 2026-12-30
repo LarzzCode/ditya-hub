@@ -161,8 +161,9 @@ function badgeColorsForShift(code: ShiftCode): { bg: string; border: string; tex
   if (code === 'OFF') {
     return { bg: '#064E3B', border: '#34D399', text: '#A7F3D0', label: 'OFF' };
   }
-  if (code === 'MID' || code === 'BACKUP') {
-    return { bg: '#451A03', border: '#FBBF24', text: '#FDE68A', label: code === 'MID' ? 'MID' : 'BKP' };
+  if (code === 'MID' || code === 'BACKUP' || code === 'NON' || code === '5JK') {
+    const label = code === 'MID' ? 'MID' : code === 'BACKUP' ? 'BKP' : code;
+    return { bg: '#451A03', border: '#FBBF24', text: '#FDE68A', label };
   }
   return { bg: '#1A2440', border: '#5D74A8', text: '#F4F6FF', label: code || '-' };
 }
