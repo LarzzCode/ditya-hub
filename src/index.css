@@ -7227,7 +7227,7 @@ html.jwh-vt-cards {
 .jwh-seg-shell {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 0.28rem;
   border-radius: 18px;
   background: var(--bg-raised);
@@ -7240,7 +7240,7 @@ html.jwh-vt-cards {
   position: absolute;
   inset-block: 0.28rem;
   inset-inline-start: 0.28rem;
-  inline-size: calc((100% - 0.56rem - 0.4rem) / 3);
+  inline-size: calc((100% - 0.56rem - 0.6rem) / 4);
   border-radius: 14px;
   background: var(--bg-surface);
   border: 1px solid var(--border-control);
@@ -7254,25 +7254,37 @@ html.jwh-vt-cards {
   position: relative;
   z-index: 1;
   min-block-size: 46px;
-  padding: 0.42rem 0.4rem;
+  padding: 0.42rem 0.34rem;
   border-radius: 14px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: clamp(0.75rem, 1.5vw, 0.85rem);
+  font-size: clamp(0.73rem, 1.45vw, 0.84rem);
   font-weight: 680;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.34rem;
+  gap: 0.32rem;
   white-space: nowrap;
   transition: color 180ms ease, transform 180ms var(--spring-bouncy), border-color 180ms ease;
 }
 
-@media (max-width: 420px) {
-  .jwh-seg-btn svg {
+.jwh-seg-short {
+  display: none;
+}
+
+@media (max-width: 520px) {
+  .jwh-seg-long {
+    display: none;
+  }
+
+  .jwh-seg-short {
+    display: inline;
+  }
+
+  .jwh-seg-btn svg:not(.jwh-seg-lock-icon) {
     display: none;
   }
 }
@@ -8026,6 +8038,559 @@ html.jwh-vt-cards {
 
 .jwh-porto-link:hover .jwh-porto-arrow {
   transform: translate3d(2px, -2px, 0);
+}
+
+/* v55: SPV & Leader Password-Locked Attendance Tab (Zero backdrop-filter) */
+.jwh-absen-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-inline-size: 0;
+}
+
+.jwh-absen-lock-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.85rem;
+  padding-block: 1.65rem;
+  padding-inline: 1.15rem;
+}
+
+.jwh-absen-lock-icon {
+  inline-size: 56px;
+  block-size: 56px;
+  border-radius: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-control);
+  color: var(--accent-cobalt, #60a5fa);
+  box-shadow: 0 8px 22px rgba(4, 8, 22, 0.16);
+}
+
+.jwh-absen-lock-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-inline-size: 32rem;
+}
+
+.jwh-absen-auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
+  inline-size: 100%;
+  max-inline-size: 26rem;
+  text-align: start;
+}
+
+.jwh-absen-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  min-inline-size: 0;
+}
+
+.jwh-absen-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.jwh-absen-input {
+  inline-size: 100%;
+  min-block-size: 42px;
+  padding: 0.45rem 0.72rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.86rem;
+  outline: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.jwh-absen-input:focus {
+  border-color: var(--accent-cobalt, #3b82f6);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+}
+
+.jwh-absen-pwd-wrap,
+.jwh-absen-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-inline-size: 0;
+}
+
+.jwh-absen-toggle-pwd {
+  flex-shrink: 0;
+}
+
+.jwh-absen-submit-btn {
+  inline-size: 100%;
+  min-block-size: 46px;
+  font-weight: 760;
+}
+
+.jwh-absen-error {
+  padding: 0.55rem 0.75rem;
+  border-radius: 12px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.42);
+  color: #fca5a5;
+  font-size: 0.81rem;
+  font-weight: 650;
+}
+
+:root[data-theme="light"] .jwh-absen-error {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.jwh-absen-ok {
+  padding: 0.55rem 0.75rem;
+  border-radius: 12px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: #6ee7b7;
+  font-size: 0.81rem;
+  font-weight: 650;
+}
+
+:root[data-theme="light"] .jwh-absen-ok {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.jwh-absen-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.jwh-absen-toolbar-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  min-inline-size: 0;
+}
+
+.jwh-absen-toolbar-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.jwh-absen-context-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.jwh-absen-context-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.72rem;
+}
+
+.jwh-absen-context-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.jwh-absen-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+@media (max-width: 640px) {
+  .jwh-absen-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.jwh-absen-kpi-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0.6rem 0.35rem;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-control);
+  gap: 0.12rem;
+}
+
+.jwh-absen-kpi-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.jwh-absen-kpi-val {
+  font-size: 1.15rem;
+  font-weight: 820;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.jwh-absen-kpi-box.is-h {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.jwh-absen-kpi-box.is-t {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.jwh-absen-kpi-box.is-i {
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.jwh-absen-kpi-box.is-a {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.jwh-absen-kpi-box.is-tkbm {
+  border-color: rgba(139, 92, 246, 0.48);
+}
+
+.jwh-absen-tkbm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.jwh-absen-tkbm-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.jwh-absen-card-title {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 780;
+  color: var(--text-primary);
+}
+
+.jwh-absen-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem;
+  border-radius: 15px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-control);
+}
+
+.jwh-absen-step-btn {
+  inline-size: 42px;
+  block-size: 42px;
+  border-radius: 11px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 1.25rem;
+  font-weight: 780;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.jwh-absen-step-btn:active {
+  transform: scale(0.95);
+}
+
+.jwh-absen-step-input {
+  inline-size: 68px;
+  block-size: 42px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: center;
+  font-family: inherit;
+  font-size: 1.2rem;
+  font-weight: 820;
+  font-variant-numeric: tabular-nums;
+}
+
+.jwh-absen-backup-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.7rem;
+  border-radius: 14px;
+  background: var(--bg-raised);
+  border: 1px dashed var(--border-control);
+}
+
+.jwh-absen-list-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.jwh-absen-empty {
+  padding: 1rem;
+  border-radius: 14px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-control);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+
+.jwh-absen-emp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.58rem;
+}
+
+.jwh-absen-emp-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 0.8rem;
+  border-radius: 15px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-control);
+}
+
+.jwh-absen-emp-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.jwh-absen-emp-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+  min-inline-size: 0;
+}
+
+.jwh-absen-emp-name {
+  font-size: 0.9rem;
+  font-weight: 760;
+  color: var(--text-primary);
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.jwh-absen-backup-tag {
+  font-size: 0.64rem;
+  padding: 0.12rem 0.42rem;
+}
+
+.jwh-absen-emp-utils {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.jwh-absen-note-toggle,
+.jwh-absen-remove-btn {
+  padding: 0.24rem 0.52rem;
+  border-radius: 9px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 680;
+  cursor: pointer;
+}
+
+.jwh-absen-remove-btn {
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.jwh-absen-status-group {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.3rem;
+}
+
+.jwh-absen-status-btn {
+  min-block-size: 40px;
+  padding: 0.28rem 0.2rem;
+  border-radius: 11px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 780;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.08;
+  transition: transform 140ms var(--spring-bouncy), background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.jwh-absen-status-btn:active {
+  transform: scale(0.95);
+}
+
+.jwh-absen-status-sub {
+  font-size: 0.58rem;
+  font-weight: 650;
+  opacity: 0.82;
+}
+
+.jwh-absen-status-btn.is-h[aria-pressed="true"] {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: #10b981;
+  color: #6ee7b7;
+}
+
+.jwh-absen-status-btn.is-t[aria-pressed="true"] {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: #f59e0b;
+  color: #fcd34d;
+}
+
+.jwh-absen-status-btn.is-i[aria-pressed="true"] {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: #3b82f6;
+  color: #93c5fd;
+}
+
+.jwh-absen-status-btn.is-s[aria-pressed="true"] {
+  background: rgba(99, 102, 241, 0.24);
+  border-color: #818cf8;
+  color: #c7d2fe;
+}
+
+.jwh-absen-status-btn.is-c[aria-pressed="true"] {
+  background: rgba(139, 92, 246, 0.24);
+  border-color: #a78bfa;
+  color: #ddd6fe;
+}
+
+.jwh-absen-status-btn.is-a[aria-pressed="true"] {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: #ef4444;
+  color: #fca5a5;
+}
+
+:root[data-theme="light"] .jwh-absen-status-btn.is-h[aria-pressed="true"] { color: #047857; }
+:root[data-theme="light"] .jwh-absen-status-btn.is-t[aria-pressed="true"] { color: #b45309; }
+:root[data-theme="light"] .jwh-absen-status-btn.is-i[aria-pressed="true"] { color: #1d4ed8; }
+:root[data-theme="light"] .jwh-absen-status-btn.is-s[aria-pressed="true"] { color: #4338ca; }
+:root[data-theme="light"] .jwh-absen-status-btn.is-c[aria-pressed="true"] { color: #6d28d9; }
+:root[data-theme="light"] .jwh-absen-status-btn.is-a[aria-pressed="true"] { color: #b91c1c; }
+
+.jwh-absen-note-input {
+  min-block-size: 38px;
+  font-size: 0.8rem;
+}
+
+.jwh-absen-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-block-start: 0.35rem;
+}
+
+.jwh-absen-save-btn {
+  flex: 1 1 200px;
+  min-block-size: 46px;
+  font-weight: 780;
+}
+
+.jwh-absen-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.jwh-absen-history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.65rem 0.78rem;
+  border-radius: 13px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-control);
+}
+
+.jwh-absen-history-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+  min-inline-size: 0;
+}
+
+.jwh-absen-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.jwh-absen-settings-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.85rem;
+  border-radius: 15px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-control);
+}
+
+.jwh-absen-guide-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding-block-start: 0.35rem;
+}
+
+.jwh-absen-guide-steps {
+  margin: 0;
+  padding-inline-start: 1.15rem;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+
+.jwh-absen-code-box {
+  margin: 0;
+  padding: 0.72rem;
+  border-radius: 12px;
+  background: #0b1120;
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  font-size: 0.72rem;
+  line-height: 1.45;
+  overflow-x: auto;
+  max-block-size: 260px;
 }
 
 .jwh-toast {

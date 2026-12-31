@@ -41,7 +41,10 @@ import {
   type PublicWarehouseTab,
 } from '../lib/publicWarehouseEngine';
 
-type PortalTab = 'daftar' | 'matriks' | 'bareng';
+import { WarehouseAttendancePanel } from './WarehouseAttendancePanel';
+import { addDaysIso } from '../lib/shiftEngine';
+
+type PortalTab = 'daftar' | 'matriks' | 'bareng' | 'absen';
 type PortalTheme = 'dark' | 'light';
 type TabDirection = 'forward' | 'backward' | 'none';
 
@@ -55,7 +58,8 @@ const CREATOR_PORTFOLIO_URL = 'https://portogilar.vercel.app/';
 function getTabOrder(tab: PortalTab): number {
   if (tab === 'daftar') return 0;
   if (tab === 'matriks') return 1;
-  return 2;
+  if (tab === 'bareng') return 2;
+  return 3;
 }
 
 function getBadgeClassForShift(code: ShiftCode): string {
@@ -148,6 +152,7 @@ export const PublicWarehousePortal: React.FC = () => {
   }, [dataset]);
 
   const [activeTab, setActiveTab] = useState<PortalTab>('daftar');
+  const [absenUnlocked, setAbsenUnlocked] = useState<boolean>(false);
   const [tabDirection, setTabDirection] = useState<TabDirection>('none');
   const [warehouseTab, setWarehouseTab] = useState<PublicWarehouseTab>('SEMUA');
   const [groupFilter, setGroupFilter] = useState<string>('ALL');
@@ -712,7 +717,8 @@ export const PublicWarehousePortal: React.FC = () => {
                 strokeLinecap="round"
               />
             </svg>
-            <span>Daftar Harian</span>
+            <span className="jwh-seg-long">Daftar Harian</span>
+            <span className="jwh-seg-short">Harian</span>
           </button>
 
           <button
@@ -726,7 +732,8 @@ export const PublicWarehousePortal: React.FC = () => {
               <rect x="3" y="3.5" width="14" height="13" rx="2.5" stroke="currentColor" strokeWidth="1.7" />
               <path d="M3 8H17M8.5 8V16.5M13 8V16.5" stroke="currentColor" strokeWidth="1.5" />
             </svg>
-            <span>Matriks Grup</span>
+            <span className="jwh-seg-long">Matriks Grup</span>
+            <span className="jwh-seg-short">Matriks</span>
           </button>
 
           <button
@@ -746,7 +753,29 @@ export const PublicWarehousePortal: React.FC = () => {
                 strokeLinecap="round"
               />
             </svg>
-            <span>Cek Bareng</span>
+            <span className="jwh-seg-long">Cek Bareng</span>
+            <span className="jwh-seg-short">Bareng</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'absen'}
+            className="jwh-seg-btn"
+            onClick={() => switchTab('absen')}
+          >
+            {absenUnlocked ? (
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" className="jwh-seg-lock-icon" aria-hidden="true">
+                <rect x="4" y="9" width="12" height="8" rx="2.2" stroke="currentColor" strokeWidth="1.7" />
+                <path d="M7 9V6.5C7 4.567 8.343 3 10 3C11.35 3 12.49 4.04 12.86 5.45" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+              </svg>
+            ) : (
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" className="jwh-seg-lock-icon" aria-hidden="true">
+                <rect x="4" y="9" width="12" height="8" rx="2.2" stroke="currentColor" strokeWidth="1.7" />
+                <path d="M7 9V6.5C7 4.567 8.343 3 10 3C11.657 3 13 4.567 13 6.5V9" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+              </svg>
+            )}
+            <span>Absen</span>
           </button>
         </div>
       </nav>
@@ -1292,6 +1321,29 @@ export const PublicWarehousePortal: React.FC = () => {
               )}
             </div>
           </div>
+        </section>
+      ) : null}
+
+      {/* TAB 4: ABSEN SPV & LEADER (TERKUNCI PASSWORD) */}
+      {activeTab === 'absen' ? (
+        <section
+          role="tabpanel"
+          aria-label="Absensi Karyawan Shift dan TKBM Khusus SPV dan Leader"
+          className="jwh-panel"
+          data-dir={tabDirection}
+        >
+          <WarehouseAttendancePanel
+            dataset={dataset}
+            defaultDateIso={
+              activeDuty.usesPreviousCalendarDateForNightShift
+                ? addDaysIso(jakartaNow.isoDate, -1)
+                : jakartaNow.isoDate
+            }
+            defaultShiftBucket={activeDuty.activeShift}
+            onUnlockChange={setAbsenUnlocked}
+            onToast={showToast}
+            onTaptic={firePortalTaptic}
+          />
         </section>
       ) : null}
 

@@ -45,6 +45,11 @@ const FINANCE_BILLS_KV_KEY = 'ditya_finance_bills_v1';
 const SHORTCUT_BRIDGE_KV_KEY = 'ditya_shortcut_bridge_v1';
 const MAX_FINANCE_PENDING_QUEUE = 30;
 const PUBLIC_ROSTER_KV_KEY = 'ditya_public_roster_v1';
+const WH_ATTENDANCE_CONFIG_KV_KEY = 'ditya_wh_attendance_config_v1';
+const WH_ATTENDANCE_MONTH_KV_PREFIX = 'ditya_wh_attendance_month_v1:';
+const VALID_ATTENDANCE_SHIFTS = new Set(['1', '2', '3', 'NON']);
+const VALID_ATTENDANCE_STATUSES = new Set(['H', 'T', 'I', 'S', 'C', 'A']);
+const WH_ATTENDANCE_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const VALID_PUBLIC_SHIFT_CODES = new Set(['1', '2', '3', 'OFF', 'MID', 'BACKUP', 'NON', '5JK', '']);
 const VALID_PUBLIC_WAREHOUSES = new Set(['WH-A', 'WH-CE', 'All']);
 const VALID_PUBLIC_ROLE_GROUPS = new Set(['Manajemen', 'Admin WH', 'Checker', 'Picker', 'Operator']);
@@ -258,7 +263,7 @@ function buildCorsHeaders(request) {
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -5777,6 +5782,959 @@ export async function handlePublicRosterRequest(request, env, nowMs = Date.now()
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
 }
 
+// =========================================================================
+// v55: Public Warehouse Portal SPV/Leader Attendance & TKBM Headcount API
+// =========================================================================
+function randomHexWorker(byteLength = 16) {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function constantTimeEqualStr(a, b) {
+  const sA = String(a || '');
+  const sB = String(b || '');
+  if (!sA || sA.length !== sB.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sA.length; i += 1) {
+    diff |= sA.charCodeAt(i) ^ sB.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function base64UrlEncodeStr(text) {
+  const bytes = new TextEncoder().encode(String(text || ''));
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlDecodeStr(b64Url) {
+  const norm = String(b64Url || '').replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (norm.length % 4)) % 4;
+  const bin = atob(norm + '='.repeat(padLen));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function hmacSha256Base64Url(message, secret) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(String(secret || '')),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(String(message || '')));
+  const bytes = new Uint8Array(sig);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function hashAttendancePassword(password, salt) {
+  return sha256HexWorker(`${salt}:${password}`);
+}
+
+async function signAttendanceSessionToken(payloadObj, secret) {
+  const encoded = base64UrlEncodeStr(JSON.stringify(payloadObj));
+  const sig = await hmacSha256Base64Url(`v1.${encoded}`, secret);
+  return `v1.${encoded}.${sig}`;
+}
+
+async function verifyAttendanceSessionToken(rawToken, secret, expectedVersion, nowMs = Date.now()) {
+  if (!rawToken || !secret) return null;
+  const parts = String(rawToken).trim().split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') return null;
+  const expectedSig = await hmacSha256Base64Url(`v1.${parts[1]}`, secret);
+  if (!constantTimeEqualStr(parts[2], expectedSig)) return null;
+  try {
+    const payload = JSON.parse(base64UrlDecodeStr(parts[1]));
+    if (!payload || typeof payload !== 'object') return null;
+    if (Number(payload.ver) !== Number(expectedVersion)) return null;
+    if (typeof payload.exp !== 'number' || payload.exp <= nowMs) return null;
+    return {
+      officerName: typeof payload.officerName === 'string' ? payload.officerName.slice(0, 80) : '',
+      ver: Number(payload.ver),
+      iat: Number(payload.iat || 0),
+      exp: payload.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isAllowedSheetsWebhookUrl(rawUrl) {
+  const clean = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!clean) return false;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'script.google.com') {
+      return parsed.pathname.startsWith('/macros/s/');
+    }
+    if (host === 'script.googleusercontent.com') {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function maskSheetsWebhookUrl(rawUrl) {
+  const clean = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!clean) return '';
+  if (clean.length <= 44) return clean;
+  return `${clean.slice(0, 36)}...${clean.slice(-8)}`;
+}
+
+async function resolveAttendanceConfig(env) {
+  const stored = env?.DITYA_SYNC_KV
+    ? await env.DITYA_SYNC_KV.get(WH_ATTENDANCE_CONFIG_KV_KEY, 'json').catch(() => null)
+    : null;
+  const envPassword = String(env?.WH_ABSEN_PASSWORD || '').trim();
+  const envSheetsUrl = String(env?.WH_ABSEN_SHEETS_WEBHOOK_URL || '').trim();
+  const envSheetsSecret = String(env?.WH_ABSEN_SHEETS_SECRET || '').trim();
+
+  const hasEnvPassword = Boolean(envPassword);
+  const hasKvPassword = Boolean(stored?.passwordHash && stored?.passwordSalt);
+  const configured = hasEnvPassword || hasKvPassword;
+  const tokenVersion = Number(stored?.tokenVersion || 1);
+
+  let sessionSecret = typeof stored?.sessionSecret === 'string' ? stored.sessionSecret : '';
+  if (!sessionSecret && hasEnvPassword) {
+    sessionSecret = await sha256HexWorker(
+      `wh_absen_sess:${envPassword}:${String(env?.TELEGRAM_BOT_TOKEN || 'ditya')}`
+    );
+  }
+
+  const hasEnvSheets = isAllowedSheetsWebhookUrl(envSheetsUrl);
+  const sheetsWebhookUrl = hasEnvSheets
+    ? envSheetsUrl
+    : isAllowedSheetsWebhookUrl(stored?.sheetsWebhookUrl)
+      ? String(stored.sheetsWebhookUrl).trim()
+      : '';
+  const sheetsSecret =
+    (hasEnvSheets && envSheetsSecret) ||
+    (typeof stored?.sheetsSecret === 'string' && stored.sheetsSecret) ||
+    '';
+
+  return {
+    stored: stored && typeof stored === 'object' ? stored : null,
+    configured,
+    hasEnvPassword,
+    envPassword,
+    hasEnvSheets,
+    sessionSecret,
+    tokenVersion,
+    sheetsConnected: Boolean(sheetsWebhookUrl),
+    sheetsWebhookUrl,
+    sheetsSecret,
+    sheetsUrlPreview: maskSheetsWebhookUrl(sheetsWebhookUrl),
+    updatedAt: typeof stored?.updatedAt === 'string' ? stored.updatedAt : '',
+  };
+}
+
+function extractBearerToken(request) {
+  const authHeader = request.headers.get('Authorization') || '';
+  if (!authHeader.toLowerCase().startsWith('bearer ')) return '';
+  return authHeader.slice(7).trim();
+}
+
+async function authenticateAttendanceRequest(request, env, nowMs = Date.now()) {
+  const config = await resolveAttendanceConfig(env);
+  if (!config.configured || !config.sessionSecret) {
+    return {
+      ok: false,
+      config,
+      response: jsonResponse(
+        { error: 'Password Tab Absen SPV / Leader belum diaktifkan.' },
+        401,
+        request
+      ),
+    };
+  }
+  const token = extractBearerToken(request);
+  const session = await verifyAttendanceSessionToken(
+    token,
+    config.sessionSecret,
+    config.tokenVersion,
+    nowMs
+  );
+  if (!session) {
+    return {
+      ok: false,
+      config,
+      response: jsonResponse(
+        { error: 'Sesi Absen tidak valid atau sudah berakhir. Silakan login kembali.' },
+        401,
+        request
+      ),
+    };
+  }
+  return { ok: true, config, session };
+}
+
+function sanitizeShiftAttendancePayload(raw, nowMs = Date.now()) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const dateIso = typeof raw.dateIso === 'string' ? raw.dateIso.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
+
+  const shiftCode = typeof raw.shiftCode === 'string' ? raw.shiftCode.trim().toUpperCase() : '';
+  if (!VALID_ATTENDANCE_SHIFTS.has(shiftCode)) return null;
+
+  const submittedBy = String(raw.submittedBy || '').trim().slice(0, 80);
+  const parsedTkbm = Math.round(Number(raw.tkbmCount ?? 0));
+  const tkbmCount = Number.isFinite(parsedTkbm) ? Math.max(0, Math.min(999, parsedTkbm)) : 0;
+  const tkbmNote = String(raw.tkbmNote || '').trim().slice(0, 160);
+
+  const rawEntries = Array.isArray(raw.entries) ? raw.entries.slice(0, 150) : [];
+  const entries = [];
+  const seenIds = new Set();
+  const summary = { total: 0, H: 0, T: 0, I: 0, S: 0, C: 0, A: 0, unmarked: 0 };
+
+  for (const item of rawEntries) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim().slice(0, 80);
+    if (!name) continue;
+    const personId = String(item.personId || `${name}-${entries.length}`).trim().slice(0, 80);
+    if (seenIds.has(personId)) continue;
+    seenIds.add(personId);
+
+    const rawStatus = String(item.status || '').trim().toUpperCase();
+    const status = VALID_ATTENDANCE_STATUSES.has(rawStatus) ? rawStatus : '';
+
+    summary.total += 1;
+    if (status === 'H') summary.H += 1;
+    else if (status === 'T') summary.T += 1;
+    else if (status === 'I') summary.I += 1;
+    else if (status === 'S') summary.S += 1;
+    else if (status === 'C') summary.C += 1;
+    else if (status === 'A') summary.A += 1;
+    else summary.unmarked += 1;
+
+    entries.push({
+      personId,
+      no: String(item.no || '').trim().slice(0, 16),
+      name,
+      position: String(item.position || '').trim().slice(0, 60),
+      warehouse: String(item.warehouse || 'All').trim().slice(0, 24),
+      group: String(item.group || 'Non').trim().slice(0, 32),
+      status,
+      note: String(item.note || '').trim().slice(0, 140),
+      isBackup: Boolean(item.isBackup),
+    });
+  }
+
+  return {
+    recordKey: `${dateIso}|${shiftCode}`,
+    monthKey: dateIso.slice(0, 7),
+    dateIso,
+    shiftCode,
+    submittedBy,
+    tkbmCount,
+    tkbmNote,
+    entries,
+    summary,
+    updatedAt: new Date(nowMs).toISOString(),
+    sheetsSyncStatus: 'unconfigured',
+    sheetsSyncedAt: '',
+    sheetsSyncError: '',
+  };
+}
+
+function attendanceContentSignature(record) {
+  if (!record || typeof record !== 'object') return '';
+  return JSON.stringify({
+    dateIso: record.dateIso,
+    shiftCode: record.shiftCode,
+    submittedBy: record.submittedBy,
+    tkbmCount: record.tkbmCount,
+    tkbmNote: record.tkbmNote,
+    entries: Array.isArray(record.entries)
+      ? record.entries.map((e) => ({
+          personId: e.personId,
+          status: e.status,
+          note: e.note,
+          isBackup: Boolean(e.isBackup),
+        }))
+      : [],
+  });
+}
+
+function formatWibTimestampWorker(isoString) {
+  try {
+    const dt = new Date(isoString);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+      .format(dt)
+      .replace(',', '');
+  } catch {
+    return String(isoString || '');
+  }
+}
+
+function buildSheetsSyncPayload(record, sheetsSecret) {
+  const shiftLabel = record.shiftCode === 'NON' ? 'Non-Shift' : `Shift ${record.shiftCode}`;
+  const timestampWib = formatWibTimestampWorker(record.updatedAt);
+  const sum = record.summary || { total: 0, H: 0, T: 0, I: 0, S: 0, C: 0, A: 0 };
+  const statusLabelMap = {
+    H: 'Hadir',
+    T: 'Telat',
+    I: 'Izin',
+    S: 'Sakit',
+    C: 'Cuti',
+    A: 'Alpha',
+  };
+
+  return {
+    type: 'upsert_shift_attendance',
+    secret: sheetsSecret,
+    shiftKey: record.recordKey,
+    timestampWib,
+    tkbmRow: [
+      record.recordKey,
+      timestampWib,
+      record.dateIso,
+      shiftLabel,
+      record.tkbmCount,
+      record.tkbmNote,
+      sum.total,
+      sum.H,
+      sum.T,
+      sum.I,
+      sum.S,
+      sum.C,
+      sum.A,
+      record.submittedBy,
+    ],
+    employeeRows: record.entries.map((entry) => [
+      record.recordKey,
+      timestampWib,
+      record.dateIso,
+      shiftLabel,
+      entry.no,
+      entry.name,
+      entry.position,
+      entry.warehouse,
+      entry.group,
+      entry.isBackup ? 'Ya' : 'Tidak',
+      statusLabelMap[entry.status] || 'Belum Ditandai',
+      entry.note,
+      record.submittedBy,
+    ]),
+  };
+}
+
+async function pushAttendanceToSheetsWebhook(webhookUrl, sheetsSecret, record, fetchImpl = fetch) {
+  if (!isAllowedSheetsWebhookUrl(webhookUrl)) {
+    return { status: 'unconfigured', syncedAt: '', error: '' };
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+  try {
+    const res = await fetchImpl(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      redirect: 'follow',
+      body: JSON.stringify(buildSheetsSyncPayload(record, sheetsSecret)),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    const text = await res.text().catch(() => '');
+    let parsed = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+    if (!res.ok) {
+      return { status: 'failed', syncedAt: '', error: `HTTP ${res.status}` };
+    }
+    if (parsed && parsed.ok === false) {
+      return {
+        status: 'failed',
+        syncedAt: '',
+        error: String(parsed.error || 'Respons Sheets menolak payload').slice(0, 120),
+      };
+    }
+    return { status: 'synced', syncedAt: new Date().toISOString(), error: '' };
+  } catch (err) {
+    return {
+      status: 'failed',
+      syncedAt: '',
+      error: String(err?.message || 'Timeout atau gagal terhubung ke Google Sheets').slice(0, 120),
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function handleWhAttendanceAuthRequest(request, env, nowMs = Date.now()) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
+  }
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  const config = await resolveAttendanceConfig(env);
+
+  if (request.method === 'GET') {
+    const storedLock = !config.configured
+      ? await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json').catch(() => null)
+      : null;
+    return jsonResponse(
+      {
+        configured: config.configured,
+        hasEnvPassword: config.hasEnvPassword,
+        requiresAdminPin: Boolean(!config.configured && storedLock && storedLock.enabled === true),
+        sheetsConnected: config.sheetsConnected,
+        sheetsUrlPreview: config.sheetsUrlPreview,
+        updatedAt: config.updatedAt,
+      },
+      200,
+      request
+    );
+  }
+
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'Method not allowed' }, 405, request);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+  }
+
+  const action = String(body?.action || '').trim().toLowerCase();
+
+  if (action === 'setup') {
+    if (config.configured) {
+      return jsonResponse({ error: 'Password Tab Absen sudah diaktifkan.' }, 409, request);
+    }
+    const storedLock = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json').catch(() => null);
+    if (storedLock && storedLock.enabled === true) {
+      const pinOk = await verifyServerPinAuthorization(body?.adminPin, storedLock);
+      if (!pinOk) {
+        return jsonResponse(
+          { error: 'PIN Aktivasi Admin tidak sesuai.' },
+          401,
+          request
+        );
+      }
+    }
+
+    const password = typeof body?.password === 'string' ? body.password : '';
+    const confirmPassword = typeof body?.confirmPassword === 'string' ? body.confirmPassword : '';
+    const officerName = String(body?.officerName || '').trim().slice(0, 80);
+    if (password.trim().length < 6 || password.length > 64) {
+      return jsonResponse({ error: 'Password harus terdiri dari 6 sampai 64 karakter.' }, 400, request);
+    }
+    if (password !== confirmPassword) {
+      return jsonResponse({ error: 'Konfirmasi password tidak sama.' }, 400, request);
+    }
+
+    const passwordSalt = randomHexWorker(16);
+    const passwordHash = await hashAttendancePassword(password, passwordSalt);
+    const sessionSecret = randomHexWorker(32);
+    const sheetsSecret = randomHexWorker(16);
+    const nextConfig = {
+      passwordHash,
+      passwordSalt,
+      sessionSecret,
+      tokenVersion: 1,
+      sheetsWebhookUrl: '',
+      sheetsSecret,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    await env.DITYA_SYNC_KV.put(WH_ATTENDANCE_CONFIG_KV_KEY, JSON.stringify(nextConfig));
+
+    const expMs = nowMs + WH_ATTENDANCE_SESSION_TTL_MS;
+    const token = await signAttendanceSessionToken(
+      { officerName, ver: 1, iat: nowMs, exp: expMs },
+      sessionSecret
+    );
+    return jsonResponse(
+      {
+        ok: true,
+        token,
+        expiresAt: new Date(expMs).toISOString(),
+        officerName,
+        sheetsConnected: false,
+      },
+      200,
+      request
+    );
+  }
+
+  if (action === 'login') {
+    if (!config.configured) {
+      return jsonResponse({ error: 'Password Tab Absen belum diaktifkan.' }, 400, request);
+    }
+    const candidate = typeof body?.password === 'string' ? body.password : '';
+    const officerName = String(body?.officerName || '').trim().slice(0, 80);
+
+    let passwordMatch = false;
+    if (config.hasEnvPassword) {
+      passwordMatch = constantTimeEqualStr(candidate, config.envPassword);
+    } else if (config.stored?.passwordHash && config.stored?.passwordSalt) {
+      const candidateHash = await hashAttendancePassword(candidate, config.stored.passwordSalt);
+      passwordMatch = constantTimeEqualStr(candidateHash, config.stored.passwordHash);
+    }
+
+    if (!passwordMatch) {
+      return jsonResponse({ error: 'Password SPV / Leader tidak sesuai.' }, 401, request);
+    }
+
+    const expMs = nowMs + WH_ATTENDANCE_SESSION_TTL_MS;
+    const token = await signAttendanceSessionToken(
+      { officerName, ver: config.tokenVersion, iat: nowMs, exp: expMs },
+      config.sessionSecret
+    );
+    return jsonResponse(
+      {
+        ok: true,
+        token,
+        expiresAt: new Date(expMs).toISOString(),
+        officerName,
+        sheetsConnected: config.sheetsConnected,
+        sheetsUrlPreview: config.sheetsUrlPreview,
+      },
+      200,
+      request
+    );
+  }
+
+  if (action === 'verify') {
+    const auth = await authenticateAttendanceRequest(request, env, nowMs);
+    if (!auth.ok) {
+      return jsonResponse({ ok: false, valid: false }, 401, request);
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        valid: true,
+        officerName: auth.session.officerName,
+        expiresAt: new Date(auth.session.exp).toISOString(),
+        sheetsConnected: auth.config.sheetsConnected,
+        sheetsUrlPreview: auth.config.sheetsUrlPreview,
+      },
+      200,
+      request
+    );
+  }
+
+  return jsonResponse({ error: 'Aksi autentikasi tidak dikenal.' }, 400, request);
+}
+
+export async function handleWhAttendanceConfigRequest(
+  request,
+  env,
+  nowMs = Date.now(),
+  fetchImpl = fetch
+) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
+  }
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  const auth = await authenticateAttendanceRequest(request, env, nowMs);
+  if (!auth.ok) return auth.response;
+
+  const { config, session } = auth;
+
+  if (request.method === 'GET') {
+    return jsonResponse(
+      {
+        sheetsConnected: config.sheetsConnected,
+        sheetsWebhookUrl: config.sheetsWebhookUrl,
+        sheetsUrlPreview: config.sheetsUrlPreview,
+        sheetsSecret: config.sheetsSecret,
+        hasEnvPassword: config.hasEnvPassword,
+        hasEnvSheets: config.hasEnvSheets,
+        updatedAt: config.updatedAt,
+      },
+      200,
+      request
+    );
+  }
+
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'Method not allowed' }, 405, request);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+  }
+
+  const action = String(body?.action || '').trim().toLowerCase();
+
+  if (action === 'update-sheets') {
+    if (config.hasEnvSheets) {
+      return jsonResponse(
+        { error: 'URL Google Sheets dikelola via environment variable WH_ABSEN_SHEETS_WEBHOOK_URL.' },
+        400,
+        request
+      );
+    }
+    const rawUrl = typeof body?.webhookUrl === 'string' ? body.webhookUrl.trim() : '';
+    if (rawUrl && !isAllowedSheetsWebhookUrl(rawUrl)) {
+      return jsonResponse(
+        { error: 'URL harus berupa Web App Google Apps Script resmi (https://script.google.com/macros/s/...).' },
+        400,
+        request
+      );
+    }
+
+    const baseStored = config.stored ? { ...config.stored } : {};
+    const nextSecret = body?.rotateSecret
+      ? randomHexWorker(16)
+      : baseStored.sheetsSecret || randomHexWorker(16);
+
+    const updatedConfig = {
+      ...baseStored,
+      sheetsWebhookUrl: rawUrl,
+      sheetsSecret: nextSecret,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    await env.DITYA_SYNC_KV.put(WH_ATTENDANCE_CONFIG_KV_KEY, JSON.stringify(updatedConfig));
+
+    return jsonResponse(
+      {
+        ok: true,
+        sheetsConnected: Boolean(rawUrl),
+        sheetsWebhookUrl: rawUrl,
+        sheetsUrlPreview: maskSheetsWebhookUrl(rawUrl),
+        sheetsSecret: nextSecret,
+        hasEnvPassword: config.hasEnvPassword,
+        hasEnvSheets: config.hasEnvSheets,
+        updatedAt: updatedConfig.updatedAt,
+      },
+      200,
+      request
+    );
+  }
+
+  if (action === 'test-sheets') {
+    if (!config.sheetsConnected) {
+      return jsonResponse({ ok: false, error: 'URL Google Sheets belum dihubungkan.' }, 400, request);
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+    try {
+      const res = await fetchImpl(config.sheetsWebhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        redirect: 'follow',
+        body: JSON.stringify({ type: 'ping', secret: config.sheetsSecret }),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      const text = await res.text().catch(() => '');
+      let parsed = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+      if (!res.ok) {
+        return jsonResponse({ ok: false, error: `Google Sheets membalas HTTP ${res.status}.` }, 502, request);
+      }
+      if (parsed && parsed.ok === false) {
+        return jsonResponse(
+          { ok: false, error: String(parsed.error || 'Secret Google Sheets tidak cocok.') },
+          400,
+          request
+        );
+      }
+      return jsonResponse(
+        { ok: true, message: parsed?.message || 'Koneksi Google Sheets aktif.' },
+        200,
+        request
+      );
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: String(err?.message || 'Gagal menghubungi Google Apps Script.') },
+        502,
+        request
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  if (action === 'change-password') {
+    if (config.hasEnvPassword) {
+      return jsonResponse(
+        { error: 'Password dikelola lewat environment variable WH_ABSEN_PASSWORD di Cloudflare Worker.' },
+        400,
+        request
+      );
+    }
+    const currentPassword = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
+    const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+    const confirmPassword = typeof body?.confirmPassword === 'string' ? body.confirmPassword : '';
+
+    if (!config.stored?.passwordHash || !config.stored?.passwordSalt) {
+      return jsonResponse({ error: 'Password belum diinisialisasi.' }, 400, request);
+    }
+    const currentHash = await hashAttendancePassword(currentPassword, config.stored.passwordSalt);
+    if (!constantTimeEqualStr(currentHash, config.stored.passwordHash)) {
+      return jsonResponse({ error: 'Password saat ini tidak sesuai.' }, 400, request);
+    }
+    if (newPassword.trim().length < 6 || newPassword.length > 64) {
+      return jsonResponse({ error: 'Password baru harus 6 sampai 64 karakter.' }, 400, request);
+    }
+    if (newPassword !== confirmPassword) {
+      return jsonResponse({ error: 'Konfirmasi password baru tidak sama.' }, 400, request);
+    }
+
+    const nextSalt = randomHexWorker(16);
+    const nextHash = await hashAttendancePassword(newPassword, nextSalt);
+    const nextVersion = Number(config.tokenVersion || 1) + 1;
+    const nextConfig = {
+      ...config.stored,
+      passwordHash: nextHash,
+      passwordSalt: nextSalt,
+      tokenVersion: nextVersion,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    await env.DITYA_SYNC_KV.put(WH_ATTENDANCE_CONFIG_KV_KEY, JSON.stringify(nextConfig));
+
+    const officerName = String(body?.officerName || session.officerName || '').trim().slice(0, 80);
+    const expMs = nowMs + WH_ATTENDANCE_SESSION_TTL_MS;
+    const nextToken = await signAttendanceSessionToken(
+      { officerName, ver: nextVersion, iat: nowMs, exp: expMs },
+      config.sessionSecret
+    );
+    return jsonResponse(
+      {
+        ok: true,
+        token: nextToken,
+        expiresAt: new Date(expMs).toISOString(),
+        officerName,
+      },
+      200,
+      request
+    );
+  }
+
+  return jsonResponse({ error: 'Aksi pengaturan tidak dikenal.' }, 400, request);
+}
+
+export async function handleWhAttendanceRequest(
+  request,
+  env,
+  nowMs = Date.now(),
+  fetchImpl = fetch
+) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: buildCorsHeaders(request) });
+  }
+  if (!env || !env.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV namespace DITYA_SYNC_KV is not bound' }, 500, request);
+  }
+
+  const auth = await authenticateAttendanceRequest(request, env, nowMs);
+  if (!auth.ok) return auth.response;
+
+  const { config } = auth;
+  const url = new URL(request.url);
+
+  if (request.method === 'GET') {
+    const rawMonth = url.searchParams.get('month') || '';
+    const dateParam = url.searchParams.get('date') || '';
+    const shiftParam = String(url.searchParams.get('shift') || '').trim().toUpperCase();
+    const fallbackMonth = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+    }).format(new Date(nowMs)).slice(0, 7);
+    const monthKey = /^\d{4}-\d{2}$/.test(rawMonth)
+      ? rawMonth
+      : /^\d{4}-\d{2}-\d{2}$/.test(dateParam)
+        ? dateParam.slice(0, 7)
+        : fallbackMonth;
+
+    const stored = await env.DITYA_SYNC_KV.get(
+      `${WH_ATTENDANCE_MONTH_KV_PREFIX}${monthKey}`,
+      'json'
+    ).catch(() => null);
+    const mapObj = stored && typeof stored === 'object' && stored.records && typeof stored.records === 'object'
+      ? stored.records
+      : {};
+    const records = Object.values(mapObj);
+    const record =
+      /^\d{4}-\d{2}-\d{2}$/.test(dateParam) && VALID_ATTENDANCE_SHIFTS.has(shiftParam)
+        ? mapObj[`${dateParam}|${shiftParam}`] || null
+        : null;
+
+    return jsonResponse(
+      {
+        ok: true,
+        monthKey,
+        records,
+        record,
+        sheetsConnected: config.sheetsConnected,
+      },
+      200,
+      request
+    );
+  }
+
+  if (request.method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
+    }
+
+    if (String(body?.action || '').trim().toLowerCase() === 'resync-sheets') {
+      const recordKey = String(body?.recordKey || '').trim();
+      const match = recordKey.match(/^(\d{4}-\d{2})-\d{2}\|(1|2|3|NON)$/);
+      if (!match) {
+        return jsonResponse({ error: 'Format recordKey tidak valid.' }, 400, request);
+      }
+      const monthKey = match[1];
+      const kvKey = `${WH_ATTENDANCE_MONTH_KV_PREFIX}${monthKey}`;
+      const stored = await env.DITYA_SYNC_KV.get(kvKey, 'json').catch(() => null);
+      const mapObj = stored?.records && typeof stored.records === 'object' ? { ...stored.records } : {};
+      const existing = mapObj[recordKey];
+      if (!existing) {
+        return jsonResponse({ error: 'Data absensi tidak ditemukan.' }, 404, request);
+      }
+      const sync = await pushAttendanceToSheetsWebhook(
+        config.sheetsWebhookUrl,
+        config.sheetsSecret,
+        existing,
+        fetchImpl
+      );
+      const updated = {
+        ...existing,
+        sheetsSyncStatus: sync.status,
+        sheetsSyncedAt: sync.syncedAt,
+        sheetsSyncError: sync.error,
+      };
+      mapObj[recordKey] = updated;
+      await env.DITYA_SYNC_KV.put(kvKey, JSON.stringify({ monthKey, records: mapObj }));
+      return jsonResponse({ ok: true, record: updated, sync }, 200, request);
+    }
+
+    const sanitized = sanitizeShiftAttendancePayload(body, nowMs);
+    if (!sanitized) {
+      return jsonResponse({ error: 'Data absensi shift tidak valid.' }, 400, request);
+    }
+
+    const kvKey = `${WH_ATTENDANCE_MONTH_KV_PREFIX}${sanitized.monthKey}`;
+    const stored = await env.DITYA_SYNC_KV.get(kvKey, 'json').catch(() => null);
+    const mapObj = stored?.records && typeof stored.records === 'object' ? { ...stored.records } : {};
+    const existing = mapObj[sanitized.recordKey];
+
+    if (
+      existing &&
+      attendanceContentSignature(existing) === attendanceContentSignature(sanitized) &&
+      (!config.sheetsConnected || existing.sheetsSyncStatus === 'synced')
+    ) {
+      return jsonResponse(
+        {
+          ok: true,
+          record: existing,
+          sync: {
+            status: existing.sheetsSyncStatus || 'unconfigured',
+            syncedAt: existing.sheetsSyncedAt || '',
+            error: '',
+          },
+          skippedKvWrite: true,
+        },
+        200,
+        request
+      );
+    }
+
+    const sync = await pushAttendanceToSheetsWebhook(
+      config.sheetsWebhookUrl,
+      config.sheetsSecret,
+      sanitized,
+      fetchImpl
+    );
+    const savedRecord = {
+      ...sanitized,
+      sheetsSyncStatus: sync.status,
+      sheetsSyncedAt: sync.syncedAt,
+      sheetsSyncError: sync.error,
+    };
+    mapObj[sanitized.recordKey] = savedRecord;
+    await env.DITYA_SYNC_KV.put(kvKey, JSON.stringify({ monthKey: sanitized.monthKey, records: mapObj }));
+
+    return jsonResponse(
+      {
+        ok: true,
+        record: savedRecord,
+        sync,
+        skippedKvWrite: false,
+      },
+      200,
+      request
+    );
+  }
+
+  if (request.method === 'DELETE') {
+    const body = await request.json().catch(() => ({}));
+    const recordKey = String(body?.recordKey || '').trim();
+    const match = recordKey.match(/^(\d{4}-\d{2})-\d{2}\|(1|2|3|NON)$/);
+    if (!match) {
+      return jsonResponse({ error: 'Format recordKey tidak valid.' }, 400, request);
+    }
+    const monthKey = match[1];
+    const kvKey = `${WH_ATTENDANCE_MONTH_KV_PREFIX}${monthKey}`;
+    const stored = await env.DITYA_SYNC_KV.get(kvKey, 'json').catch(() => null);
+    if (stored?.records && typeof stored.records === 'object' && stored.records[recordKey]) {
+      const mapObj = { ...stored.records };
+      delete mapObj[recordKey];
+      await env.DITYA_SYNC_KV.put(kvKey, JSON.stringify({ monthKey, records: mapObj }));
+    }
+    return jsonResponse({ ok: true, deleted: true, recordKey }, 200, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
 export function sanitizeHomeLayoutPayload(raw) {
   const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const validSet = new Set(VALID_HOME_WIDGET_IDS);
@@ -8511,6 +9469,15 @@ export default {
     }
     if (url.pathname === '/api/public-roster') {
       return handlePublicRosterRequest(request, env);
+    }
+    if (url.pathname === '/api/wh-attendance-auth') {
+      return handleWhAttendanceAuthRequest(request, env);
+    }
+    if (url.pathname === '/api/wh-attendance-config') {
+      return handleWhAttendanceConfigRequest(request, env);
+    }
+    if (url.pathname === '/api/wh-attendance') {
+      return handleWhAttendanceRequest(request, env);
     }
     if (url.pathname === '/api/home-layout') {
       return handleHomeLayoutRequest(request, env);

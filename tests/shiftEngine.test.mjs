@@ -90,6 +90,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/index.css',
     'src/lib/shiftEngine.ts',
     'src/lib/publicWarehouseEngine.ts',
+    'src/lib/warehouseAttendanceEngine.ts',
     'src/lib/scheduleParser.ts',
     'src/lib/ecosystemData.ts',
     'src/lib/quickFinanceEngine.ts',
@@ -140,6 +141,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/components/ShiftHeroWidget.tsx',
     'src/components/IosShiftMonthCalendar.tsx',
     'src/components/PublicWarehousePortal.tsx',
+    'src/components/WarehouseAttendancePanel.tsx',
     'src/components/SpatialTiltCard.tsx',
     'src/components/AirDropRadarPanel.tsx',
     'src/components/AppErrorBoundary.tsx',
@@ -160,6 +162,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/main.tsx',
     'src/lib/shiftEngine.ts',
     'src/lib/publicWarehouseEngine.ts',
+    'src/lib/warehouseAttendanceEngine.ts',
     'src/lib/ecosystemData.ts',
     'src/lib/quickFinanceEngine.ts',
     'src/lib/prayerTimesEngine.ts',
@@ -208,6 +211,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/components/ShiftHeroWidget.tsx',
     'src/components/IosShiftMonthCalendar.tsx',
     'src/components/PublicWarehousePortal.tsx',
+    'src/components/WarehouseAttendancePanel.tsx',
     'src/components/SpatialTiltCard.tsx',
     'src/components/AirDropRadarPanel.tsx',
     'src/components/AppErrorBoundary.tsx',
@@ -3028,6 +3032,7 @@ test('Public Warehouse Portal engine and route isolation protect private modules
     // Static isolation checks: /jadwal-wh is universal, shows creator credit & portfolio, never leaks private modules, and R-10 <= 2
     const mainSrc = fs.readFileSync(path.join(root, 'src/main.tsx'), 'utf8');
     const portalSrc = fs.readFileSync(path.join(root, 'src/components/PublicWarehousePortal.tsx'), 'utf8');
+    const attendanceSrc = fs.readFileSync(path.join(root, 'src/components/WarehouseAttendancePanel.tsx'), 'utf8');
     const cssSrc = fs.readFileSync(path.join(root, 'src/index.css'), 'utf8');
 
     assert.ok(mainSrc.includes('isPublicWarehouseRoute'));
@@ -3050,6 +3055,11 @@ test('Public Warehouse Portal engine and route isolation protect private modules
         portalSrc.includes(forbiddenUniversalToken),
         false,
         `Portal leaked private or personal token: ${forbiddenUniversalToken}`
+      );
+      assert.equal(
+        attendanceSrc.includes(forbiddenUniversalToken),
+        false,
+        `Attendance panel leaked private or personal token: ${forbiddenUniversalToken}`
       );
     }
     const backdropMatches = cssSrc.match(/backdrop-filter\s*:/g) || [];
@@ -6172,6 +6182,421 @@ test('v53.1: Cloudflare KV write diet skips unchanged finance sync, uptime alert
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v55: warehouseAttendanceEngine filters shift roster (incl. NON/5JK), merges backups, formats WA report, and builds Apps Script', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-absen-eng-'));
+  try {
+    await transpileTsToTempDir(
+      [
+        'src/lib/shiftEngine.ts',
+        'src/data/defaultScheduleCsv.ts',
+        'src/lib/scheduleParser.ts',
+        'src/lib/warehouseAttendanceEngine.ts',
+      ],
+      tmpDir
+    );
+    const parserMod = await import(pathToFileURL(path.join(tmpDir, 'scheduleParser.mjs')).href);
+    const csvMod = await import(pathToFileURL(path.join(tmpDir, 'defaultScheduleCsv.mjs')).href);
+    const attMod = await import(pathToFileURL(path.join(tmpDir, 'warehouseAttendanceEngine.mjs')).href);
+
+    const ds = parserMod.parseDelimitedSchedule(csvMod.DEFAULT_SCHEDULE_CSV, csvMod.DEFAULT_SCHEDULE_LABEL);
+
+    // On 2027-01-02: Group A=S3 (15), Group B=S1 (15), Group C=S2 (15), Group D=OFF, NON SHIFT=4 active (5JK)
+    const s2People = attMod.getScheduledPeopleForAttendanceShift(ds, '2027-01-02', '2');
+    assert.equal(s2People.length, 15);
+    assert.equal(s2People[0].position, 'Supervisor');
+    assert.equal(s2People[1].position, 'Leader');
+
+    const nonPeople = attMod.getScheduledPeopleForAttendanceShift(ds, '2027-01-02', 'NON');
+    assert.equal(nonPeople.length, 4);
+    assert.ok(nonPeople.some((p) => p.name === 'Egi'));
+
+    // On-duty SPV/Leader sorting puts Group C leads first for 2027-01-02 Shift 2
+    const leads = attMod.getSpvLeaderOptions(ds, '2027-01-02', '2');
+    assert.ok(leads.length >= 4);
+    assert.equal(leads[0].isOnDuty, true);
+    assert.equal(leads[0].name, 'Reka');
+
+    // Merge draft with saved record and backup employee
+    const erlan = ds.people.find((p) => p.name === 'Erlan');
+    const savedRecord = {
+      recordKey: '2027-01-02|2',
+      monthKey: '2027-01',
+      dateIso: '2027-01-02',
+      shiftCode: '2',
+      submittedBy: 'Reka',
+      tkbmCount: 8,
+      tkbmNote: 'WH-A 5 org, WH-CE 3 org',
+      entries: [
+        {
+          personId: s2People[0].id,
+          no: s2People[0].no,
+          name: s2People[0].name,
+          position: s2People[0].position,
+          warehouse: s2People[0].warehouse,
+          group: s2People[0].group,
+          status: 'H',
+          note: '',
+          isBackup: false,
+        },
+        {
+          personId: s2People[2].id,
+          no: s2People[2].no,
+          name: s2People[2].name,
+          position: s2People[2].position,
+          warehouse: s2People[2].warehouse,
+          group: s2People[2].group,
+          status: 'T',
+          note: 'Telat 15 menit',
+          isBackup: false,
+        },
+        {
+          personId: erlan.id,
+          no: erlan.no,
+          name: erlan.name,
+          position: erlan.position,
+          warehouse: erlan.warehouse,
+          group: erlan.group,
+          status: 'H',
+          note: 'Backup admin',
+          isBackup: true,
+        },
+      ],
+      summary: { total: 3, H: 2, T: 1, I: 0, S: 0, C: 0, A: 0, unmarked: 0 },
+      updatedAt: '2027-01-02T07:00:00Z',
+      sheetsSyncStatus: 'unconfigured',
+      sheetsSyncedAt: '',
+      sheetsSyncError: '',
+    };
+
+    const draft = attMod.buildInitialAttendanceDraft(ds, '2027-01-02', '2', savedRecord);
+    assert.equal(draft.length, 16); // 15 scheduled + 1 backup
+    assert.equal(draft.find((e) => e.personId === s2People[2].id)?.status, 'T');
+    assert.equal(draft.find((e) => e.personId === erlan.id)?.isBackup, true);
+
+    const sum = attMod.computeAttendanceSummary(draft);
+    assert.equal(sum.total, 16);
+    assert.equal(sum.H, 2);
+    assert.equal(sum.T, 1);
+    assert.equal(sum.unmarked, 13);
+
+    const waReport = attMod.buildAttendanceWhatsappReport({ ...savedRecord, entries: draft, summary: sum });
+    assert.ok(waReport.includes('TKBM (Tenaga Kerja Bongkar Muat):* 8 orang'));
+    assert.ok(waReport.includes('WH-A 5 org, WH-CE 3 org'));
+    assert.ok(waReport.includes('Telat 15 menit'));
+    assert.ok(waReport.includes('Erlan'));
+    assert.equal(waReport.includes('\u2014'), false);
+
+    const script = attMod.buildGoogleAppsScriptCode('secret123456');
+    assert.ok(script.includes("const SHARED_SECRET = 'secret123456';"));
+    assert.ok(script.includes('Absen_Karyawan'));
+    assert.ok(script.includes('Rekap_TKBM'));
+    assert.ok(script.includes('upsert_shift_attendance'));
+    assert.equal(script.includes('\u2014'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v55: Worker /api/wh-attendance-auth, config, and attendance API enforce password lock, HMAC sessions, SSRF guard, KV write diet, and Sheets sync', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-absen-worker-'));
+  try {
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    const kvMap = new Map();
+    const putKeys = [];
+    const pinSalt = '1122334455667788';
+    const pinDigest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(`${pinSalt}:2468`)
+    );
+    const pinHash = Array.from(new Uint8Array(pinDigest), (b) => b.toString(16).padStart(2, '0')).join('');
+    kvMap.set(
+      'ditya_privacy_lock_v1',
+      JSON.stringify({ enabled: true, pinHash, pinSalt, pinLength: 4 })
+    );
+
+    const mockEnv = {
+      DITYA_SYNC_KV: {
+        async get(key, type) {
+          const val = kvMap.get(key);
+          if (val === undefined) return null;
+          return type === 'json' ? JSON.parse(val) : val;
+        },
+        async put(key, val) {
+          putKeys.push(key);
+          kvMap.set(key, String(val));
+        },
+        async delete(key) {
+          kvMap.delete(key);
+        },
+      },
+    };
+
+    const t0 = Date.UTC(2027, 0, 2, 7, 0, 0);
+
+    // 1. Initial GET auth status shows unconfigured and requiresAdminPin=true
+    const statusRes = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth'),
+      mockEnv,
+      t0
+    );
+    assert.equal(statusRes.status, 200);
+    const statusJson = await statusRes.json();
+    assert.equal(statusJson.configured, false);
+    assert.equal(statusJson.requiresAdminPin, true);
+
+    // 2. Setup rejects wrong admin PIN
+    const badSetupRes = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'setup',
+          password: 'LincWH2027',
+          confirmPassword: 'LincWH2027',
+          adminPin: '9999',
+          officerName: 'Reka',
+        }),
+      }),
+      mockEnv,
+      t0
+    );
+    assert.equal(badSetupRes.status, 401);
+
+    // 3. Setup with valid admin PIN succeeds and issues session token
+    const setupRes = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'setup',
+          password: 'LincWH2027',
+          confirmPassword: 'LincWH2027',
+          adminPin: '2468',
+          officerName: 'Reka',
+        }),
+      }),
+      mockEnv,
+      t0
+    );
+    assert.equal(setupRes.status, 200);
+    const setupJson = await setupRes.json();
+    assert.equal(setupJson.ok, true);
+    assert.ok(setupJson.token.startsWith('v1.'));
+
+    // 4. Login wrong password = 401 (0 KV puts); valid password = 200 (0 KV puts)
+    putKeys.length = 0;
+    const badLogin = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'login', password: 'WrongPassword!' }),
+      }),
+      mockEnv,
+      t0 + 1000
+    );
+    assert.equal(badLogin.status, 401);
+    assert.equal(putKeys.length, 0);
+
+    const okLogin = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'login', password: 'LincWH2027', officerName: 'De Akbar Nurdiansyah' }),
+      }),
+      mockEnv,
+      t0 + 2000
+    );
+    assert.equal(okLogin.status, 200);
+    const loginJson = await okLogin.json();
+    assert.equal(putKeys.length, 0);
+    const token1 = loginJson.token;
+
+    // 5. Protected attendance GET/POST reject missing token with 401
+    const unauthGet = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance?month=2027-01'),
+      mockEnv,
+      t0 + 3000
+    );
+    assert.equal(unauthGet.status, 401);
+
+    // 6. SSRF guard rejects non-Google Apps Script webhook URL
+    const ssrfRes = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token1}`,
+        },
+        body: JSON.stringify({
+          action: 'update-sheets',
+          webhookUrl: 'https://evil.example.com/steal',
+        }),
+      }),
+      mockEnv,
+      t0 + 4000
+    );
+    assert.equal(ssrfRes.status, 400);
+
+    // 7. Save valid Google Apps Script webhook URL
+    const sheetsUrl = 'https://script.google.com/macros/s/AKfycbxMockDeploymentId123/exec';
+    const saveCfgRes = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token1}`,
+        },
+        body: JSON.stringify({
+          action: 'update-sheets',
+          webhookUrl: sheetsUrl,
+        }),
+      }),
+      mockEnv,
+      t0 + 5000
+    );
+    assert.equal(saveCfgRes.status, 200);
+    const saveCfgJson = await saveCfgRes.json();
+    assert.equal(saveCfgJson.sheetsConnected, true);
+    assert.ok(saveCfgJson.sheetsSecret);
+
+    // 8. Save shift attendance + TKBM pushes to mock Sheets webhook and stores in monthly KV
+    const webhookCalls = [];
+    const mockFetch = async (url, init) => {
+      webhookCalls.push({ url, body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const payload = {
+      dateIso: '2027-01-02',
+      shiftCode: '2',
+      submittedBy: 'De Akbar Nurdiansyah',
+      tkbmCount: 7,
+      tkbmNote: 'WH-A 4, WH-CE 3',
+      entries: [
+        {
+          personId: 'p-gilar',
+          no: '39',
+          name: 'Gilar Wahiditya Eka Putra',
+          position: 'Admin WH',
+          warehouse: 'WH-A',
+          group: 'Group C',
+          status: 'H',
+          note: '',
+          isBackup: false,
+        },
+      ],
+    };
+
+    putKeys.length = 0;
+    const saveAttRes = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token1}`,
+        },
+        body: JSON.stringify(payload),
+      }),
+      mockEnv,
+      t0 + 6000,
+      mockFetch
+    );
+    assert.equal(saveAttRes.status, 200);
+    const saveAttJson = await saveAttRes.json();
+    assert.equal(saveAttJson.record.tkbmCount, 7);
+    assert.equal(saveAttJson.record.sheetsSyncStatus, 'synced');
+    assert.equal(saveAttJson.skippedKvWrite, false);
+    assert.equal(webhookCalls.length, 1);
+    assert.equal(webhookCalls[0].url, sheetsUrl);
+    assert.equal(webhookCalls[0].body.secret, saveCfgJson.sheetsSecret);
+    assert.equal(webhookCalls[0].body.type, 'upsert_shift_attendance');
+    assert.equal(webhookCalls[0].body.tkbmRow[4], 7);
+    assert.equal(putKeys.filter((k) => k === 'ditya_wh_attendance_month_v1:2027-01').length, 1);
+
+    // 9. Re-saving identical synced attendance skips KV write and webhook call
+    putKeys.length = 0;
+    const resameRes = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token1}`,
+        },
+        body: JSON.stringify(payload),
+      }),
+      mockEnv,
+      t0 + 7000,
+      mockFetch
+    );
+    assert.equal(resameRes.status, 200);
+    const resameJson = await resameRes.json();
+    assert.equal(resameJson.skippedKvWrite, true);
+    assert.equal(putKeys.length, 0);
+    assert.equal(webhookCalls.length, 1);
+
+    // 10. Password change increments tokenVersion and invalidates old token1
+    const chgRes = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token1}`,
+        },
+        body: JSON.stringify({
+          action: 'change-password',
+          currentPassword: 'LincWH2027',
+          newPassword: 'NewSpvPass2027',
+          confirmPassword: 'NewSpvPass2027',
+        }),
+      }),
+      mockEnv,
+      t0 + 8000
+    );
+    assert.equal(chgRes.status, 200);
+    const chgJson = await chgRes.json();
+    assert.ok(chgJson.token);
+    assert.notEqual(chgJson.token, token1);
+
+    const oldTokenCheck = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance?month=2027-01', {
+        headers: { Authorization: `Bearer ${token1}` },
+      }),
+      mockEnv,
+      t0 + 9000
+    );
+    assert.equal(oldTokenCheck.status, 401);
+
+    const newTokenCheck = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance?month=2027-01', {
+        headers: { Authorization: `Bearer ${chgJson.token}` },
+      }),
+      mockEnv,
+      t0 + 9000
+    );
+    assert.equal(newTokenCheck.status, 200);
+    const monthJson = await newTokenCheck.json();
+    assert.equal(monthJson.records.length, 1);
+    assert.equal(monthJson.records[0].tkbmCount, 7);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 
