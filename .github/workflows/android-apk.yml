@@ -16,7 +16,14 @@ jobs:
         with: { gradle-version: '8.8' }
       - name: Build APK
         working-directory: android
-        run: gradle --no-daemon assembleRelease
+        env:
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/dityahub.jks"
+          export KEYSTORE_PATH="$RUNNER_TEMP/dityahub.jks"
+          VC=$((100 + ${{ github.run_number }}))
+          echo "{\"versionCode\":$VC,\"versionName\":\"1.$VC\"}" > ../version.json
+          gradle --no-daemon assembleRelease -PverCode=$VC -PverName=1.$VC
       - name: Rename
         run: cp android/app/build/outputs/apk/release/app-release.apk DityaHub.apk
       - uses: actions/upload-artifact@v4
@@ -25,4 +32,4 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           gh release delete apk-latest --yes --cleanup-tag || true
-          gh release create apk-latest DityaHub.apk --title "Ditya Hub Android APK" --notes "APK Android Ditya Hub (membuka https://ditya-hub.wahidityagilar6.workers.dev)."
+          gh release create apk-latest DityaHub.apk version.json --title "Ditya Hub Android APK" --notes "APK Android Ditya Hub (membuka https://ditya-hub.wahidityagilar6.workers.dev)."
