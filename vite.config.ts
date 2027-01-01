@@ -4,7 +4,8 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   build: {
-    target: 'es2022',
+    target: ['es2019', 'chrome61', 'safari12'],
+    cssTarget: 'chrome61',
     sourcemap: false,
     rollupOptions: {
       output: {

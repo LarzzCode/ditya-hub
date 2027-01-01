@@ -1,4 +1,8 @@
 plugins { id 'com.android.application' }
+def ksPath = System.getenv('KEYSTORE_PATH')
+def ksPass = System.getenv('KEY_PASSWORD')
+def vCode = (project.findProperty('verCode') ?: '3').toString().toInteger()
+def vName = (project.findProperty('verName') ?: '1.2').toString()
 android {
     namespace 'com.larzzcode.dityahub'
     compileSdk 34
@@ -6,19 +10,23 @@ android {
         applicationId 'com.larzzcode.dityahub'
         minSdk 24
         targetSdk 34
-        versionCode (project.findProperty('verCode') ?: '3').toInteger()
-        versionName (project.findProperty('verName') ?: '1.2')
+        versionCode = vCode
+        versionName = vName
     }
     signingConfigs {
         ci {
-            def ks = System.getenv('KEYSTORE_PATH')
-            if (ks) {
-                storeFile file(ks)
-                storePassword System.getenv('KEY_PASSWORD')
-                keyAlias 'dityahub'
-                keyPassword System.getenv('KEY_PASSWORD')
+            if (ksPath) {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = 'dityahub'
+                keyPassword = ksPass
             }
         }
     }
-    buildTypes { release { minifyEnabled false; signingConfig (System.getenv('KEYSTORE_PATH') ? signingConfigs.ci : signingConfigs.debug) } }
+    buildTypes {
+        release {
+            minifyEnabled = false
+            signingConfig = ksPath ? signingConfigs.ci : signingConfigs.debug
+        }
+    }
 }
