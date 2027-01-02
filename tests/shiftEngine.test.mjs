@@ -6831,6 +6831,481 @@ test('v56: Worker /api/realtime-feed serves 0-write GET, deduplicates events, bo
   }
 });
 
+test('v57: warehouseAttendanceEngine analytics, area-split TKBM, lock checks, and SPV quick schedule patches', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-att-p2-'));
+  try {
+    await transpileTsToTempDir(
+      [
+        'src/lib/shiftEngine.ts',
+        'src/lib/scheduleParser.ts',
+        'src/lib/warehouseAttendanceEngine.ts',
+      ],
+      tmpDir
+    );
+    const engine = await import(pathToFileURL(path.join(tmpDir, 'warehouseAttendanceEngine.mjs')).href);
+
+    // 1. Area-split TKBM resolution & legacy v55 total-only fallback
+    const splitNew = engine.resolveRecordTkbmAreaSplit({ tkbmCount: 9, tkbmWhA: 5, tkbmWhCe: 4 });
+    assert.equal(splitNew.tkbmWhA, 5);
+    assert.equal(splitNew.tkbmWhCe, 4);
+    assert.equal(splitNew.tkbmCount, 9);
+    assert.equal(splitNew.isLegacyUnassigned, false);
+
+    const splitLegacy = engine.resolveRecordTkbmAreaSplit({ tkbmCount: 7 });
+    assert.equal(splitLegacy.tkbmWhA, 0);
+    assert.equal(splitLegacy.tkbmWhCe, 0);
+    assert.equal(splitLegacy.tkbmCount, 7);
+    assert.equal(splitLegacy.isLegacyUnassigned, true);
+
+    // 2. Lock check helper
+    const baseMs = Date.UTC(2027, 0, 2, 6, 0, 0);
+    const freshRec = { manualLocked: false, createdAt: new Date(baseMs).toISOString(), updatedAt: new Date(baseMs).toISOString() };
+    assert.equal(engine.isShiftRecordLocked(freshRec, 24, baseMs + 2 * 3600 * 1000).locked, false);
+    const autoLocked = engine.isShiftRecordLocked(freshRec, 24, baseMs + 26 * 3600 * 1000);
+    assert.equal(autoLocked.locked, true);
+    assert.equal(autoLocked.reason, 'auto');
+    assert.equal(engine.isShiftRecordLocked(freshRec, 0, baseMs + 72 * 3600 * 1000).locked, false);
+    const manualLocked = engine.isShiftRecordLocked({ ...freshRec, manualLocked: true }, 24, baseMs + 1000);
+    assert.equal(manualLocked.locked, true);
+    assert.equal(manualLocked.reason, 'manual');
+
+    // 3. Monthly analytics across split + legacy records
+    const dataset = {
+      label: 'Jadwal Tes Januari 2027',
+      dates: ['2027-01-01', '2027-01-02'],
+      people: [
+        { id: 'p-a', no: '1', position: 'Picker', roleGroup: 'Operator', name: 'Andi', source: '', company: '', warehouse: 'WH-A', group: 'Group A', shifts: { '2027-01-01': '1', '2027-01-02': '1' } },
+        { id: 'p-b', no: '2', position: 'Checker', roleGroup: 'Operator', name: 'Budi', source: '', company: '', warehouse: 'WH-CE', group: 'Group B', shifts: { '2027-01-01': '1', '2027-01-02': '2' } },
+        { id: 'p-c', no: '3', position: 'Admin WH', roleGroup: 'Admin WH', name: 'Citra', source: '', company: '', warehouse: 'WH-A', group: 'Group C', shifts: { '2027-01-01': '2', '2027-01-02': '1' } },
+      ],
+    };
+
+    const records = [
+      {
+        recordKey: '2027-01-01|1',
+        monthKey: '2027-01',
+        dateIso: '2027-01-01',
+        shiftCode: '1',
+        submittedBy: 'Reka',
+        tkbmCount: 9,
+        tkbmWhA: 5,
+        tkbmWhCe: 4,
+        tkbmNote: 'Split OK',
+        revision: 2,
+        entries: [
+          { personId: 'p-a', no: '1', name: 'Andi', position: 'Picker', warehouse: 'WH-A', group: 'Group A', status: 'H', note: '', isBackup: false },
+          { personId: 'p-b', no: '2', name: 'Budi', position: 'Checker', warehouse: 'WH-CE', group: 'Group B', status: 'T', note: '10 mnt', isBackup: false },
+        ],
+        summary: { total: 2, H: 1, T: 1, I: 0, S: 0, C: 0, A: 0, unmarked: 0 },
+        updatedAt: new Date(baseMs).toISOString(),
+        sheetsSyncStatus: 'synced',
+        sheetsSyncedAt: '',
+        sheetsSyncError: '',
+      },
+      {
+        recordKey: '2027-01-02|1',
+        monthKey: '2027-01',
+        dateIso: '2027-01-02',
+        shiftCode: '1',
+        submittedBy: 'Reka',
+        tkbmCount: 7,
+        tkbmNote: 'Legacy',
+        revision: 1,
+        entries: [
+          { personId: 'p-a', no: '1', name: 'Andi', position: 'Picker', warehouse: 'WH-A', group: 'Group A', status: 'A', note: 'Tanpa kabar', isBackup: false },
+          { personId: 'p-c', no: '3', name: 'Citra', position: 'Admin WH', warehouse: 'WH-A', group: 'Group C', status: 'I', note: 'Keperluan', isBackup: false },
+        ],
+        summary: { total: 2, H: 0, T: 0, I: 1, S: 0, C: 0, A: 1, unmarked: 0 },
+        updatedAt: new Date(baseMs + 3600 * 1000).toISOString(),
+        sheetsSyncStatus: 'unconfigured',
+        sheetsSyncedAt: '',
+        sheetsSyncError: '',
+      },
+    ];
+
+    const analytics = engine.computeMonthlyAttendanceAnalytics(records, dataset, '2027-01');
+    assert.equal(analytics.recordedShiftsCount, 2);
+    assert.equal(analytics.markedEntriesTotal, 4);
+    assert.equal(analytics.overallAttendancePct, 50);
+    assert.equal(analytics.punctualPct, 25);
+    assert.equal(analytics.tkbmTotal, 16);
+    assert.equal(analytics.tkbmWhATotal, 5);
+    assert.equal(analytics.tkbmWhCeTotal, 4);
+    assert.equal(analytics.tkbmUnassignedTotal, 7);
+    assert.equal(analytics.dailyTkbmSeries.length, 2);
+    assert.equal(analytics.peakTkbmDay?.dateIso, '2027-01-01');
+    const whA = analytics.warehouseMetrics.find((w) => w.warehouse === 'WH-A');
+    const whCe = analytics.warehouseMetrics.find((w) => w.warehouse === 'WH-CE');
+    assert.equal(whA?.tkbmTotal, 5);
+    assert.equal(whCe?.tkbmTotal, 4);
+    assert.equal(analytics.attentionEmployees.length, 1);
+    assert.equal(analytics.attentionEmployees[0].name, 'Andi');
+
+    // 4. Quick patches & shift swap
+    const swapPatches = engine.buildShiftSwapPatches(dataset, 'p-b', 'p-c', '2027-01-02');
+    assert.equal(swapPatches.length, 2);
+    const patched = engine.applyQuickPatchesToDataset(dataset, swapPatches, 'Reka');
+    assert.equal(patched.changedCells, 2);
+    assert.equal(patched.dataset.people.find((p) => p.id === 'p-b')?.shifts['2027-01-02'], '1');
+    assert.equal(patched.dataset.people.find((p) => p.id === 'p-c')?.shifts['2027-01-02'], '2');
+
+    // 5. WhatsApp report split/revision & 18-column Apps Script headers
+    const waText = engine.buildAttendanceWhatsappReport(records[0]);
+    assert.ok(waText.includes('*TKBM (Tenaga Kerja Bongkar Muat):* 9 orang'));
+    assert.ok(waText.includes('Rincian Area TKBM: WH-A 5 orang | WH-CE 4 orang'));
+    assert.ok(waText.includes('Revisi: #2'));
+    const gas = engine.buildGoogleAppsScriptCode('secret123');
+    for (const header of ['TKBM_WH_A', 'TKBM_WH_CE', 'Revisi', 'Log_Terakhir']) {
+      assert.ok(gas.includes(header), `Expected Apps Script header ${header}`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v57: Worker /api/wh-attendance area-split TKBM, auto-lock 423 override, auditLog, and SPV /api/public-roster Bearer auth', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-att-p2-worker-'));
+  try {
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    const kvMap = new Map();
+    const putKeys = [];
+    const pinSalt = 'fedcba9876543210';
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(`${pinSalt}:2468`)
+    );
+    const pinHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    kvMap.set(
+      'ditya_privacy_lock_v1',
+      JSON.stringify({ enabled: true, pinHash, pinSalt, pinLength: 4 })
+    );
+
+    const mockEnv = {
+      DITYA_SYNC_KV: {
+        async get(key, type) {
+          const val = kvMap.get(key);
+          if (val === undefined) return null;
+          return type === 'json' ? JSON.parse(val) : val;
+        },
+        async put(key, val) {
+          putKeys.push(key);
+          kvMap.set(key, String(val));
+        },
+        async delete(key) {
+          kvMap.delete(key);
+        },
+      },
+    };
+
+    const t0 = Date.UTC(2027, 0, 2, 6, 0, 0);
+
+    // 1. Setup & login SPV password
+    const setupRes = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'setup',
+          password: 'LincWH2027',
+          confirmPassword: 'LincWH2027',
+          adminPin: '2468',
+          officerName: 'Reka',
+        }),
+      }),
+      mockEnv,
+      t0
+    );
+    assert.equal(setupRes.status, 200);
+    const setupJson = await setupRes.json();
+    const spvToken = setupJson.token;
+    assert.ok(spvToken);
+
+    // Configure Sheets webhook
+    const sheetsUrl = 'https://script.google.com/macros/s/AKfycbxPhase2Test/exec';
+    const cfgRes = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken}` },
+        body: JSON.stringify({ action: 'update-sheets', webhookUrl: sheetsUrl }),
+      }),
+      mockEnv,
+      t0 + 1000
+    );
+    assert.equal(cfgRes.status, 200);
+
+    const webhookCalls = [];
+    const mockFetch = async (url, init) => {
+      webhookCalls.push({ url, body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    // 2. Save initial attendance with WH-A / WH-CE split
+    const baseEntries = [
+      { personId: 'p-1', no: '1', name: 'Erlan', position: 'Admin WH', warehouse: 'WH-A', group: 'Group A', status: 'H', note: '', isBackup: false },
+    ];
+    const save1 = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken}` },
+        body: JSON.stringify({
+          dateIso: '2027-01-02',
+          shiftCode: '1',
+          submittedBy: 'Reka',
+          tkbmCount: 0,
+          tkbmWhA: 5,
+          tkbmWhCe: 4,
+          tkbmNote: 'Pagi ramai',
+          entries: baseEntries,
+        }),
+      }),
+      mockEnv,
+      t0,
+      mockFetch
+    );
+    assert.equal(save1.status, 200);
+    const json1 = await save1.json();
+    assert.equal(json1.record.tkbmCount, 9);
+    assert.equal(json1.record.tkbmWhA, 5);
+    assert.equal(json1.record.tkbmWhCe, 4);
+    assert.equal(json1.record.revision, 1);
+    assert.equal(json1.record.auditLog.length, 1);
+    assert.equal(json1.record.auditLog[0].action, 'created');
+    assert.equal(webhookCalls[0].body.tkbmRow[4], 9);
+    assert.equal(webhookCalls[0].body.tkbmRow[14], 5);
+    assert.equal(webhookCalls[0].body.tkbmRow[15], 4);
+    assert.equal(webhookCalls[0].body.tkbmRow[16], 1);
+
+    // 3. Edit within 24h window (+2h)
+    const save2 = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken}` },
+        body: JSON.stringify({
+          dateIso: '2027-01-02',
+          shiftCode: '1',
+          submittedBy: 'Reka',
+          tkbmCount: 0,
+          tkbmWhA: 6,
+          tkbmWhCe: 4,
+          tkbmNote: 'Tambah 1 org WH-A',
+          entries: baseEntries,
+        }),
+      }),
+      mockEnv,
+      t0 + 2 * 3600 * 1000,
+      mockFetch
+    );
+    assert.equal(save2.status, 200);
+    const json2 = await save2.json();
+    assert.equal(json2.record.tkbmCount, 10);
+    assert.equal(json2.record.revision, 2);
+    assert.equal(json2.record.auditLog.length, 2);
+    assert.equal(json2.record.auditLog[0].action, 'updated');
+    assert.ok(json2.record.auditLog[0].summaryText.includes('TKBM'));
+
+    // 4. Re-login at +26h (since session TTL is 12h), then edit past 24h without / with wrong unlockPassword -> 423 and 0 KV writes
+    const reloginRes = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'login',
+          password: 'LincWH2027',
+          officerName: 'Reka',
+        }),
+      }),
+      mockEnv,
+      t0 + 26 * 3600 * 1000
+    );
+    assert.equal(reloginRes.status, 200);
+    const spvToken2 = (await reloginRes.json()).token;
+    assert.ok(spvToken2);
+
+    putKeys.length = 0;
+    const lockedNoPwd = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken2}` },
+        body: JSON.stringify({
+          dateIso: '2027-01-02',
+          shiftCode: '1',
+          submittedBy: 'Reka',
+          tkbmWhA: 7,
+          tkbmWhCe: 4,
+          tkbmNote: 'Late edit',
+          entries: baseEntries,
+        }),
+      }),
+      mockEnv,
+      t0 + 26 * 3600 * 1000,
+      mockFetch
+    );
+    assert.equal(lockedNoPwd.status, 423);
+    assert.equal((await lockedNoPwd.json()).locked, true);
+    assert.equal(putKeys.length, 0);
+
+    const lockedBadPwd = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken2}` },
+        body: JSON.stringify({
+          dateIso: '2027-01-02',
+          shiftCode: '1',
+          submittedBy: 'Reka',
+          tkbmWhA: 7,
+          tkbmWhCe: 4,
+          tkbmNote: 'Late edit',
+          unlockPassword: 'WrongPassword',
+          entries: baseEntries,
+        }),
+      }),
+      mockEnv,
+      t0 + 26 * 3600 * 1000,
+      mockFetch
+    );
+    assert.equal(lockedBadPwd.status, 423);
+    assert.equal(putKeys.length, 0);
+
+    // 5. Retry past 24h with valid unlockPassword -> 200, rev #3, action unlocked_edit
+    const save3 = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken2}` },
+        body: JSON.stringify({
+          dateIso: '2027-01-02',
+          shiftCode: '1',
+          submittedBy: 'Reka',
+          tkbmWhA: 7,
+          tkbmWhCe: 4,
+          tkbmNote: 'Koreksi terlambat',
+          unlockPassword: 'LincWH2027',
+          entries: baseEntries,
+        }),
+      }),
+      mockEnv,
+      t0 + 26 * 3600 * 1000,
+      mockFetch
+    );
+    assert.equal(save3.status, 200);
+    const json3 = await save3.json();
+    assert.equal(json3.record.revision, 3);
+    assert.equal(json3.record.auditLog[0].action, 'unlocked_edit');
+
+    // 6. Auto-lock policy update validation
+    const badPolicy = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken2}` },
+        body: JSON.stringify({ action: 'update-policy', autoLockHours: 5 }),
+      }),
+      mockEnv,
+      t0 + 27 * 3600 * 1000
+    );
+    assert.equal(badPolicy.status, 400);
+
+    const okPolicy = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken2}` },
+        body: JSON.stringify({ action: 'update-policy', autoLockHours: 48 }),
+      }),
+      mockEnv,
+      t0 + 27 * 3600 * 1000
+    );
+    assert.equal(okPolicy.status, 200);
+    assert.equal((await okPolicy.json()).autoLockHours, 48);
+
+    // 7. SPV Bearer token on /api/public-roster POST & DELETE without private PIN
+    const rosterDataset = {
+      label: 'Jadwal SPV Januari 2027',
+      dates: ['2027-01-01', '2027-01-02'],
+      people: [
+        {
+          id: 'p-1',
+          no: '1',
+          position: 'Admin WH',
+          roleGroup: 'Admin WH',
+          name: 'Erlan',
+          source: 'External',
+          company: 'Linc Contract',
+          warehouse: 'WH-A',
+          group: 'Group A',
+          shifts: { '2027-01-01': '1', '2027-01-02': '2' },
+        },
+      ],
+    };
+
+    const badBearer = await workerMod.handlePublicRosterRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/public-roster', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer invalid.token.here' },
+        body: JSON.stringify({ dataset: rosterDataset }),
+      }),
+      mockEnv,
+      t0 + 28 * 3600 * 1000
+    );
+    assert.equal(badBearer.status, 401);
+
+    const spvPost = await workerMod.handlePublicRosterRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/public-roster', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken2}` },
+        body: JSON.stringify({ dataset: rosterDataset, officerName: 'Reka' }),
+      }),
+      mockEnv,
+      t0 + 28 * 3600 * 1000
+    );
+    assert.equal(spvPost.status, 200);
+    const spvPostJson = await spvPost.json();
+    assert.equal(spvPostJson.ok, true);
+    assert.equal(spvPostJson.skippedKvWrite, false);
+    assert.equal(spvPostJson.dataset.updatedBy, 'Reka');
+
+    putKeys.length = 0;
+    const spvDupPost = await workerMod.handlePublicRosterRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/public-roster', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken2}` },
+        body: JSON.stringify({ dataset: rosterDataset, officerName: 'Reka' }),
+      }),
+      mockEnv,
+      t0 + 29 * 3600 * 1000
+    );
+    assert.equal(spvDupPost.status, 200);
+    assert.equal((await spvDupPost.json()).skippedKvWrite, true);
+    assert.equal(putKeys.length, 0);
+
+    const spvDel = await workerMod.handlePublicRosterRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/public-roster', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken2}` },
+        body: JSON.stringify({ officerName: 'Reka' }),
+      }),
+      mockEnv,
+      t0 + 30 * 3600 * 1000
+    );
+    assert.equal(spvDel.status, 200);
+    assert.equal((await spvDel.json()).dataset, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 
 
 

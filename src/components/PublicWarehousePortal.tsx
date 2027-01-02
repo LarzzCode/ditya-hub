@@ -1340,6 +1340,11 @@ export const PublicWarehousePortal: React.FC = () => {
                 : jakartaNow.isoDate
             }
             defaultShiftBucket={activeDuty.activeShift}
+            isCustomCloudSchedule={Boolean(cloudDataset)}
+            cloudScheduleUpdatedAt={cloudDataset?.updatedAt || ''}
+            onScheduleDatasetChange={(nextDs, updatedAt) => {
+              setCloudDataset(nextDs ? { dataset: nextDs, updatedAt } : null);
+            }}
             onUnlockChange={setAbsenUnlocked}
             onToast={showToast}
             onTaptic={firePortalTaptic}

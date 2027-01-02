@@ -5873,12 +5873,17 @@ export function sanitizePublicRosterPayload(raw) {
     typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
       ? raw.updatedAt.trim().slice(0, 40)
       : '';
+  const updatedBy =
+    typeof raw.updatedBy === 'string' && raw.updatedBy.trim()
+      ? raw.updatedBy.trim().slice(0, 80)
+      : '';
 
   return {
     label,
     dates,
     people,
     ...(updatedAt ? { updatedAt } : {}),
+    ...(updatedBy ? { updatedBy } : {}),
   };
 }
 
@@ -5913,15 +5918,25 @@ export async function handlePublicRosterRequest(request, env, nowMs = Date.now()
       return jsonResponse({ error: 'Invalid JSON body' }, 400, request);
     }
 
-    const storedLock = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json');
-    if (storedLock && storedLock.enabled === true) {
-      const authorized = await verifyServerPinAuthorization(body?.pin, storedLock);
-      if (!authorized) {
-        return jsonResponse(
-          { error: 'PIN Privasi tidak valid untuk memperbarui Portal Publik.' },
-          401,
-          request
-        );
+    const bearer = extractBearerToken(request);
+    let updatedBy = '';
+    if (bearer) {
+      const attAuth = await authenticateAttendanceRequest(request, env, nowMs);
+      if (!attAuth.ok) return attAuth.response;
+      updatedBy = String(attAuth.session.officerName || body?.officerName || 'SPV / Leader')
+        .trim()
+        .slice(0, 80);
+    } else {
+      const storedLock = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json');
+      if (storedLock && storedLock.enabled === true) {
+        const authorized = await verifyServerPinAuthorization(body?.pin, storedLock);
+        if (!authorized) {
+          return jsonResponse(
+            { error: 'PIN Privasi tidak valid untuk memperbarui Portal Publik.' },
+            401,
+            request
+          );
+        }
       }
     }
 
@@ -5930,9 +5945,28 @@ export async function handlePublicRosterRequest(request, env, nowMs = Date.now()
       return jsonResponse({ error: 'Format dataset jadwal tidak valid.' }, 400, request);
     }
 
+    const existingRaw = await env.DITYA_SYNC_KV.get(PUBLIC_ROSTER_KV_KEY, 'json').catch(() => null);
+    const existingClean = sanitizePublicRosterPayload(existingRaw);
+    const nextSig = JSON.stringify({
+      label: sanitized.label,
+      dates: sanitized.dates,
+      people: sanitized.people,
+    });
+    const prevSig = existingClean
+      ? JSON.stringify({
+          label: existingClean.label,
+          dates: existingClean.dates,
+          people: existingClean.people,
+        })
+      : '';
+    if (existingClean && nextSig === prevSig) {
+      return jsonResponse({ ok: true, dataset: existingClean, skippedKvWrite: true }, 200, request);
+    }
+
     const saved = {
       ...sanitized,
       updatedAt: new Date(nowMs).toISOString(),
+      ...(updatedBy ? { updatedBy } : {}),
     };
     await env.DITYA_SYNC_KV.put(PUBLIC_ROSTER_KV_KEY, JSON.stringify(saved));
     await appendRealtimeFeedEvent(
@@ -5942,25 +5976,35 @@ export async function handlePublicRosterRequest(request, env, nowMs = Date.now()
         category: 'wh_roster',
         priority: 'normal',
         title: 'Jadwal WH Diperbarui',
-        body: `${saved.label} (${saved.people.length} personel, ${saved.dates.length} hari).`,
+        body: `${saved.label} (${saved.people.length} personel, ${saved.dates.length} hari)${updatedBy ? ` oleh ${updatedBy}` : ''}.`,
         targetPath: '/jadwal-wh',
       },
       nowMs
     );
-    return jsonResponse({ ok: true, dataset: saved }, 200, request);
+    return jsonResponse({ ok: true, dataset: saved, skippedKvWrite: false }, 200, request);
   }
 
   if (request.method === 'DELETE') {
     const body = await request.json().catch(() => ({}));
-    const storedLock = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json');
-    if (storedLock && storedLock.enabled === true) {
-      const authorized = await verifyServerPinAuthorization(body?.pin, storedLock);
-      if (!authorized) {
-        return jsonResponse(
-          { error: 'PIN Privasi tidak valid untuk mereset Portal Publik.' },
-          401,
-          request
-        );
+    const bearer = extractBearerToken(request);
+    let updatedBy = '';
+    if (bearer) {
+      const attAuth = await authenticateAttendanceRequest(request, env, nowMs);
+      if (!attAuth.ok) return attAuth.response;
+      updatedBy = String(attAuth.session.officerName || body?.officerName || 'SPV / Leader')
+        .trim()
+        .slice(0, 80);
+    } else {
+      const storedLock = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json');
+      if (storedLock && storedLock.enabled === true) {
+        const authorized = await verifyServerPinAuthorization(body?.pin, storedLock);
+        if (!authorized) {
+          return jsonResponse(
+            { error: 'PIN Privasi tidak valid untuk mereset Portal Publik.' },
+            401,
+            request
+          );
+        }
       }
     }
 
@@ -5976,7 +6020,9 @@ export async function handlePublicRosterRequest(request, env, nowMs = Date.now()
         category: 'wh_roster',
         priority: 'normal',
         title: 'Jadwal WH Direset ke Default',
-        body: 'Portal Jadwal WH kembali menggunakan jadwal bawaan terbaru.',
+        body: updatedBy
+          ? `Portal Jadwal WH dikembalikan ke jadwal bawaan oleh ${updatedBy}.`
+          : 'Portal Jadwal WH kembali menggunakan jadwal bawaan terbaru.',
         targetPath: '/jadwal-wh',
       },
       nowMs
@@ -6133,6 +6179,12 @@ async function resolveAttendanceConfig(env) {
     (typeof stored?.sheetsSecret === 'string' && stored.sheetsSecret) ||
     '';
 
+  const rawAutoLock = Number(stored?.autoLockHours);
+  const autoLockHours =
+    Number.isFinite(rawAutoLock) && [0, 12, 24, 48, 72].includes(Math.round(rawAutoLock))
+      ? Math.round(rawAutoLock)
+      : 24;
+
   return {
     stored: stored && typeof stored === 'object' ? stored : null,
     configured,
@@ -6141,11 +6193,120 @@ async function resolveAttendanceConfig(env) {
     hasEnvSheets,
     sessionSecret,
     tokenVersion,
+    autoLockHours,
     sheetsConnected: Boolean(sheetsWebhookUrl),
     sheetsWebhookUrl,
     sheetsSecret,
     sheetsUrlPreview: maskSheetsWebhookUrl(sheetsWebhookUrl),
     updatedAt: typeof stored?.updatedAt === 'string' ? stored.updatedAt : '',
+  };
+}
+
+async function verifyAttendanceRawPassword(candidate, config) {
+  const pwd = typeof candidate === 'string' ? candidate : '';
+  if (!pwd || !config) return false;
+  if (config.hasEnvPassword) {
+    return constantTimeEqualStr(pwd, config.envPassword);
+  }
+  if (config.stored?.passwordHash && config.stored?.passwordSalt) {
+    const candidateHash = await hashAttendancePassword(pwd, config.stored.passwordSalt);
+    return constantTimeEqualStr(candidateHash, config.stored.passwordHash);
+  }
+  return false;
+}
+
+function isAttendanceRecordLockedWorker(existing, autoLockHours, nowMs = Date.now()) {
+  if (!existing || typeof existing !== 'object') return false;
+  if (existing.manualLocked === true) return true;
+  const limitHours = Number(autoLockHours);
+  if (Number.isFinite(limitHours) && limitHours > 0) {
+    const baseMs = Date.parse(existing.createdAt || existing.updatedAt || '');
+    if (Number.isFinite(baseMs) && nowMs - baseMs >= limitHours * 3600 * 1000) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function clampTkbmInt(val) {
+  const parsed = Math.round(Number(val ?? 0));
+  return Number.isFinite(parsed) ? Math.max(0, Math.min(999, parsed)) : 0;
+}
+
+function buildAttendanceAuditEntry(existing, sanitized, actorName, wasLocked, nowMs = Date.now()) {
+  const at = new Date(nowMs).toISOString();
+  const atWib = `${formatWibTimestampWorker(at)} WIB`;
+  const revision = existing ? (Number(existing.revision) || 1) + 1 : 1;
+  const action = !existing ? 'created' : wasLocked ? 'unlocked_edit' : 'updated';
+  const sum = sanitized.summary || { total: 0, H: 0 };
+  let summaryText = '';
+
+  if (!existing) {
+    const splitPart =
+      sanitized.tkbmWhA > 0 || sanitized.tkbmWhCe > 0
+        ? ` (WH-A ${sanitized.tkbmWhA}, WH-CE ${sanitized.tkbmWhCe})`
+        : '';
+    summaryText = `Input awal: Hadir ${sum.H}/${sum.total}, TKBM ${sanitized.tkbmCount}${splitPart}`;
+  } else {
+    const parts = [];
+    const prevById = new Map();
+    if (Array.isArray(existing.entries)) {
+      for (const e of existing.entries) {
+        if (e && e.personId) prevById.set(e.personId, e);
+      }
+    }
+    const statusChanges = [];
+    let backupDelta = 0;
+    for (const e of sanitized.entries) {
+      const prev = prevById.get(e.personId);
+      if (!prev) {
+        if (e.isBackup) backupDelta += 1;
+        if (e.status) statusChanges.push(`${e.name}: ->${e.status}`);
+      } else if (prev.status !== e.status) {
+        statusChanges.push(`${e.name}: ${prev.status || '-' }->${e.status || '-'}`);
+      }
+    }
+    if (statusChanges.length > 0) {
+      const preview = statusChanges.slice(0, 2).join(', ');
+      parts.push(
+        statusChanges.length > 2
+          ? `${statusChanges.length} status diubah (${preview}, +${statusChanges.length - 2})`
+          : preview
+      );
+    }
+    if (backupDelta > 0) {
+      parts.push(`+${backupDelta} backup`);
+    }
+    const prevTkbm = Number(existing.tkbmCount || 0);
+    const prevA = Number(existing.tkbmWhA || 0);
+    const prevCe = Number(existing.tkbmWhCe || 0);
+    if (
+      prevTkbm !== sanitized.tkbmCount ||
+      prevA !== sanitized.tkbmWhA ||
+      prevCe !== sanitized.tkbmWhCe
+    ) {
+      const areaNote =
+        sanitized.tkbmWhA > 0 || sanitized.tkbmWhCe > 0
+          ? ` (A:${sanitized.tkbmWhA} CE:${sanitized.tkbmWhCe})`
+          : '';
+      parts.push(`TKBM ${prevTkbm}->${sanitized.tkbmCount}${areaNote}`);
+    }
+    if (Boolean(existing.manualLocked) !== Boolean(sanitized.manualLocked)) {
+      parts.push(sanitized.manualLocked ? 'Shift dikunci final' : 'Kunci final dibuka');
+    }
+    if (wasLocked) {
+      parts.unshift('Edit setelah terkunci');
+    }
+    summaryText = parts.length > 0 ? parts.join(' · ') : 'Data absensi diperbarui';
+  }
+
+  return {
+    revision,
+    actor: String(actorName || 'SPV / Leader').trim().slice(0, 80),
+    at,
+    atWib,
+    action,
+    summaryText: String(summaryText).replace(/\u2014/g, '-').slice(0, 180),
   };
 }
 
@@ -6198,9 +6359,17 @@ function sanitizeShiftAttendancePayload(raw, nowMs = Date.now()) {
   if (!VALID_ATTENDANCE_SHIFTS.has(shiftCode)) return null;
 
   const submittedBy = String(raw.submittedBy || '').trim().slice(0, 80);
-  const parsedTkbm = Math.round(Number(raw.tkbmCount ?? 0));
-  const tkbmCount = Number.isFinite(parsedTkbm) ? Math.max(0, Math.min(999, parsedTkbm)) : 0;
+  const hasAreaFields = raw.tkbmWhA !== undefined || raw.tkbmWhCe !== undefined;
+  const tkbmWhA = clampTkbmInt(raw.tkbmWhA);
+  const tkbmWhCe = clampTkbmInt(raw.tkbmWhCe);
+  const rawTotal = clampTkbmInt(raw.tkbmCount);
+  const tkbmCount = hasAreaFields
+    ? tkbmWhA + tkbmWhCe > 0
+      ? Math.min(1998, tkbmWhA + tkbmWhCe)
+      : rawTotal
+    : rawTotal;
   const tkbmNote = String(raw.tkbmNote || '').trim().slice(0, 160);
+  const manualLocked = Boolean(raw.manualLocked);
 
   const rawEntries = Array.isArray(raw.entries) ? raw.entries.slice(0, 150) : [];
   const entries = [];
@@ -6247,7 +6416,10 @@ function sanitizeShiftAttendancePayload(raw, nowMs = Date.now()) {
     shiftCode,
     submittedBy,
     tkbmCount,
+    tkbmWhA,
+    tkbmWhCe,
     tkbmNote,
+    manualLocked,
     entries,
     summary,
     updatedAt: new Date(nowMs).toISOString(),
@@ -6263,8 +6435,11 @@ function attendanceContentSignature(record) {
     dateIso: record.dateIso,
     shiftCode: record.shiftCode,
     submittedBy: record.submittedBy,
-    tkbmCount: record.tkbmCount,
+    tkbmCount: Number(record.tkbmCount || 0),
+    tkbmWhA: Number(record.tkbmWhA || 0),
+    tkbmWhCe: Number(record.tkbmWhCe || 0),
     tkbmNote: record.tkbmNote,
+    manualLocked: Boolean(record.manualLocked),
     entries: Array.isArray(record.entries)
       ? record.entries.map((e) => ({
           personId: e.personId,
@@ -6329,6 +6504,10 @@ function buildSheetsSyncPayload(record, sheetsSecret) {
       sum.C,
       sum.A,
       record.submittedBy,
+      Number(record.tkbmWhA || 0),
+      Number(record.tkbmWhCe || 0),
+      Number(record.revision || 1),
+      `${record.updatedBy || record.submittedBy || '-'} (${timestampWib})`,
     ],
     employeeRows: record.entries.map((entry) => [
       record.recordKey,
@@ -6586,6 +6765,7 @@ export async function handleWhAttendanceConfigRequest(
         sheetsSecret: config.sheetsSecret,
         hasEnvPassword: config.hasEnvPassword,
         hasEnvSheets: config.hasEnvSheets,
+        autoLockHours: config.autoLockHours,
         updatedAt: config.updatedAt,
       },
       200,
@@ -6755,6 +6935,33 @@ export async function handleWhAttendanceConfigRequest(
     );
   }
 
+  if (action === 'update-policy') {
+    const rawHours = Math.round(Number(body?.autoLockHours));
+    if (!Number.isFinite(rawHours) || ![0, 12, 24, 48, 72].includes(rawHours)) {
+      return jsonResponse(
+        { error: 'Pilihan kunci otomatis harus 0 (Nonaktif), 12, 24, 48, atau 72 jam.' },
+        400,
+        request
+      );
+    }
+    const baseStored = config.stored ? { ...config.stored } : {};
+    const updatedConfig = {
+      ...baseStored,
+      autoLockHours: rawHours,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    await env.DITYA_SYNC_KV.put(WH_ATTENDANCE_CONFIG_KV_KEY, JSON.stringify(updatedConfig));
+    return jsonResponse(
+      {
+        ok: true,
+        autoLockHours: rawHours,
+        updatedAt: updatedConfig.updatedAt,
+      },
+      200,
+      request
+    );
+  }
+
   return jsonResponse({ error: 'Aksi pengaturan tidak dikenal.' }, 400, request);
 }
 
@@ -6816,6 +7023,7 @@ export async function handleWhAttendanceRequest(
         records,
         record,
         sheetsConnected: config.sheetsConnected,
+        autoLockHours: config.autoLockHours,
       },
       200,
       request
@@ -6892,20 +7100,55 @@ export async function handleWhAttendanceRequest(
       );
     }
 
+    const wasLocked = isAttendanceRecordLockedWorker(existing, config.autoLockHours, nowMs);
+    if (wasLocked) {
+      const unlockOk = await verifyAttendanceRawPassword(body?.unlockPassword, config);
+      if (!unlockOk) {
+        return jsonResponse(
+          {
+            error:
+              existing?.manualLocked === true
+                ? 'Absensi shift ini telah dikunci final. Masukkan password SPV / Leader untuk membuka kunci edit.'
+                : 'Absensi shift ini sudah terkunci otomatis. Masukkan password SPV / Leader untuk membuka kunci edit.',
+            locked: true,
+          },
+          423,
+          request
+        );
+      }
+    }
+
+    const actorName = sanitized.submittedBy || auth.session.officerName || 'SPV / Leader';
+    const auditEntry = buildAttendanceAuditEntry(existing, sanitized, actorName, wasLocked, nowMs);
+    const prevAudit = Array.isArray(existing?.auditLog) ? existing.auditLog : [];
+    const nextAudit = [auditEntry, ...prevAudit].slice(0, 12);
+    const enrichedRecord = {
+      ...sanitized,
+      createdAt: existing?.createdAt || existing?.updatedAt || sanitized.updatedAt,
+      createdBy: existing?.createdBy || existing?.submittedBy || actorName,
+      updatedBy: actorName,
+      revision: auditEntry.revision,
+      auditLog: nextAudit,
+    };
+
     const sync = await pushAttendanceToSheetsWebhook(
       config.sheetsWebhookUrl,
       config.sheetsSecret,
-      sanitized,
+      enrichedRecord,
       fetchImpl
     );
     const savedRecord = {
-      ...sanitized,
+      ...enrichedRecord,
       sheetsSyncStatus: sync.status,
       sheetsSyncedAt: sync.syncedAt,
       sheetsSyncError: sync.error,
     };
     mapObj[sanitized.recordKey] = savedRecord;
     await env.DITYA_SYNC_KV.put(kvKey, JSON.stringify({ monthKey: sanitized.monthKey, records: mapObj }));
+    const tkbmSplitLabel =
+      savedRecord.tkbmWhA > 0 || savedRecord.tkbmWhCe > 0
+        ? `${savedRecord.tkbmCount} (A:${savedRecord.tkbmWhA} CE:${savedRecord.tkbmWhCe})`
+        : `${savedRecord.tkbmCount ?? 0}`;
     await appendRealtimeFeedEvent(
       env,
       {
@@ -6913,7 +7156,7 @@ export async function handleWhAttendanceRequest(
         category: 'wh_attendance',
         priority: 'normal',
         title: `Absen WH Shift ${savedRecord.shiftCode} (${savedRecord.dateIso})`,
-        body: `Oleh ${savedRecord.submittedBy || 'SPV/Leader'} · Hadir ${savedRecord.summary?.H ?? 0}, TKBM ${savedRecord.tkbmCount ?? 0}.`,
+        body: `Oleh ${savedRecord.updatedBy || 'SPV/Leader'} · Rev #${savedRecord.revision} · Hadir ${savedRecord.summary?.H ?? 0}, TKBM ${tkbmSplitLabel}.`,
         targetPath: '/jadwal-wh',
       },
       nowMs
