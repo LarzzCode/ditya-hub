@@ -198,6 +198,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
   const [autoLockHours, setAutoLockHours] = useState<number>(24);
   const [saving, setSaving] = useState(false);
   const [resyncingKey, setResyncingKey] = useState('');
+  const [resyncingAll, setResyncingAll] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   const [entries, setEntries] = useState<AttendanceEntry[]>([]);
@@ -866,6 +867,45 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
     }
   };
 
+  const handleResyncAllMonthRecords = async () => {
+    if (!session || sortedMonthRecords.length === 0 || resyncingAll) return;
+    setResyncingAll(true);
+    let okCount = 0;
+    let failCount = 0;
+    let lastError = '';
+    for (const rec of sortedMonthRecords) {
+      setResyncingKey(rec.recordKey);
+      const res = await resyncAttendanceSheetsApi(session.token, rec.recordKey);
+      if (res.unauthorized) {
+        setResyncingKey('');
+        setResyncingAll(false);
+        clearSessionAndLock('Sesi Absen berakhir. Silakan login kembali.');
+        return;
+      }
+      if (res.ok && res.record) {
+        const updated = res.record;
+        setMonthRecords((prev) => prev.map((r) => (r.recordKey === updated.recordKey ? updated : r)));
+        if (updated.sheetsSyncStatus === 'synced') {
+          okCount += 1;
+        } else {
+          failCount += 1;
+          lastError = updated.sheetsSyncError || lastError;
+        }
+      } else {
+        failCount += 1;
+        lastError = res.error || lastError;
+      }
+    }
+    setResyncingKey('');
+    setResyncingAll(false);
+    if (failCount === 0) {
+      onTaptic('success');
+      onToast(`Semua ${okCount} shift bulan ${monthKey} berhasil disinkron ke 3 sheet Google Sheets.`);
+    } else {
+      onToast(`Sync selesai: ${okCount} berhasil, ${failCount} gagal.${lastError ? ` ${lastError}` : ''}`);
+    }
+  };
+
   // Kelola Jadwal SPV handlers
   const handleQueueSinglePatch = () => {
     const person = dataset.people.find((p) => p.id === patchPersonId);
@@ -1112,7 +1152,15 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
       return;
     }
     onTaptic('success');
-    setSheetsMsg(res.message || 'Koneksi Google Sheets aktif.');
+    if ((res.schemaVersion ?? 1) < 2) {
+      setSheetsMsg(
+        'Koneksi aktif, tetapi Code.gs di Google Sheets masih versi lama (2 sheet). Salin Script Code.gs terbaru di bawah lalu Deploy -> Kelola deployment -> Edit -> Versi baru agar format 3 Sheet Rapih aktif.'
+      );
+      return;
+    }
+    setSheetsMsg(
+      res.message || 'Koneksi aktif (3 Sheet Rapih: Absen_Karyawan, Absen_TKBM, Rekap Absensi).'
+    );
   };
 
   const handleSaveAutoLockPolicy = async () => {
@@ -2015,16 +2063,28 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                 </p>
               </div>
               {sortedMonthRecords.length > 0 ? (
-                <button
-                  type="button"
-                  className="dh-btn jwh-compact-btn"
-                  onClick={() => {
-                    onTaptic('tap');
-                    setAbsenView('rekap');
-                  }}
-                >
-                  Lihat Rekap Visual
-                </button>
+                <div className="jwh-head-actions">
+                  {sheetsConnected ? (
+                    <button
+                      type="button"
+                      className="dh-btn jwh-compact-btn"
+                      disabled={resyncingAll}
+                      onClick={() => void handleResyncAllMonthRecords()}
+                    >
+                      {resyncingAll ? 'Menyinkronkan...' : 'Sync Semua Shift Bulan Ini'}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="dh-btn jwh-compact-btn"
+                    onClick={() => {
+                      onTaptic('tap');
+                      setAbsenView('rekap');
+                    }}
+                  >
+                    Lihat Rekap Visual
+                  </button>
+                </div>
               ) : null}
             </div>
 
@@ -2984,10 +3044,10 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                 {showScriptGuide ? (
                   <div className="jwh-absen-guide-box">
                     <ol className="jwh-absen-guide-steps">
-                      <li>Buat file Google Sheets baru di Drive.</li>
-                      <li>Buka menu Ekstensi lalu pilih Apps Script, hapus kode lama, tempel script di bawah.</li>
-                      <li>Pilih Deploy lalu New deployment, tipe Web app, Execute as: Me, Who has access: Anyone.</li>
-                      <li>Salin URL Web App (.../exec) lalu tempel ke kolom di atas dan klik Simpan & Tes Koneksi.</li>
+                      <li>Script ini otomatis membuat & merapikan 3 tab: <strong>Absen_Karyawan</strong>, <strong>Absen_TKBM</strong>, dan <strong>Rekap Absensi</strong> (tab lama Rekap_TKBM otomatis dimigrasikan & dibersihkan).</li>
+                      <li>Buka Google Sheets -&gt; Ekstensi -&gt; Apps Script, hapus kode lama, lalu tempel Script Code.gs terbaru di bawah dan klik Simpan.</li>
+                      <li><strong>Jika deploy baru:</strong> Deploy -&gt; New deployment -&gt; Web app -&gt; Execute as: Me -&gt; Who has access: Anyone. <strong>Jika update script lama:</strong> Deploy -&gt; Manage deployments (Kelola deployment) -&gt; ikon pensil (Edit) -&gt; Version: New version (Versi baru) -&gt; Deploy.</li>
+                      <li>Salin URL Web App (.../exec) lalu klik Simpan &amp; Tes Koneksi. Setelah itu klik <strong>Sync Semua Shift Bulan Ini</strong> di tab Input Absen agar seluruh data tersusun rapi.</li>
                     </ol>
                     <pre className="jwh-absen-code-box">{appsScriptCode}</pre>
                     <button

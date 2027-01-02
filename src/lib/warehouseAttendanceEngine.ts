@@ -782,50 +782,709 @@ export function buildAttendanceWhatsappReport(record: ShiftAttendanceRecord): st
 export function buildGoogleAppsScriptCode(sharedSecret: string): string {
   const safeSecret = String(sharedSecret || '').replace(/['"\\]/g, '').trim() || 'GANTI_SECRET_DARI_PORTAL';
   return `// Tempel kode ini di Google Sheets -> Ekstensi -> Apps Script (Code.gs)
-// Lalu Deploy -> New deployment -> Web app -> Execute as: Me -> Who has access: Anyone
+// Deploy baru: Deploy -> New deployment -> Web app -> Execute as: Me -> Who has access: Anyone
+// Update script lama: Deploy -> Manage deployments -> Edit (ikon pensil) -> Version: New version -> Deploy
 
 const SHARED_SECRET = '${safeSecret}';
 const SHEET_EMP = 'Absen_Karyawan';
-const SHEET_TKBM = 'Rekap_TKBM';
+const SHEET_TKBM = 'Absen_TKBM';
+const SHEET_REKAP = 'Rekap Absensi';
+const LEGACY_SHEET_TKBM = 'Rekap_TKBM';
 
-function ensureSheet(ss, name, headers) {
+const EMP_HEADERS = [
+  'ID Shift', 'Tanggal', 'Shift', 'No', 'Nama Karyawan', 'Jabatan',
+  'Warehouse', 'Grup', 'Kategori', 'Status', 'Keterangan', 'Petugas Input', 'Update WIB'
+];
+const TKBM_HEADERS = [
+  'ID Shift', 'Tanggal', 'Shift', 'TKBM WH-A', 'TKBM WH-CE',
+  'Total TKBM', 'Catatan TKBM', 'Petugas Input', 'Revisi', 'Update WIB'
+];
+const REKAP_WIDTH = 14;
+
+function padOrTrimRow(row, width, fill) {
+  const out = [];
+  const src = Array.isArray(row) ? row : [];
+  for (let i = 0; i < width; i++) {
+    out.push(i < src.length && src[i] !== null && src[i] !== undefined ? src[i] : fill);
+  }
+  return out;
+}
+
+function toIntSafe(val) {
+  const n = Number(val);
+  return isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+function formatDateCell(val) {
+  if (val instanceof Date) {
+    try {
+      return Utilities.formatDate(val, 'Asia/Jakarta', 'yyyy-MM-dd');
+    } catch (err) {
+      return String(val);
+    }
+  }
+  return String(val === null || val === undefined ? '' : val).trim();
+}
+
+function shiftRank(shiftLabel) {
+  const s = String(shiftLabel || '').toLowerCase();
+  if (s.indexOf('1') !== -1) return 1;
+  if (s.indexOf('2') !== -1) return 2;
+  if (s.indexOf('3') !== -1) return 3;
+  return 4;
+}
+
+function parseSplitFromNote(noteText) {
+  const raw = String(noteText || '');
+  const m = raw.match(/WH-A\\s*:\\s*(\\d+).*?WH-CE\\s*:\\s*(\\d+)/i);
+  if (m) {
+    return { whA: toIntSafe(m[1]), whCe: toIntSafe(m[2]) };
+  }
+  return { whA: 0, whCe: 0 };
+}
+
+function mapLegacyTkbmRowToV2(row) {
+  if (!Array.isArray(row)) return null;
+  const key = String(row[0] || '').trim();
+  if (key.indexOf('|') === -1) return null;
+  const ts = formatDateCell(row[1]);
+  const dateStr = formatDateCell(row[2]) || key.split('|')[0];
+  const shiftStr = String(row[3] || '').trim() || ('Shift ' + (key.split('|')[1] || ''));
+  const totalRaw = toIntSafe(row[4]);
+  const noteStr = String(row[5] || '').trim();
+  const officer = String(row[13] || '-').trim() || '-';
+  let whA = row.length >= 15 ? toIntSafe(row[14]) : 0;
+  let whCe = row.length >= 16 ? toIntSafe(row[15]) : 0;
+  if (whA === 0 && whCe === 0 && noteStr) {
+    const parsed = parseSplitFromNote(noteStr);
+    whA = parsed.whA;
+    whCe = parsed.whCe;
+  }
+  const total = whA + whCe > 0 ? whA + whCe : totalRaw;
+  const revNum = row.length >= 17 ? (toIntSafe(row[16]) || 1) : 1;
+  return [key, dateStr, shiftStr, whA, whCe, total, noteStr, officer, 'Rev #' + revNum, ts];
+}
+
+function readExistingEmpRows(sh) {
+  const lastRow = sh.getLastRow();
+  const lastCol = sh.getLastColumn();
+  if (lastRow < 2 || lastCol < 1) return [];
+  const data = sh.getRange(1, 1, lastRow, Math.max(lastCol, 13)).getValues();
+  const headerCol1 = String((data[0] && data[0][1]) || '').trim();
+  const isV55 = headerCol1 === 'Timestamp_WIB';
+  const rows = [];
+  for (let i = 1; i < data.length; i++) {
+    const r = data[i];
+    const key = String((r && r[0]) || '').trim();
+    if (!key || key.indexOf('|') === -1) continue;
+    if (isV55) {
+      const kat = (r[9] === 'Ya' || r[9] === 'Backup') ? 'Backup' : 'Terjadwal';
+      rows.push([
+        key,
+        formatDateCell(r[2]),
+        String(r[3] || ''),
+        String(r[4] || ''),
+        String(r[5] || ''),
+        String(r[6] || ''),
+        String(r[7] || ''),
+        String(r[8] || ''),
+        kat,
+        String(r[10] || 'Belum Ditandai'),
+        String(r[11] || ''),
+        String(r[12] || '-'),
+        String(r[1] || '')
+      ]);
+    } else {
+      rows.push(padOrTrimRow([
+        key,
+        formatDateCell(r[1]),
+        String(r[2] || ''),
+        String(r[3] || ''),
+        String(r[4] || ''),
+        String(r[5] || ''),
+        String(r[6] || ''),
+        String(r[7] || ''),
+        String(r[8] || 'Terjadwal'),
+        String(r[9] || 'Belum Ditandai'),
+        String(r[10] || ''),
+        String(r[11] || '-'),
+        String(r[12] || '')
+      ], 13, ''));
+    }
+  }
+  return rows;
+}
+
+function readExistingTkbmRows(sh) {
+  const lastRow = sh.getLastRow();
+  const lastCol = sh.getLastColumn();
+  if (lastRow < 2 || lastCol < 1) return [];
+  const data = sh.getRange(1, 1, lastRow, Math.max(lastCol, 10)).getValues();
+  const headerCol1 = String((data[0] && data[0][1]) || '').trim();
+  const isLegacy = headerCol1 === 'Timestamp_WIB';
+  const rows = [];
+  for (let i = 1; i < data.length; i++) {
+    const r = data[i];
+    const key = String((r && r[0]) || '').trim();
+    if (!key || key.indexOf('|') === -1) continue;
+    if (isLegacy) {
+      const converted = mapLegacyTkbmRowToV2(r);
+      if (converted) rows.push(converted);
+    } else {
+      const whA = toIntSafe(r[3]);
+      const whCe = toIntSafe(r[4]);
+      const totRaw = toIntSafe(r[5]);
+      rows.push([
+        key,
+        formatDateCell(r[1]),
+        String(r[2] || ''),
+        whA,
+        whCe,
+        whA + whCe > 0 ? whA + whCe : totRaw,
+        String(r[6] || ''),
+        String(r[7] || '-'),
+        String(r[8] || 'Rev #1'),
+        String(r[9] || '')
+      ]);
+    }
+  }
+  return rows;
+}
+
+function writeTableSafely(sh, matrix) {
+  const numRows = matrix.length;
+  const numCols = numRows > 0 ? matrix[0].length : 1;
+  const normalized = [];
+  for (let i = 0; i < numRows; i++) {
+    normalized.push(padOrTrimRow(matrix[i], numCols, ''));
+  }
+  const prevLastRow = sh.getLastRow();
+  const prevLastCol = sh.getLastColumn();
+  // Write first so the sheet is never left blank if an unexpected error occurs.
+  if (numRows > 0 && numCols > 0) {
+    sh.getRange(1, 1, numRows, numCols).setValues(normalized);
+  }
+  if (prevLastRow > numRows) {
+    sh.getRange(numRows + 1, 1, prevLastRow - numRows, Math.max(prevLastCol, numCols)).clearContent();
+  }
+  if (prevLastCol > numCols) {
+    sh.getRange(1, numCols + 1, Math.max(prevLastRow, numRows), prevLastCol - numCols).clearContent();
+  }
+}
+
+function getOrCreateSheet(ss, name, tabColor) {
   let sh = ss.getSheetByName(name);
   if (!sh) {
     sh = ss.insertSheet(name);
-    sh.appendRow(headers);
-    sh.setFrozenRows(1);
-  } else if (sh.getLastColumn() < headers.length) {
-    sh.getRange(1, 1, 1, headers.length).setValues([headers]);
+  }
+  if (tabColor && typeof sh.setTabColor === 'function') {
+    sh.setTabColor(tabColor);
   }
   return sh;
 }
 
-function replaceRowsByKey(sh, keyColIndex, shiftKey, newRows) {
-  const data = sh.getDataRange().getValues();
-  const kept = data.length > 0 ? [data[0]] : [];
-  for (let i = 1; i < data.length; i++) {
-    if (String(data[i][keyColIndex] || '') !== String(shiftKey)) {
-      kept.push(data[i]);
+function prepareWorkbookSheets(ss) {
+  const empSheet = getOrCreateSheet(ss, SHEET_EMP, '#2563EB');
+  const tkbmSheet = getOrCreateSheet(ss, SHEET_TKBM, '#0D9488');
+  const rekapSheet = getOrCreateSheet(ss, SHEET_REKAP, '#4F46E5');
+
+  const migratedTkbmRows = [];
+  const legacySh = ss.getSheetByName(LEGACY_SHEET_TKBM);
+  if (legacySh) {
+    const lRow = legacySh.getLastRow();
+    const lCol = legacySh.getLastColumn();
+    if (lRow >= 2 && lCol >= 5) {
+      const legacyData = legacySh.getRange(2, 1, lRow - 1, lCol).getValues();
+      for (let i = 0; i < legacyData.length; i++) {
+        const mapped = mapLegacyTkbmRowToV2(legacyData[i]);
+        if (mapped) migratedTkbmRows.push(mapped);
+      }
+    }
+    if (typeof ss.deleteSheet === 'function' && ss.getSheets().length > 3) {
+      ss.deleteSheet(legacySh);
     }
   }
-  for (let r = 0; r < newRows.length; r++) {
-    kept.push(newRows[r]);
+
+  const allSheets = ss.getSheets();
+  for (let s = 0; s < allSheets.length; s++) {
+    const candidate = allSheets[s];
+    const cName = candidate.getName();
+    if ((cName === 'Sheet1' || cName === 'Sheet 1') && candidate.getLastRow() === 0 && ss.getSheets().length > 3) {
+      if (typeof ss.deleteSheet === 'function') {
+        ss.deleteSheet(candidate);
+      }
+    }
   }
-  if (kept.length === 0) {
-    sh.clearContents();
-    return;
+
+  if (typeof ss.setActiveSheet === 'function' && typeof ss.moveActiveSheet === 'function') {
+    ss.setActiveSheet(empSheet);
+    ss.moveActiveSheet(1);
+    ss.setActiveSheet(tkbmSheet);
+    ss.moveActiveSheet(2);
+    ss.setActiveSheet(rekapSheet);
+    ss.moveActiveSheet(3);
   }
-  let width = 0;
-  for (let i = 0; i < kept.length; i++) {
-    if (kept[i].length > width) width = kept[i].length;
+
+  return { empSheet: empSheet, tkbmSheet: tkbmSheet, rekapSheet: rekapSheet, migratedTkbmRows: migratedTkbmRows };
+}
+
+function getStatusColors(statusText) {
+  const s = String(statusText || '').toLowerCase();
+  if (s === 'hadir') return { bg: '#DCFCE7', fg: '#15803D' };
+  if (s === 'telat') return { bg: '#FEF3C7', fg: '#B45309' };
+  if (s === 'izin') return { bg: '#DBEAFE', fg: '#1D4ED8' };
+  if (s === 'sakit') return { bg: '#E0E7FF', fg: '#4338CA' };
+  if (s === 'cuti') return { bg: '#F3E8FF', fg: '#6D28D9' };
+  if (s === 'alpha') return { bg: '#FEE2E2', fg: '#B91C1C' };
+  return { bg: '#F1F5F9', fg: '#64748B' };
+}
+
+function styleEmpSheet(sh, allRows) {
+  const numRows = allRows.length;
+  const numCols = 13;
+  const widths = [115, 102, 96, 54, 210, 122, 96, 98, 92, 118, 210, 160, 150];
+  if (typeof sh.setFrozenRows === 'function') sh.setFrozenRows(1);
+  if (typeof sh.setColumnWidth === 'function') {
+    for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
   }
-  const normalized = kept.map(function (row) {
-    const copy = row.slice();
-    while (copy.length < width) copy.push('');
-    return copy;
+  if (typeof sh.setRowHeight === 'function' && numRows <= 150) {
+    sh.setRowHeight(1, 34);
+    for (let r = 2; r <= numRows; r++) sh.setRowHeight(r, 26);
+  }
+  const bgs = [];
+  const fgs = [];
+  const wts = [];
+  const aligns = [];
+  for (let r = 0; r < numRows; r++) {
+    if (r === 0) {
+      bgs.push(padOrTrimRow([], numCols, '#0F172A'));
+      fgs.push(padOrTrimRow([], numCols, '#FFFFFF'));
+      wts.push(padOrTrimRow([], numCols, 'bold'));
+      aligns.push(padOrTrimRow([], numCols, 'center'));
+    } else {
+      const rowBg = r % 2 === 1 ? '#FFFFFF' : '#F8FAFC';
+      const bgRow = padOrTrimRow([], numCols, rowBg);
+      const fgRow = padOrTrimRow([], numCols, '#0F172A');
+      const wtRow = padOrTrimRow([], numCols, 'normal');
+      const alRow = ['center', 'center', 'center', 'center', 'left', 'left', 'center', 'center', 'center', 'center', 'left', 'left', 'center'];
+
+      const wh = String(allRows[r][6] || '');
+      if (wh === 'WH-A') {
+        bgRow[6] = '#EFF6FF';
+        fgRow[6] = '#1D4ED8';
+        wtRow[6] = 'bold';
+      } else if (wh === 'WH-CE') {
+        bgRow[6] = '#ECFDF5';
+        fgRow[6] = '#047857';
+        wtRow[6] = 'bold';
+      }
+      if (String(allRows[r][8] || '') === 'Backup') {
+        bgRow[8] = '#FEF3C7';
+        fgRow[8] = '#B45309';
+        wtRow[8] = 'bold';
+      }
+      const stColor = getStatusColors(allRows[r][9]);
+      bgRow[9] = stColor.bg;
+      fgRow[9] = stColor.fg;
+      wtRow[9] = 'bold';
+
+      bgs.push(bgRow);
+      fgs.push(fgRow);
+      wts.push(wtRow);
+      aligns.push(alRow);
+    }
+  }
+  const fullRange = sh.getRange(1, 1, numRows, numCols);
+  if (typeof fullRange.setBackgrounds === 'function') fullRange.setBackgrounds(bgs);
+  if (typeof fullRange.setFontColors === 'function') fullRange.setFontColors(fgs);
+  if (typeof fullRange.setFontWeights === 'function') fullRange.setFontWeights(wts);
+  if (typeof fullRange.setHorizontalAlignments === 'function') fullRange.setHorizontalAlignments(aligns);
+  if (typeof fullRange.setVerticalAlignment === 'function') fullRange.setVerticalAlignment('middle');
+  if (typeof fullRange.setFontFamily === 'function') fullRange.setFontFamily('Arial');
+  if (typeof fullRange.setFontSize === 'function') fullRange.setFontSize(10);
+  if (typeof fullRange.setBorder === 'function') {
+    fullRange.setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+  }
+  const dateRange = sh.getRange(1, 2, numRows, 1);
+  if (typeof dateRange.setNumberFormat === 'function') dateRange.setNumberFormat('@');
+}
+
+function styleTkbmSheet(sh, allRows) {
+  const numRows = allRows.length;
+  const numCols = 10;
+  const widths = [115, 102, 96, 108, 108, 112, 240, 160, 78, 150];
+  if (typeof sh.setFrozenRows === 'function') sh.setFrozenRows(1);
+  if (typeof sh.setColumnWidth === 'function') {
+    for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
+  }
+  if (typeof sh.setRowHeight === 'function' && numRows <= 150) {
+    sh.setRowHeight(1, 34);
+    for (let r = 2; r <= numRows; r++) sh.setRowHeight(r, 28);
+  }
+  const bgs = [];
+  const fgs = [];
+  const wts = [];
+  const aligns = [];
+  for (let r = 0; r < numRows; r++) {
+    if (r === 0) {
+      bgs.push(padOrTrimRow([], numCols, '#0F172A'));
+      fgs.push(padOrTrimRow([], numCols, '#FFFFFF'));
+      wts.push(padOrTrimRow([], numCols, 'bold'));
+      aligns.push(padOrTrimRow([], numCols, 'center'));
+    } else {
+      const rowBg = r % 2 === 1 ? '#FFFFFF' : '#F8FAFC';
+      const bgRow = padOrTrimRow([], numCols, rowBg);
+      const fgRow = padOrTrimRow([], numCols, '#0F172A');
+      const wtRow = padOrTrimRow([], numCols, 'normal');
+      const alRow = ['center', 'center', 'center', 'center', 'center', 'center', 'left', 'left', 'center', 'center'];
+
+      if (toIntSafe(allRows[r][3]) > 0) {
+        bgRow[3] = '#EFF6FF';
+        fgRow[3] = '#1D4ED8';
+        wtRow[3] = 'bold';
+      }
+      if (toIntSafe(allRows[r][4]) > 0) {
+        bgRow[4] = '#ECFDF5';
+        fgRow[4] = '#047857';
+        wtRow[4] = 'bold';
+      }
+      bgRow[5] = '#EEF2FF';
+      fgRow[5] = '#3730A3';
+      wtRow[5] = 'bold';
+
+      bgs.push(bgRow);
+      fgs.push(fgRow);
+      wts.push(wtRow);
+      aligns.push(alRow);
+    }
+  }
+  const fullRange = sh.getRange(1, 1, numRows, numCols);
+  if (typeof fullRange.setBackgrounds === 'function') fullRange.setBackgrounds(bgs);
+  if (typeof fullRange.setFontColors === 'function') fullRange.setFontColors(fgs);
+  if (typeof fullRange.setFontWeights === 'function') fullRange.setFontWeights(wts);
+  if (typeof fullRange.setHorizontalAlignments === 'function') fullRange.setHorizontalAlignments(aligns);
+  if (typeof fullRange.setVerticalAlignment === 'function') fullRange.setVerticalAlignment('middle');
+  if (typeof fullRange.setFontFamily === 'function') fullRange.setFontFamily('Arial');
+  if (typeof fullRange.setFontSize === 'function') fullRange.setFontSize(10);
+  if (typeof fullRange.setBorder === 'function') {
+    fullRange.setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+  }
+  if (numRows > 1) {
+    const numFmtRange = sh.getRange(2, 4, numRows - 1, 3);
+    if (typeof numFmtRange.setNumberFormat === 'function') numFmtRange.setNumberFormat('#,##0');
+  }
+  const dateRange = sh.getRange(1, 2, numRows, 1);
+  if (typeof dateRange.setNumberFormat === 'function') dateRange.setNumberFormat('@');
+}
+
+function pctLabel(present, total) {
+  if (total <= 0) return '0.0%';
+  return ((present / total) * 100).toFixed(1) + '%';
+}
+
+function rebuildRekapSheet(sh, empDataRows, tkbmDataRows, timestampWib) {
+  if (typeof sh.setHiddenGridlines === 'function') sh.setHiddenGridlines(true);
+  const widths = [110, 180, 118, 86, 86, 80, 80, 72, 76, 88, 92, 96, 94, 150];
+  if (typeof sh.setColumnWidth === 'function') {
+    for (let c = 0; c < widths.length; c++) sh.setColumnWidth(c + 1, widths[c]);
+  }
+
+  let grandTkbmA = 0;
+  let grandTkbmCe = 0;
+  let grandTkbmTotal = 0;
+  const shiftStatsMap = {};
+  const tkbmByShift = {};
+
+  for (let i = 0; i < tkbmDataRows.length; i++) {
+    const tr = tkbmDataRows[i];
+    const key = String(tr[0] || '');
+    const whA = toIntSafe(tr[3]);
+    const whCe = toIntSafe(tr[4]);
+    const tot = toIntSafe(tr[5]);
+    grandTkbmA += whA;
+    grandTkbmCe += whCe;
+    grandTkbmTotal += tot;
+    tkbmByShift[key] = {
+      dateIso: String(tr[1] || ''),
+      shiftLabel: String(tr[2] || ''),
+      whA: whA,
+      whCe: whCe,
+      total: tot,
+      officer: String(tr[7] || '-')
+    };
+  }
+
+  const bucketKeys = ['WH-A', 'WH-CE', 'Group A', 'Group B', 'Group C', 'Group D', 'NON SHIFT'];
+  const bucketAcc = {};
+  for (let b = 0; b < bucketKeys.length; b++) {
+    bucketAcc[bucketKeys[b]] = { total: 0, H: 0, T: 0, I: 0, S: 0, C: 0, A: 0, tkbm: 0 };
+  }
+  bucketAcc['WH-A'].tkbm = grandTkbmA;
+  bucketAcc['WH-CE'].tkbm = grandTkbmCe;
+
+  const empAcc = {};
+  let sumTotal = 0;
+  let sumH = 0;
+  let sumT = 0;
+  let sumI = 0;
+  let sumS = 0;
+  let sumC = 0;
+  let sumA = 0;
+
+  for (let i = 0; i < empDataRows.length; i++) {
+    const er = empDataRows[i];
+    const sKey = String(er[0] || '');
+    const dIso = String(er[1] || '');
+    const sLabel = String(er[2] || '');
+    const noStr = String(er[3] || '');
+    const name = String(er[4] || '');
+    const pos = String(er[5] || '');
+    const wh = String(er[6] || '');
+    const grp = String(er[7] || 'NON SHIFT');
+    const st = String(er[9] || '').toLowerCase();
+
+    if (!shiftStatsMap[sKey]) {
+      shiftStatsMap[sKey] = { dateIso: dIso, shiftLabel: sLabel, total: 0, H: 0, T: 0, I: 0, S: 0, C: 0, A: 0 };
+    }
+    const ssObj = shiftStatsMap[sKey];
+    ssObj.total += 1;
+    sumTotal += 1;
+
+    const eId = name + '|' + wh;
+    if (!empAcc[eId]) {
+      empAcc[eId] = { no: noStr, name: name, pos: pos, wh: wh, grp: grp, total: 0, H: 0, T: 0, I: 0, S: 0, C: 0, A: 0 };
+    }
+    const eo = empAcc[eId];
+    eo.total += 1;
+
+    const targetBuckets = [];
+    if (bucketAcc[wh]) targetBuckets.push(bucketAcc[wh]);
+    const gKey = bucketAcc[grp] ? grp : 'NON SHIFT';
+    targetBuckets.push(bucketAcc[gKey]);
+
+    for (let tb = 0; tb < targetBuckets.length; tb++) targetBuckets[tb].total += 1;
+    if (st === 'hadir') {
+      ssObj.H += 1; sumH += 1; eo.H += 1;
+      for (let tb = 0; tb < targetBuckets.length; tb++) targetBuckets[tb].H += 1;
+    } else if (st === 'telat') {
+      ssObj.T += 1; sumT += 1; eo.T += 1;
+      for (let tb = 0; tb < targetBuckets.length; tb++) targetBuckets[tb].T += 1;
+    } else if (st === 'izin') {
+      ssObj.I += 1; sumI += 1; eo.I += 1;
+      for (let tb = 0; tb < targetBuckets.length; tb++) targetBuckets[tb].I += 1;
+    } else if (st === 'sakit') {
+      ssObj.S += 1; sumS += 1; eo.S += 1;
+      for (let tb = 0; tb < targetBuckets.length; tb++) targetBuckets[tb].S += 1;
+    } else if (st === 'cuti') {
+      ssObj.C += 1; sumC += 1; eo.C += 1;
+      for (let tb = 0; tb < targetBuckets.length; tb++) targetBuckets[tb].C += 1;
+    } else if (st === 'alpha') {
+      ssObj.A += 1; sumA += 1; eo.A += 1;
+      for (let tb = 0; tb < targetBuckets.length; tb++) targetBuckets[tb].A += 1;
+    }
+  }
+
+  const values = [];
+  const bgs = [];
+  const fgs = [];
+  const wts = [];
+  const aligns = [];
+  const fontSizes = [];
+  const merges = [];
+  const borderRanges = [];
+
+  function pushBlank() {
+    values.push(padOrTrimRow([], REKAP_WIDTH, ''));
+    bgs.push(padOrTrimRow([], REKAP_WIDTH, '#FFFFFF'));
+    fgs.push(padOrTrimRow([], REKAP_WIDTH, '#0F172A'));
+    wts.push(padOrTrimRow([], REKAP_WIDTH, 'normal'));
+    aligns.push(padOrTrimRow([], REKAP_WIDTH, 'left'));
+    fontSizes.push(padOrTrimRow([], REKAP_WIDTH, 10));
+  }
+
+  function pushSectionBar(title, spanCols) {
+    const rowIdx = values.length + 1;
+    const row = padOrTrimRow([title], REKAP_WIDTH, '');
+    const bgRow = padOrTrimRow([], REKAP_WIDTH, '#FFFFFF');
+    const fgRow = padOrTrimRow([], REKAP_WIDTH, '#FFFFFF');
+    const wtRow = padOrTrimRow([], REKAP_WIDTH, 'bold');
+    const alRow = padOrTrimRow([], REKAP_WIDTH, 'left');
+    const fsRow = padOrTrimRow([], REKAP_WIDTH, 10);
+    for (let c = 0; c < spanCols; c++) bgRow[c] = '#1E3A8A';
+    values.push(row); bgs.push(bgRow); fgs.push(fgRow); wts.push(wtRow); aligns.push(alRow); fontSizes.push(fsRow);
+    merges.push([rowIdx, 1, 1, spanCols]);
+  }
+
+  // Banner rows 1-2
+  values.push(padOrTrimRow(['REKAPITULASI ABSENSI KARYAWAN & TKBM WAREHOUSE - LINC GROUP'], REKAP_WIDTH, ''));
+  bgs.push(padOrTrimRow([], REKAP_WIDTH, '#0F172A'));
+  fgs.push(padOrTrimRow([], REKAP_WIDTH, '#FFFFFF'));
+  wts.push(padOrTrimRow([], REKAP_WIDTH, 'bold'));
+  aligns.push(padOrTrimRow([], REKAP_WIDTH, 'center'));
+  fontSizes.push(padOrTrimRow([], REKAP_WIDTH, 12));
+  merges.push([1, 1, 1, REKAP_WIDTH]);
+
+  const subtitle = 'Pembaruan Otomatis: ' + timestampWib + ' WIB  |  Shift Tercatat: ' + tkbmDataRows.length + '  |  Total TKBM: ' + grandTkbmTotal + ' orang (WH-A: ' + grandTkbmA + ', WH-CE: ' + grandTkbmCe + ')';
+  values.push(padOrTrimRow([subtitle], REKAP_WIDTH, ''));
+  bgs.push(padOrTrimRow([], REKAP_WIDTH, '#1E293B'));
+  fgs.push(padOrTrimRow([], REKAP_WIDTH, '#CBD5E1'));
+  wts.push(padOrTrimRow([], REKAP_WIDTH, 'normal'));
+  aligns.push(padOrTrimRow([], REKAP_WIDTH, 'center'));
+  fontSizes.push(padOrTrimRow([], REKAP_WIDTH, 9));
+  merges.push([2, 1, 1, REKAP_WIDTH]);
+
+  pushBlank();
+
+  // Table 1: Gudang & Grup (10 cols)
+  pushSectionBar('1. RINGKASAN KEHADIRAN PER GUDANG & GRUP', 10);
+  const t1Start = values.length + 1;
+  values.push(padOrTrimRow(['Gudang / Grup', 'Total Jadwal', 'Hadir (H)', 'Telat (T)', 'Izin (I)', 'Sakit (S)', 'Cuti (C)', 'Alpha (A)', '% Kehadiran', 'Total TKBM'], REKAP_WIDTH, ''));
+  const t1HdrBg = padOrTrimRow([], REKAP_WIDTH, '#FFFFFF');
+  const t1HdrFg = padOrTrimRow([], REKAP_WIDTH, '#0F172A');
+  const t1HdrWt = padOrTrimRow([], REKAP_WIDTH, 'bold');
+  const t1HdrAl = padOrTrimRow([], REKAP_WIDTH, 'center');
+  for (let c = 0; c < 10; c++) t1HdrBg[c] = '#E2E8F0';
+  bgs.push(t1HdrBg); fgs.push(t1HdrFg); wts.push(t1HdrWt); aligns.push(t1HdrAl); fontSizes.push(padOrTrimRow([], REKAP_WIDTH, 10));
+
+  for (let b = 0; b < bucketKeys.length; b++) {
+    const label = bucketKeys[b];
+    const stObj = bucketAcc[label];
+    const tkbmCell = (label === 'WH-A' || label === 'WH-CE') ? stObj.tkbm : '-';
+    values.push(padOrTrimRow([label, stObj.total, stObj.H, stObj.T, stObj.I, stObj.S, stObj.C, stObj.A, pctLabel(stObj.H + stObj.T, stObj.total), tkbmCell], REKAP_WIDTH, ''));
+    const rBg = padOrTrimRow([], REKAP_WIDTH, '#FFFFFF');
+    const rFg = padOrTrimRow([], REKAP_WIDTH, '#0F172A');
+    const rWt = padOrTrimRow([], REKAP_WIDTH, 'normal');
+    const rAl = padOrTrimRow([], REKAP_WIDTH, 'center');
+    rAl[0] = 'left'; rWt[0] = 'bold';
+    const zebra = b % 2 === 0 ? '#FFFFFF' : '#F8FAFC';
+    for (let c = 0; c < 10; c++) rBg[c] = zebra;
+    if (stObj.A > 0) { rBg[7] = '#FEE2E2'; rFg[7] = '#B91C1C'; rWt[7] = 'bold'; }
+    bgs.push(rBg); fgs.push(rFg); wts.push(rWt); aligns.push(rAl); fontSizes.push(padOrTrimRow([], REKAP_WIDTH, 10));
+  }
+  values.push(padOrTrimRow(['TOTAL KESELURUHAN', sumTotal, sumH, sumT, sumI, sumS, sumC, sumA, pctLabel(sumH + sumT, sumTotal), grandTkbmTotal], REKAP_WIDTH, ''));
+  const t1FootBg = padOrTrimRow([], REKAP_WIDTH, '#FFFFFF');
+  for (let c = 0; c < 10; c++) t1FootBg[c] = '#E2E8F0';
+  const t1FootAl = padOrTrimRow([], REKAP_WIDTH, 'center'); t1FootAl[0] = 'left';
+  bgs.push(t1FootBg); fgs.push(padOrTrimRow([], REKAP_WIDTH, '#0F172A')); wts.push(padOrTrimRow([], REKAP_WIDTH, 'bold')); aligns.push(t1FootAl); fontSizes.push(padOrTrimRow([], REKAP_WIDTH, 10));
+  borderRanges.push([t1Start, 1, values.length - t1Start + 1, 10]);
+
+  pushBlank();
+
+  // Table 2: Rekap Harian per Shift (14 cols)
+  pushSectionBar('2. REKAP HARIAN PER SHIFT (KARYAWAN & TKBM)', 14);
+  const t2Start = values.length + 1;
+  values.push(['Tanggal', 'Shift', 'Terjadwal', 'Hadir', 'Telat', 'Izin', 'Sakit', 'Cuti', 'Alpha', '% Hadir', 'TKBM WH-A', 'TKBM WH-CE', 'Total TKBM', 'Petugas Input']);
+  bgs.push(padOrTrimRow([], REKAP_WIDTH, '#E2E8F0'));
+  fgs.push(padOrTrimRow([], REKAP_WIDTH, '#0F172A'));
+  wts.push(padOrTrimRow([], REKAP_WIDTH, 'bold'));
+  aligns.push(padOrTrimRow([], REKAP_WIDTH, 'center'));
+  fontSizes.push(padOrTrimRow([], REKAP_WIDTH, 10));
+
+  const allShiftKeysObj = {};
+  for (const k in shiftStatsMap) allShiftKeysObj[k] = true;
+  for (const k in tkbmByShift) allShiftKeysObj[k] = true;
+  const sortedShiftKeys = Object.keys(allShiftKeysObj).sort(function (a, b) {
+    const da = a.split('|')[0];
+    const db = b.split('|')[0];
+    if (da !== db) return da < db ? -1 : 1;
+    return shiftRank(a.split('|')[1]) - shiftRank(b.split('|')[1]);
   });
-  sh.clearContents();
-  sh.getRange(1, 1, normalized.length, width).setValues(normalized);
+
+  for (let i = 0; i < sortedShiftKeys.length; i++) {
+    const k = sortedShiftKeys[i];
+    const sObj = shiftStatsMap[k] || { dateIso: k.split('|')[0], shiftLabel: 'Shift ' + k.split('|')[1], total: 0, H: 0, T: 0, I: 0, S: 0, C: 0, A: 0 };
+    const tObj = tkbmByShift[k] || { dateIso: sObj.dateIso, shiftLabel: sObj.shiftLabel, whA: 0, whCe: 0, total: 0, officer: '-' };
+    const pctNum = sObj.total > 0 ? ((sObj.H + sObj.T) / sObj.total) * 100 : 0;
+    values.push([
+      sObj.dateIso || tObj.dateIso,
+      sObj.shiftLabel || tObj.shiftLabel,
+      sObj.total, sObj.H, sObj.T, sObj.I, sObj.S, sObj.C, sObj.A,
+      pctLabel(sObj.H + sObj.T, sObj.total),
+      tObj.whA, tObj.whCe, tObj.total, tObj.officer
+    ]);
+    const rBg = padOrTrimRow([], REKAP_WIDTH, i % 2 === 0 ? '#FFFFFF' : '#F8FAFC');
+    const rFg = padOrTrimRow([], REKAP_WIDTH, '#0F172A');
+    const rWt = padOrTrimRow([], REKAP_WIDTH, 'normal');
+    const rAl = ['center', 'center', 'center', 'center', 'center', 'center', 'center', 'center', 'center', 'center', 'center', 'center', 'center', 'left'];
+    if (sObj.total > 0) {
+      if (pctNum >= 95) { rBg[9] = '#DCFCE7'; rFg[9] = '#15803D'; rWt[9] = 'bold'; }
+      else if (pctNum >= 85) { rBg[9] = '#FEF3C7'; rFg[9] = '#B45309'; rWt[9] = 'bold'; }
+      else { rBg[9] = '#FEE2E2'; rFg[9] = '#B91C1C'; rWt[9] = 'bold'; }
+    }
+    rBg[12] = '#EEF2FF'; rFg[12] = '#3730A3'; rWt[12] = 'bold';
+    bgs.push(rBg); fgs.push(rFg); wts.push(rWt); aligns.push(rAl); fontSizes.push(padOrTrimRow([], REKAP_WIDTH, 10));
+  }
+  values.push(['TOTAL / RATA-RATA', sortedShiftKeys.length + ' Shift', sumTotal, sumH, sumT, sumI, sumS, sumC, sumA, pctLabel(sumH + sumT, sumTotal), grandTkbmA, grandTkbmCe, grandTkbmTotal, '-']);
+  bgs.push(padOrTrimRow([], REKAP_WIDTH, '#E2E8F0'));
+  fgs.push(padOrTrimRow([], REKAP_WIDTH, '#0F172A'));
+  wts.push(padOrTrimRow([], REKAP_WIDTH, 'bold'));
+  aligns.push(padOrTrimRow([], REKAP_WIDTH, 'center'));
+  fontSizes.push(padOrTrimRow([], REKAP_WIDTH, 10));
+  borderRanges.push([t2Start, 1, values.length - t2Start + 1, 14]);
+
+  pushBlank();
+
+  // Table 3: Akumulasi per Karyawan (13 cols)
+  pushSectionBar('3. REKAP AKUMULASI PER KARYAWAN', 13);
+  const t3Start = values.length + 1;
+  values.push(padOrTrimRow(['No', 'Nama Karyawan', 'Jabatan', 'Warehouse', 'Grup', 'Total Shift', 'Hadir (H)', 'Telat (T)', 'Izin (I)', 'Sakit (S)', 'Cuti (C)', 'Alpha (A)', '% Kehadiran'], REKAP_WIDTH, ''));
+  const t3HdrBg = padOrTrimRow([], REKAP_WIDTH, '#FFFFFF');
+  for (let c = 0; c < 13; c++) t3HdrBg[c] = '#E2E8F0';
+  bgs.push(t3HdrBg); fgs.push(padOrTrimRow([], REKAP_WIDTH, '#0F172A')); wts.push(padOrTrimRow([], REKAP_WIDTH, 'bold')); aligns.push(padOrTrimRow([], REKAP_WIDTH, 'center')); fontSizes.push(padOrTrimRow([], REKAP_WIDTH, 10));
+
+  const empList = Object.keys(empAcc).map(function (k) { return empAcc[k]; }).sort(function (a, b) {
+    if (a.wh !== b.wh) return a.wh < b.wh ? -1 : 1;
+    if (a.grp !== b.grp) return a.grp < b.grp ? -1 : 1;
+    return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+  });
+  for (let i = 0; i < empList.length; i++) {
+    const e = empList[i];
+    values.push(padOrTrimRow([e.no, e.name, e.pos, e.wh, e.grp, e.total, e.H, e.T, e.I, e.S, e.C, e.A, pctLabel(e.H + e.T, e.total)], REKAP_WIDTH, ''));
+    const rBg = padOrTrimRow([], REKAP_WIDTH, '#FFFFFF');
+    const rFg = padOrTrimRow([], REKAP_WIDTH, '#0F172A');
+    const rWt = padOrTrimRow([], REKAP_WIDTH, 'normal');
+    const rAl = ['center', 'left', 'left', 'center', 'center', 'center', 'center', 'center', 'center', 'center', 'center', 'center', 'center', 'left'];
+    const zebra = i % 2 === 0 ? '#FFFFFF' : '#F8FAFC';
+    for (let c = 0; c < 13; c++) rBg[c] = zebra;
+    if (e.T > 0) { rBg[7] = '#FEF3C7'; rFg[7] = '#B45309'; rWt[7] = 'bold'; }
+    if (e.A > 0) { rBg[11] = '#FEE2E2'; rFg[11] = '#B91C1C'; rWt[11] = 'bold'; }
+    bgs.push(rBg); fgs.push(rFg); wts.push(rWt); aligns.push(rAl); fontSizes.push(padOrTrimRow([], REKAP_WIDTH, 10));
+  }
+  borderRanges.push([t3Start, 1, values.length - t3Start + 1, 13]);
+
+  // Clear old merges and write values safely before formatting
+  const prevRows = sh.getLastRow();
+  const prevCols = sh.getLastColumn();
+  if (typeof sh.getRange === 'function' && prevRows > 0 && prevCols > 0) {
+    const prevRng = sh.getRange(1, 1, prevRows, prevCols);
+    if (typeof prevRng.breakApart === 'function') prevRng.breakApart();
+  }
+  writeTableSafely(sh, values);
+
+  const fullRange = sh.getRange(1, 1, values.length, REKAP_WIDTH);
+  if (typeof fullRange.setBackgrounds === 'function') fullRange.setBackgrounds(bgs);
+  if (typeof fullRange.setFontColors === 'function') fullRange.setFontColors(fgs);
+  if (typeof fullRange.setFontWeights === 'function') fullRange.setFontWeights(wts);
+  if (typeof fullRange.setHorizontalAlignments === 'function') fullRange.setHorizontalAlignments(aligns);
+  if (typeof fullRange.setVerticalAlignment === 'function') fullRange.setVerticalAlignment('middle');
+  if (typeof fullRange.setFontFamily === 'function') fullRange.setFontFamily('Arial');
+  if (typeof fullRange.setFontSizes === 'function') fullRange.setFontSizes(fontSizes);
+  if (typeof sh.setRowHeight === 'function') {
+    sh.setRowHeight(1, 36);
+    sh.setRowHeight(2, 24);
+  }
+  for (let m = 0; m < merges.length; m++) {
+    const mg = merges[m];
+    const mRng = sh.getRange(mg[0], mg[1], mg[2], mg[3]);
+    if (typeof mRng.merge === 'function') mRng.merge();
+  }
+  for (let br = 0; br < borderRanges.length; br++) {
+    const bSpec = borderRanges[br];
+    const bRng = sh.getRange(bSpec[0], bSpec[1], bSpec[2], bSpec[3]);
+    if (typeof bRng.setBorder === 'function') {
+      bRng.setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+    }
+  }
 }
 
 function jsonOut(obj) {
@@ -843,27 +1502,93 @@ function doPost(e) {
       return jsonOut({ ok: false, error: 'Secret tidak valid' });
     }
     if (body.type === 'ping') {
-      return jsonOut({ ok: true, message: 'Koneksi Google Sheets aktif' });
+      return jsonOut({
+        ok: true,
+        schemaVersion: 2,
+        sheets: [SHEET_EMP, SHEET_TKBM, SHEET_REKAP],
+        message: 'Koneksi aktif (3 Sheet Rapih: Absen_Karyawan, Absen_TKBM, Rekap Absensi)'
+      });
     }
     if (body.type === 'upsert_shift_attendance') {
       const ss = SpreadsheetApp.getActiveSpreadsheet();
-      const empHeaders = [
-        'Shift_Key', 'Timestamp_WIB', 'Tanggal', 'Shift', 'No', 'Nama',
-        'Posisi', 'Warehouse', 'Group', 'Backup', 'Status', 'Keterangan', 'Pengisi'
-      ];
-      const tkbmHeaders = [
-        'Shift_Key', 'Timestamp_WIB', 'Tanggal', 'Shift', 'Jumlah_TKBM',
-        'Catatan_TKBM', 'Total_Karyawan', 'Hadir', 'Telat', 'Izin', 'Sakit', 'Cuti', 'Alpha', 'Pengisi',
-        'TKBM_WH_A', 'TKBM_WH_CE', 'Revisi', 'Log_Terakhir'
-      ];
-      const empSheet = ensureSheet(ss, SHEET_EMP, empHeaders);
-      const tkbmSheet = ensureSheet(ss, SHEET_TKBM, tkbmHeaders);
-      const shiftKey = String(body.shiftKey || '');
-      const empRows = Array.isArray(body.employeeRows) ? body.employeeRows : [];
-      const tkbmRow = Array.isArray(body.tkbmRow) ? [body.tkbmRow] : [];
-      replaceRowsByKey(empSheet, 0, shiftKey, empRows);
-      replaceRowsByKey(tkbmSheet, 0, shiftKey, tkbmRow);
-      return jsonOut({ ok: true, shiftKey: shiftKey, employeeCount: empRows.length });
+      const wb = prepareWorkbookSheets(ss);
+      const shiftKey = String(body.shiftKey || '').trim();
+      const timestampWib = String(body.timestampWib || '');
+
+      let incomingEmpRows = [];
+      if (body.v2 && Array.isArray(body.v2.empRows)) {
+        incomingEmpRows = body.v2.empRows.map(function (r) { return padOrTrimRow(r, 13, ''); });
+      } else if (Array.isArray(body.employeeRows)) {
+        incomingEmpRows = body.employeeRows.map(function (r) {
+          const kat = (r[9] === 'Ya' || r[9] === 'Backup') ? 'Backup' : 'Terjadwal';
+          return [
+            String(r[0] || shiftKey), formatDateCell(r[2]), String(r[3] || ''), String(r[4] || ''),
+            String(r[5] || ''), String(r[6] || ''), String(r[7] || ''), String(r[8] || ''),
+            kat, String(r[10] || 'Belum Ditandai'), String(r[11] || ''), String(r[12] || '-'), String(r[1] || timestampWib)
+          ];
+        });
+      }
+
+      let incomingTkbmRow = null;
+      if (body.v2 && Array.isArray(body.v2.tkbmRow)) {
+        incomingTkbmRow = padOrTrimRow(body.v2.tkbmRow, 10, '');
+      } else if (Array.isArray(body.tkbmRow)) {
+        incomingTkbmRow = mapLegacyTkbmRowToV2(body.tkbmRow);
+      }
+
+      // 1. Update Absen_Karyawan
+      const existingEmp = readExistingEmpRows(wb.empSheet);
+      const nextEmpData = [];
+      for (let i = 0; i < existingEmp.length; i++) {
+        if (String(existingEmp[i][0] || '') !== shiftKey) nextEmpData.push(existingEmp[i]);
+      }
+      for (let i = 0; i < incomingEmpRows.length; i++) nextEmpData.push(incomingEmpRows[i]);
+      nextEmpData.sort(function (a, b) {
+        if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
+        const ra = shiftRank(a[2]);
+        const rb = shiftRank(b[2]);
+        if (ra !== rb) return ra - rb;
+        const na = Number(a[3]) || 999;
+        const nb = Number(b[3]) || 999;
+        if (na !== nb) return na - nb;
+        return String(a[4] || '').localeCompare(String(b[4] || ''));
+      });
+      const empMatrix = [EMP_HEADERS].concat(nextEmpData);
+      writeTableSafely(wb.empSheet, empMatrix);
+      styleEmpSheet(wb.empSheet, empMatrix);
+
+      // 2. Update Absen_TKBM (including migrated rows from legacy Rekap_TKBM)
+      const existingTkbm = readExistingTkbmRows(wb.tkbmSheet);
+      const tkbmMap = {};
+      for (let i = 0; i < wb.migratedTkbmRows.length; i++) {
+        const mr = wb.migratedTkbmRows[i];
+        if (mr && mr[0]) tkbmMap[mr[0]] = mr;
+      }
+      for (let i = 0; i < existingTkbm.length; i++) {
+        const er = existingTkbm[i];
+        if (er && er[0]) tkbmMap[er[0]] = er;
+      }
+      if (incomingTkbmRow && incomingTkbmRow[0]) {
+        tkbmMap[incomingTkbmRow[0]] = incomingTkbmRow;
+      }
+      const nextTkbmData = Object.keys(tkbmMap).map(function (k) { return tkbmMap[k]; }).sort(function (a, b) {
+        if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
+        return shiftRank(a[2]) - shiftRank(b[2]);
+      });
+      const tkbmMatrix = [TKBM_HEADERS].concat(nextTkbmData);
+      writeTableSafely(wb.tkbmSheet, tkbmMatrix);
+      styleTkbmSheet(wb.tkbmSheet, tkbmMatrix);
+
+      // 3. Rebuild executive summary tab Rekap Absensi
+      rebuildRekapSheet(wb.rekapSheet, nextEmpData, nextTkbmData, timestampWib);
+
+      return jsonOut({
+        ok: true,
+        schemaVersion: 2,
+        sheets: [SHEET_EMP, SHEET_TKBM, SHEET_REKAP],
+        shiftKey: shiftKey,
+        employeeCount: incomingEmpRows.length
+      });
     }
     return jsonOut({ ok: false, error: 'Tipe payload tidak dikenal' });
   } catch (err) {
@@ -880,67 +1605,97 @@ export async function exportAttendanceToXlsx(
 ): Promise<void> {
   const XLSX = await import('xlsx');
   const empHeaders = [
-    'Shift_Key',
-    'Diperbarui',
+    'ID Shift',
     'Tanggal',
     'Shift',
     'No',
-    'Nama',
-    'Posisi',
+    'Nama Karyawan',
+    'Jabatan',
     'Warehouse',
-    'Group',
-    'Backup',
+    'Grup',
+    'Kategori',
     'Status',
     'Keterangan',
-    'Pengisi',
+    'Petugas Input',
+    'Update WIB',
   ];
   const tkbmHeaders = [
-    'Shift_Key',
-    'Diperbarui',
+    'ID Shift',
     'Tanggal',
     'Shift',
-    'Jumlah_TKBM',
-    'Catatan_TKBM',
-    'Total_Karyawan',
-    'Hadir',
-    'Telat',
-    'Izin',
-    'Sakit',
-    'Cuti',
-    'Alpha',
-    'Pengisi',
-    'TKBM_WH_A',
-    'TKBM_WH_CE',
+    'TKBM WH-A',
+    'TKBM WH-CE',
+    'Total TKBM',
+    'Catatan TKBM',
+    'Petugas Input',
     'Revisi',
-    'Diubah_Oleh',
-  ];
-  const auditHeaders = [
-    'Shift_Key',
-    'Tanggal',
-    'Shift',
-    'Revisi',
-    'Aksi',
-    'Petugas',
-    'Waktu_WIB',
-    'Ringkasan_Perubahan',
+    'Update WIB',
   ];
 
   const sorted = [...records].sort((a, b) => a.recordKey.localeCompare(b.recordKey));
   const empRows: Array<Array<string | number>> = [empHeaders];
   const tkbmRows: Array<Array<string | number>> = [tkbmHeaders];
-  const auditRows: Array<Array<string | number>> = [auditHeaders];
+
+  const bucketKeys = ['WH-A', 'WH-CE', 'Group A', 'Group B', 'Group C', 'Group D', 'NON SHIFT'];
+  const bucketAcc = new Map<string, { total: number; H: number; T: number; I: number; S: number; C: number; A: number; tkbm: number }>();
+  for (const k of bucketKeys) {
+    bucketAcc.set(k, { total: 0, H: 0, T: 0, I: 0, S: 0, C: 0, A: 0, tkbm: 0 });
+  }
+  const empAcc = new Map<string, { no: string; name: string; pos: string; wh: string; grp: string; total: number; H: number; T: number; I: number; S: number; C: number; A: number }>();
+  const shiftSummaryRows: Array<Array<string | number>> = [];
+  const auditRows: Array<Array<string | number>> = [];
+
+  let grandTotal = 0;
+  let grandH = 0;
+  let grandT = 0;
+  let grandI = 0;
+  let grandS = 0;
+  let grandC = 0;
+  let grandA = 0;
+  let grandTkbmA = 0;
+  let grandTkbmCe = 0;
+  let grandTkbmTotal = 0;
+
+  const pct = (present: number, total: number): string =>
+    total > 0 ? `${((present / total) * 100).toFixed(1)}%` : '0.0%';
 
   for (const rec of sorted) {
     const sum = computeAttendanceSummary(rec.entries);
     const shiftLabel = getAttendanceShiftShortLabel(rec.shiftCode);
     const split = resolveRecordTkbmAreaSplit(rec);
+    const revLabel = `Rev #${rec.revision || 1}`;
+    const officer = rec.updatedBy || rec.submittedBy || '-';
+
     tkbmRows.push([
       rec.recordKey,
-      rec.updatedAt,
       rec.dateIso,
       shiftLabel,
-      rec.tkbmCount,
+      split.tkbmWhA,
+      split.tkbmWhCe,
+      split.tkbmCount,
       rec.tkbmNote,
+      officer,
+      revLabel,
+      rec.updatedAt,
+    ]);
+
+    grandTotal += sum.total;
+    grandH += sum.H;
+    grandT += sum.T;
+    grandI += sum.I;
+    grandS += sum.S;
+    grandC += sum.C;
+    grandA += sum.A;
+    grandTkbmA += split.tkbmWhA;
+    grandTkbmCe += split.tkbmWhCe;
+    grandTkbmTotal += split.tkbmCount;
+
+    bucketAcc.get('WH-A')!.tkbm += split.tkbmWhA;
+    bucketAcc.get('WH-CE')!.tkbm += split.tkbmWhCe;
+
+    shiftSummaryRows.push([
+      rec.dateIso,
+      shiftLabel,
       sum.total,
       sum.H,
       sum.T,
@@ -948,18 +1703,17 @@ export async function exportAttendanceToXlsx(
       sum.S,
       sum.C,
       sum.A,
-      rec.submittedBy,
+      pct(sum.H + sum.T, sum.total),
       split.tkbmWhA,
       split.tkbmWhCe,
-      rec.revision || 1,
-      rec.updatedBy || rec.submittedBy || '-',
+      split.tkbmCount,
+      officer,
     ]);
 
     for (const entry of rec.entries) {
       const statusLabel = getAttendanceStatusMeta(entry.status)?.label || 'Belum Ditandai';
       empRows.push([
         rec.recordKey,
-        rec.updatedAt,
         rec.dateIso,
         shiftLabel,
         entry.no,
@@ -967,11 +1721,44 @@ export async function exportAttendanceToXlsx(
         entry.position,
         entry.warehouse,
         entry.group,
-        entry.isBackup ? 'Ya' : 'Tidak',
+        entry.isBackup ? 'Backup' : 'Terjadwal',
         statusLabel,
         entry.note,
-        rec.submittedBy,
+        officer,
+        rec.updatedAt,
       ]);
+
+      const eKey = `${entry.name}|${entry.warehouse}`;
+      const existingEmp = empAcc.get(eKey) || {
+        no: entry.no,
+        name: entry.name,
+        pos: entry.position,
+        wh: entry.warehouse,
+        grp: entry.group,
+        total: 0,
+        H: 0,
+        T: 0,
+        I: 0,
+        S: 0,
+        C: 0,
+        A: 0,
+      };
+      existingEmp.total += 1;
+
+      const targets = [];
+      if (bucketAcc.has(entry.warehouse)) targets.push(bucketAcc.get(entry.warehouse)!);
+      const grpBucket = bucketAcc.has(entry.group) ? bucketAcc.get(entry.group)! : bucketAcc.get('NON SHIFT')!;
+      targets.push(grpBucket);
+      for (const tb of targets) tb.total += 1;
+
+      if (entry.status === 'H') { existingEmp.H += 1; for (const tb of targets) tb.H += 1; }
+      else if (entry.status === 'T') { existingEmp.T += 1; for (const tb of targets) tb.T += 1; }
+      else if (entry.status === 'I') { existingEmp.I += 1; for (const tb of targets) tb.I += 1; }
+      else if (entry.status === 'S') { existingEmp.S += 1; for (const tb of targets) tb.S += 1; }
+      else if (entry.status === 'C') { existingEmp.C += 1; for (const tb of targets) tb.C += 1; }
+      else if (entry.status === 'A') { existingEmp.A += 1; for (const tb of targets) tb.A += 1; }
+
+      empAcc.set(eKey, existingEmp);
     }
 
     if (Array.isArray(rec.auditLog)) {
@@ -980,7 +1767,7 @@ export async function exportAttendanceToXlsx(
           rec.recordKey,
           rec.dateIso,
           shiftLabel,
-          item.revision,
+          `Rev #${item.revision}`,
           item.action === 'created'
             ? 'Input Awal'
             : item.action === 'unlocked_edit'
@@ -994,13 +1781,90 @@ export async function exportAttendanceToXlsx(
     }
   }
 
+  const rekapRows: Array<Array<string | number>> = [];
+  const merges: Array<{ s: { r: number; c: number }; e: { r: number; c: number } }> = [];
+
+  rekapRows.push(['REKAPITULASI ABSENSI KARYAWAN & TKBM WAREHOUSE - LINC GROUP']);
+  merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 13 } });
+  rekapRows.push([
+    `Shift Tercatat: ${sorted.length}  |  Total TKBM: ${grandTkbmTotal} orang (WH-A: ${grandTkbmA}, WH-CE: ${grandTkbmCe})`,
+  ]);
+  merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: 13 } });
+  rekapRows.push([]);
+
+  // Table 1: Gudang & Grup
+  merges.push({ s: { r: rekapRows.length, c: 0 }, e: { r: rekapRows.length, c: 9 } });
+  rekapRows.push(['1. RINGKASAN KEHADIRAN PER GUDANG & GRUP']);
+  rekapRows.push([
+    'Gudang / Grup', 'Total Jadwal', 'Hadir (H)', 'Telat (T)', 'Izin (I)', 'Sakit (S)', 'Cuti (C)', 'Alpha (A)', '% Kehadiran', 'Total TKBM',
+  ]);
+  for (const label of bucketKeys) {
+    const b = bucketAcc.get(label)!;
+    rekapRows.push([
+      label, b.total, b.H, b.T, b.I, b.S, b.C, b.A, pct(b.H + b.T, b.total), label === 'WH-A' || label === 'WH-CE' ? b.tkbm : '-',
+    ]);
+  }
+  rekapRows.push(['TOTAL KESELURUHAN', grandTotal, grandH, grandT, grandI, grandS, grandC, grandA, pct(grandH + grandT, grandTotal), grandTkbmTotal]);
+  rekapRows.push([]);
+
+  // Table 2: Rekap Harian per Shift
+  merges.push({ s: { r: rekapRows.length, c: 0 }, e: { r: rekapRows.length, c: 13 } });
+  rekapRows.push(['2. REKAP HARIAN PER SHIFT (KARYAWAN & TKBM)']);
+  rekapRows.push([
+    'Tanggal', 'Shift', 'Terjadwal', 'Hadir', 'Telat', 'Izin', 'Sakit', 'Cuti', 'Alpha', '% Hadir', 'TKBM WH-A', 'TKBM WH-CE', 'Total TKBM', 'Petugas Input',
+  ]);
+  for (const sr of shiftSummaryRows) rekapRows.push(sr);
+  rekapRows.push([
+    'TOTAL / RATA-RATA', `${sorted.length} Shift`, grandTotal, grandH, grandT, grandI, grandS, grandC, grandA, pct(grandH + grandT, grandTotal), grandTkbmA, grandTkbmCe, grandTkbmTotal, '-',
+  ]);
+  rekapRows.push([]);
+
+  // Table 3: Akumulasi per Karyawan
+  merges.push({ s: { r: rekapRows.length, c: 0 }, e: { r: rekapRows.length, c: 12 } });
+  rekapRows.push(['3. REKAP AKUMULASI PER KARYAWAN']);
+  rekapRows.push([
+    'No', 'Nama Karyawan', 'Jabatan', 'Warehouse', 'Grup', 'Total Shift', 'Hadir (H)', 'Telat (T)', 'Izin (I)', 'Sakit (S)', 'Cuti (C)', 'Alpha (A)', '% Kehadiran',
+  ]);
+  const sortedEmps = Array.from(empAcc.values()).sort((a, b) =>
+    a.wh.localeCompare(b.wh) || a.grp.localeCompare(b.grp) || a.name.localeCompare(b.name, 'id')
+  );
+  for (const e of sortedEmps) {
+    rekapRows.push([e.no, e.name, e.pos, e.wh, e.grp, e.total, e.H, e.T, e.I, e.S, e.C, e.A, pct(e.H + e.T, e.total)]);
+  }
+
+  if (auditRows.length > 0) {
+    rekapRows.push([]);
+    merges.push({ s: { r: rekapRows.length, c: 0 }, e: { r: rekapRows.length, c: 7 } });
+    rekapRows.push(['4. RIWAYAT LOG AUDIT']);
+    rekapRows.push(['ID Shift', 'Tanggal', 'Shift', 'Revisi', 'Aksi', 'Petugas', 'Waktu WIB', 'Ringkasan Perubahan']);
+    for (const ar of auditRows) rekapRows.push(ar);
+  }
+
   const wb = XLSX.utils.book_new();
   const wsEmp = XLSX.utils.aoa_to_sheet(empRows);
+  wsEmp['!cols'] = [
+    { wch: 15 }, { wch: 12 }, { wch: 11 }, { wch: 6 }, { wch: 24 }, { wch: 15 },
+    { wch: 11 }, { wch: 12 }, { wch: 11 }, { wch: 14 }, { wch: 26 }, { wch: 20 }, { wch: 20 },
+  ];
+  wsEmp['!autofilter'] = { ref: `A1:M${empRows.length}` };
+
   const wsTkbm = XLSX.utils.aoa_to_sheet(tkbmRows);
-  const wsAudit = XLSX.utils.aoa_to_sheet(auditRows);
+  wsTkbm['!cols'] = [
+    { wch: 15 }, { wch: 12 }, { wch: 11 }, { wch: 12 }, { wch: 12 },
+    { wch: 12 }, { wch: 30 }, { wch: 20 }, { wch: 9 }, { wch: 20 },
+  ];
+  wsTkbm['!autofilter'] = { ref: `A1:J${tkbmRows.length}` };
+
+  const wsRekap = XLSX.utils.aoa_to_sheet(rekapRows);
+  wsRekap['!merges'] = merges;
+  wsRekap['!cols'] = [
+    { wch: 18 }, { wch: 24 }, { wch: 14 }, { wch: 11 }, { wch: 11 }, { wch: 10 }, { wch: 10 },
+    { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 20 },
+  ];
+
   XLSX.utils.book_append_sheet(wb, wsEmp, 'Absen_Karyawan');
-  XLSX.utils.book_append_sheet(wb, wsTkbm, 'Rekap_TKBM');
-  XLSX.utils.book_append_sheet(wb, wsAudit, 'Log_Audit');
+  XLSX.utils.book_append_sheet(wb, wsTkbm, 'Absen_TKBM');
+  XLSX.utils.book_append_sheet(wb, wsRekap, 'Rekap Absensi');
   const safeName = String(fileLabel || 'absen-wh')
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
@@ -1382,7 +2246,14 @@ export async function updateAttendanceSheetsConfig(
 
 export async function testAttendanceSheetsConnection(
   token: string
-): Promise<{ ok: boolean; unauthorized?: boolean; message?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  unauthorized?: boolean;
+  message?: string;
+  schemaVersion?: number;
+  sheets?: string[];
+  error?: string;
+}> {
   try {
     const res = await fetch('/api/wh-attendance-config', {
       method: 'POST',
@@ -1393,11 +2264,22 @@ export async function testAttendanceSheetsConnection(
       body: JSON.stringify({ action: 'test-sheets' }),
     });
     if (res.status === 401) return { ok: false, unauthorized: true };
-    const data = await parseJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
+    const data = await parseJsonSafe<{
+      ok?: boolean;
+      message?: string;
+      schemaVersion?: number;
+      sheets?: string[];
+      error?: string;
+    }>(res);
     if (!res.ok || !data?.ok) {
       return { ok: false, error: data?.error || 'Tes koneksi Google Sheets gagal.' };
     }
-    return { ok: true, message: data.message || 'Koneksi Google Sheets aktif.' };
+    return {
+      ok: true,
+      message: data.message || 'Koneksi Google Sheets aktif.',
+      schemaVersion: typeof data.schemaVersion === 'number' ? data.schemaVersion : 1,
+      sheets: Array.isArray(data.sheets) ? data.sheets : [],
+    };
   } catch {
     return { ok: false, error: 'Koneksi gagal saat mengetes Google Sheets.' };
   }

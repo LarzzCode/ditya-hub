@@ -6473,6 +6473,14 @@ function formatWibTimestampWorker(isoString) {
 
 function buildSheetsSyncPayload(record, sheetsSecret) {
   const shiftLabel = record.shiftCode === 'NON' ? 'Non-Shift' : `Shift ${record.shiftCode}`;
+  const shiftOrder =
+    record.shiftCode === '1'
+      ? 1
+      : record.shiftCode === '2'
+        ? 2
+        : record.shiftCode === '3'
+          ? 3
+          : 4;
   const timestampWib = formatWibTimestampWorker(record.updatedAt);
   const sum = record.summary || { total: 0, H: 0, T: 0, I: 0, S: 0, C: 0, A: 0 };
   const statusLabelMap = {
@@ -6484,18 +6492,34 @@ function buildSheetsSyncPayload(record, sheetsSecret) {
     A: 'Alpha',
   };
 
+  const tkbmWhA = Number(record.tkbmWhA || 0);
+  const tkbmWhCe = Number(record.tkbmWhCe || 0);
+  const tkbmTotal = Number(record.tkbmCount || 0);
+  const rawNote = String(record.tkbmNote || '').trim();
+  const splitPrefix = tkbmWhA > 0 || tkbmWhCe > 0 ? `[WH-A: ${tkbmWhA}, WH-CE: ${tkbmWhCe}]` : '';
+  const legacyTkbmNote =
+    splitPrefix && !rawNote.includes('WH-A:')
+      ? rawNote
+        ? `${splitPrefix} ${rawNote}`
+        : splitPrefix
+      : rawNote;
+  const entries = Array.isArray(record.entries) ? record.entries : [];
+  const officerName = record.submittedBy || '-';
+  const revisionLabel = `Rev #${Number(record.revision || 1)}`;
+
   return {
     type: 'upsert_shift_attendance',
     secret: sheetsSecret,
     shiftKey: record.recordKey,
     timestampWib,
+    // Keep legacy top-level 14-column tkbmRow and 13-column employeeRows for v55 Code.gs safety.
     tkbmRow: [
       record.recordKey,
       timestampWib,
       record.dateIso,
       shiftLabel,
-      record.tkbmCount,
-      record.tkbmNote,
+      tkbmTotal,
+      legacyTkbmNote,
       sum.total,
       sum.H,
       sum.T,
@@ -6504,12 +6528,8 @@ function buildSheetsSyncPayload(record, sheetsSecret) {
       sum.C,
       sum.A,
       record.submittedBy,
-      Number(record.tkbmWhA || 0),
-      Number(record.tkbmWhCe || 0),
-      Number(record.revision || 1),
-      `${record.updatedBy || record.submittedBy || '-'} (${timestampWib})`,
     ],
-    employeeRows: record.entries.map((entry) => [
+    employeeRows: entries.map((entry) => [
       record.recordKey,
       timestampWib,
       record.dateIso,
@@ -6524,6 +6544,37 @@ function buildSheetsSyncPayload(record, sheetsSecret) {
       entry.note,
       record.submittedBy,
     ]),
+    v2: {
+      schemaVersion: 2,
+      shiftOrder,
+      empRows: entries.map((entry) => [
+        record.recordKey,
+        record.dateIso,
+        shiftLabel,
+        entry.no,
+        entry.name,
+        entry.position,
+        entry.warehouse,
+        entry.group,
+        entry.isBackup ? 'Backup' : 'Terjadwal',
+        statusLabelMap[entry.status] || 'Belum Ditandai',
+        entry.note,
+        officerName,
+        timestampWib,
+      ]),
+      tkbmRow: [
+        record.recordKey,
+        record.dateIso,
+        shiftLabel,
+        tkbmWhA,
+        tkbmWhCe,
+        tkbmTotal,
+        rawNote,
+        officerName,
+        revisionLabel,
+        timestampWib,
+      ],
+    },
   };
 }
 
@@ -6532,7 +6583,7 @@ async function pushAttendanceToSheetsWebhook(webhookUrl, sheetsSecret, record, f
     return { status: 'unconfigured', syncedAt: '', error: '' };
   }
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
   try {
     const res = await fetchImpl(webhookUrl, {
       method: 'POST',
@@ -6552,10 +6603,19 @@ async function pushAttendanceToSheetsWebhook(webhookUrl, sheetsSecret, record, f
       return { status: 'failed', syncedAt: '', error: `HTTP ${res.status}` };
     }
     if (parsed && parsed.ok === false) {
+      const rawErr = String(parsed.error || 'Respons Sheets menolak payload');
+      if (rawErr.toLowerCase().includes('number of columns in the data does not match')) {
+        return {
+          status: 'failed',
+          syncedAt: '',
+          error:
+            'Script Code.gs di Google Sheets masih versi lama. Buka Pengaturan & Sheets -> salin Code.gs terbaru -> Deploy versi baru, lalu klik Sync Sheets.',
+        };
+      }
       return {
         status: 'failed',
         syncedAt: '',
-        error: String(parsed.error || 'Respons Sheets menolak payload').slice(0, 120),
+        error: rawErr.slice(0, 140),
       };
     }
     return { status: 'synced', syncedAt: new Date().toISOString(), error: '' };
@@ -6563,7 +6623,7 @@ async function pushAttendanceToSheetsWebhook(webhookUrl, sheetsSecret, record, f
     return {
       status: 'failed',
       syncedAt: '',
-      error: String(err?.message || 'Timeout atau gagal terhubung ke Google Sheets').slice(0, 120),
+      error: String(err?.message || 'Timeout atau gagal terhubung ke Google Sheets').slice(0, 140),
     };
   } finally {
     if (timer) clearTimeout(timer);
@@ -6837,7 +6897,7 @@ export async function handleWhAttendanceConfigRequest(
       return jsonResponse({ ok: false, error: 'URL Google Sheets belum dihubungkan.' }, 400, request);
     }
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
     try {
       const res = await fetchImpl(config.sheetsWebhookUrl, {
         method: 'POST',
@@ -6864,7 +6924,12 @@ export async function handleWhAttendanceConfigRequest(
         );
       }
       return jsonResponse(
-        { ok: true, message: parsed?.message || 'Koneksi Google Sheets aktif.' },
+        {
+          ok: true,
+          message: parsed?.message || 'Koneksi Google Sheets aktif.',
+          schemaVersion: Number(parsed?.schemaVersion || 1),
+          sheets: Array.isArray(parsed?.sheets) ? parsed.sheets : [],
+        },
         200,
         request
       );

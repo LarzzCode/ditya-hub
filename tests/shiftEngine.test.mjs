@@ -6950,14 +6950,14 @@ test('v57: warehouseAttendanceEngine analytics, area-split TKBM, lock checks, an
     assert.equal(patched.dataset.people.find((p) => p.id === 'p-b')?.shifts['2027-01-02'], '1');
     assert.equal(patched.dataset.people.find((p) => p.id === 'p-c')?.shifts['2027-01-02'], '2');
 
-    // 5. WhatsApp report split/revision & 18-column Apps Script headers
+    // 5. WhatsApp report split/revision & 3-sheet Apps Script headers
     const waText = engine.buildAttendanceWhatsappReport(records[0]);
     assert.ok(waText.includes('*TKBM (Tenaga Kerja Bongkar Muat):* 9 orang'));
     assert.ok(waText.includes('Rincian Area TKBM: WH-A 5 orang | WH-CE 4 orang'));
     assert.ok(waText.includes('Revisi: #2'));
     const gas = engine.buildGoogleAppsScriptCode('secret123');
-    for (const header of ['TKBM_WH_A', 'TKBM_WH_CE', 'Revisi', 'Log_Terakhir']) {
-      assert.ok(gas.includes(header), `Expected Apps Script header ${header}`);
+    for (const token of ['Absen_Karyawan', 'Absen_TKBM', 'Rekap Absensi', 'TKBM WH-A', 'TKBM WH-CE', 'Total TKBM', 'Revisi']) {
+      assert.ok(gas.includes(token), `Expected Apps Script token ${token}`);
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -7084,10 +7084,16 @@ test('v57: Worker /api/wh-attendance area-split TKBM, auto-lock 423 override, au
     assert.equal(json1.record.revision, 1);
     assert.equal(json1.record.auditLog.length, 1);
     assert.equal(json1.record.auditLog[0].action, 'created');
+    assert.equal(webhookCalls[0].body.tkbmRow.length, 14);
     assert.equal(webhookCalls[0].body.tkbmRow[4], 9);
-    assert.equal(webhookCalls[0].body.tkbmRow[14], 5);
-    assert.equal(webhookCalls[0].body.tkbmRow[15], 4);
-    assert.equal(webhookCalls[0].body.tkbmRow[16], 1);
+    assert.ok(webhookCalls[0].body.tkbmRow[5].includes('WH-A: 5, WH-CE: 4'));
+    assert.equal(webhookCalls[0].body.v2.schemaVersion, 2);
+    assert.equal(webhookCalls[0].body.v2.tkbmRow.length, 10);
+    assert.equal(webhookCalls[0].body.v2.tkbmRow[3], 5);
+    assert.equal(webhookCalls[0].body.v2.tkbmRow[4], 4);
+    assert.equal(webhookCalls[0].body.v2.tkbmRow[5], 9);
+    assert.equal(webhookCalls[0].body.v2.tkbmRow[8], 'Rev #1');
+    assert.equal(webhookCalls[0].body.v2.empRows[0].length, 13);
 
     // 3. Edit within 24h window (+2h)
     const save2 = await workerMod.handleWhAttendanceRequest(
@@ -7304,6 +7310,336 @@ test('v57: Worker /api/wh-attendance area-split TKBM, auto-lock 423 override, au
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v58: Google Apps Script 3-sheet engine creates Absen_Karyawan, Absen_TKBM, Rekap Absensi, migrates wiped/legacy Rekap_TKBM, and passes strict setValues range checks', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-gas-v58-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/shiftEngine.ts', 'src/lib/warehouseAttendanceEngine.ts'],
+      tmpDir
+    );
+    const attMod = await import(pathToFileURL(path.join(tmpDir, 'warehouseAttendanceEngine.mjs')).href);
+
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    function createMockSheet(name, initialGrid = []) {
+      const grid = initialGrid.map((r) => r.slice());
+      const meta = {
+        tabColor: '',
+        frozenRows: 0,
+        hiddenGridlines: false,
+        merges: [],
+        widths: {},
+        borders: [],
+      };
+      const ensureSize = (rows, cols) => {
+        while (grid.length < rows) grid.push([]);
+        for (let r = 0; r < rows; r += 1) {
+          while (grid[r].length < cols) grid[r].push('');
+        }
+      };
+      const sheetObj = {
+        _grid: grid,
+        _meta: meta,
+        getName: () => name,
+        getLastRow: () => {
+          for (let r = grid.length - 1; r >= 0; r -= 1) {
+            if (grid[r].some((v) => v !== '' && v !== null && v !== undefined)) return r + 1;
+          }
+          return 0;
+        },
+        getLastColumn: () => {
+          let maxC = 0;
+          for (let r = 0; r < grid.length; r += 1) {
+            for (let c = grid[r].length - 1; c >= 0; c -= 1) {
+              if (grid[r][c] !== '' && grid[r][c] !== null && grid[r][c] !== undefined) {
+                if (c + 1 > maxC) maxC = c + 1;
+                break;
+              }
+            }
+          }
+          return maxC;
+        },
+        setTabColor: (c) => { meta.tabColor = c; },
+        setFrozenRows: (n) => { meta.frozenRows = n; },
+        setHiddenGridlines: (b) => { meta.hiddenGridlines = b; },
+        setColumnWidth: (c, w) => { meta.widths[c] = w; },
+        setRowHeight: () => {},
+        getRange: (r1, c1, numRows = 1, numCols = 1) => ({
+          getValues: () => {
+            const out = [];
+            for (let r = 0; r < numRows; r += 1) {
+              const row = [];
+              for (let c = 0; c < numCols; c += 1) {
+                row.push((grid[r1 - 1 + r] && grid[r1 - 1 + r][c1 - 1 + c]) ?? '');
+              }
+              out.push(row);
+            }
+            return out;
+          },
+          setValues: (matrix) => {
+            if (!Array.isArray(matrix) || matrix.length !== numRows) {
+              throw new Error(`The number of rows in the data does not match the number of rows in the range. The data has ${matrix?.length} but the range has ${numRows}`);
+            }
+            for (let r = 0; r < numRows; r += 1) {
+              if (!Array.isArray(matrix[r]) || matrix[r].length !== numCols) {
+                throw new Error(`The number of columns in the data does not match the number of columns in the range. The data has ${matrix[r]?.length} but the range has ${numCols}`);
+              }
+            }
+            ensureSize(r1 - 1 + numRows, c1 - 1 + numCols);
+            for (let r = 0; r < numRows; r += 1) {
+              for (let c = 0; c < numCols; c += 1) {
+                grid[r1 - 1 + r][c1 - 1 + c] = matrix[r][c];
+              }
+            }
+          },
+          clearContent: () => {
+            for (let r = 0; r < numRows; r += 1) {
+              for (let c = 0; c < numCols; c += 1) {
+                if (grid[r1 - 1 + r]) grid[r1 - 1 + r][c1 - 1 + c] = '';
+              }
+            }
+          },
+          setBackgrounds: (bgs) => {
+            assert.equal(bgs.length, numRows);
+            for (const row of bgs) assert.equal(row.length, numCols);
+            meta.lastBgs = bgs;
+          },
+          setFontColors: (fgs) => {
+            assert.equal(fgs.length, numRows);
+            for (const row of fgs) assert.equal(row.length, numCols);
+          },
+          setFontWeights: (wts) => {
+            assert.equal(wts.length, numRows);
+            for (const row of wts) assert.equal(row.length, numCols);
+          },
+          setHorizontalAlignments: (als) => {
+            assert.equal(als.length, numRows);
+            for (const row of als) assert.equal(row.length, numCols);
+          },
+          setFontSizes: (fss) => {
+            assert.equal(fss.length, numRows);
+            for (const row of fss) assert.equal(row.length, numCols);
+          },
+          setVerticalAlignment: () => {},
+          setFontFamily: () => {},
+          setFontSize: () => {},
+          setNumberFormat: () => {},
+          setBorder: () => { meta.borders.push([r1, c1, numRows, numCols]); },
+          merge: () => { meta.merges.push([r1, c1, numRows, numCols]); },
+          breakApart: () => { meta.merges = []; },
+        }),
+      };
+      return sheetObj;
+    }
+
+    // Simulate the exact user spreadsheet state: blank Sheet1, wiped 1x1 Rekap_TKBM, and v55 Absen_Karyawan
+    const sheets = [
+      createMockSheet('Sheet1', []),
+      createMockSheet('Rekap_TKBM', [['']]),
+      createMockSheet('Absen_Karyawan', [
+        ['Shift_Key', 'Timestamp_WIB', 'Tanggal', 'Shift', 'No', 'Nama', 'Posisi', 'Warehouse', 'Group', 'Backup', 'Status', 'Keterangan', 'Pengisi'],
+        ['2027-01-01|1', '2027-01-01 07:00:00', '2027-01-01', 'Shift 1', '1', 'Andi', 'Picker', 'WH-A', 'Group A', 'Tidak', 'Hadir', '', 'Reka'],
+      ]),
+    ];
+    let activeSheet = sheets[0];
+    const mockSS = {
+      getSheetByName: (name) => sheets.find((s) => s.getName() === name) || null,
+      insertSheet: (name) => {
+        const s = createMockSheet(name, []);
+        sheets.push(s);
+        return s;
+      },
+      deleteSheet: (target) => {
+        const idx = sheets.indexOf(target);
+        if (idx >= 0) sheets.splice(idx, 1);
+      },
+      getSheets: () => sheets.slice(),
+      setActiveSheet: (s) => { activeSheet = s; },
+      moveActiveSheet: (pos) => {
+        const idx = sheets.indexOf(activeSheet);
+        if (idx >= 0) {
+          sheets.splice(idx, 1);
+          sheets.splice(Math.max(0, pos - 1), 0, activeSheet);
+        }
+      },
+    };
+
+    const mockGlobals = {
+      SpreadsheetApp: {
+        getActiveSpreadsheet: () => mockSS,
+        BorderStyle: { SOLID: 'SOLID' },
+      },
+      ContentService: {
+        MimeType: { JSON: 'application/json' },
+        createTextOutput: (str) => ({
+          _text: str,
+          setMimeType: function () { return this; },
+        }),
+      },
+      LockService: {
+        getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }),
+      },
+      Utilities: {
+        formatDate: (d) => d.toISOString().slice(0, 10),
+      },
+    };
+
+    const gasCode = attMod.buildGoogleAppsScriptCode('sec999');
+    assert.equal(gasCode.includes('\u2014'), false);
+    const runner = new Function(
+      'SpreadsheetApp', 'ContentService', 'LockService', 'Utilities',
+      `${gasCode}\nreturn { doPost };`
+    );
+    const { doPost } = runner(
+      mockGlobals.SpreadsheetApp,
+      mockGlobals.ContentService,
+      mockGlobals.LockService,
+      mockGlobals.Utilities
+    );
+
+    // Capture real webhook payloads produced by worker/index.js
+    const kvMap = new Map();
+    const pinSalt = 'aaaabbbbccccdddd';
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${pinSalt}:2468`));
+    const pinHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    kvMap.set('ditya_privacy_lock_v1', JSON.stringify({ enabled: true, pinHash, pinSalt, pinLength: 4 }));
+    const mockEnv = {
+      DITYA_SYNC_KV: {
+        async get(k, t) { const v = kvMap.get(k); return v === undefined ? null : t === 'json' ? JSON.parse(v) : v; },
+        async put(k, v) { kvMap.set(k, String(v)); },
+        async delete(k) { kvMap.delete(k); },
+      },
+    };
+
+    const t0 = Date.UTC(2027, 0, 2, 7, 0, 0);
+    const setupRes = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'setup', password: 'LincWH2027', confirmPassword: 'LincWH2027', adminPin: '2468', officerName: 'Daniel F Hutauruk' }),
+      }),
+      mockEnv,
+      t0
+    );
+    const { token } = await setupRes.json();
+
+    await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ action: 'update-sheets', webhookUrl: 'https://script.google.com/macros/s/AKfycbxV58Test/exec' }),
+      }),
+      mockEnv,
+      t0 + 100
+    );
+
+    const cfgStored = JSON.parse(kvMap.get('ditya_wh_attendance_config_v1'));
+    cfgStored.sheetsSecret = 'sec999';
+    kvMap.set('ditya_wh_attendance_config_v1', JSON.stringify(cfgStored));
+
+    const liveFetch = async (_url, init) => {
+      const out = doPost({ postData: { contents: init.body } });
+      return new Response(out._text, { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    // Ping confirms schemaVersion 2 & 3 sheets
+    const pingRes = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ action: 'test-sheets' }),
+      }),
+      mockEnv,
+      t0 + 200,
+      liveFetch
+    );
+    const pingJson = await pingRes.json();
+    assert.equal(pingJson.ok, true);
+    assert.equal(pingJson.schemaVersion, 2);
+    assert.deepEqual(pingJson.sheets, ['Absen_Karyawan', 'Absen_TKBM', 'Rekap Absensi']);
+
+    // Sync Shift 2 (Jan 2) replicating user's exact scenario (TKBM A:6 CE:0, 2 staff)
+    const syncRes = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          dateIso: '2027-01-02',
+          shiftCode: '2',
+          submittedBy: 'Daniel F Hutauruk',
+          tkbmWhA: 6,
+          tkbmWhCe: 0,
+          tkbmNote: 'Bongkar rutin',
+          entries: [
+            { personId: 'p-d', no: '1', name: 'Daniel F Hutauruk', position: 'Leader', warehouse: 'WH-A', group: 'Group C', status: 'H', note: '', isBackup: false },
+            { personId: 'p-e', no: '2', name: 'Budi', position: 'Checker', warehouse: 'WH-CE', group: 'Group C', status: 'A', note: 'Alpha', isBackup: false },
+          ],
+        }),
+      }),
+      mockEnv,
+      t0 + 300,
+      liveFetch
+    );
+    assert.equal(syncRes.status, 200);
+    const syncJson = await syncRes.json();
+    assert.equal(syncJson.record.sheetsSyncStatus, 'synced');
+
+    // Verify workbook has strictly the 3 clean ordered tabs
+    assert.deepEqual(
+      sheets.map((s) => s.getName()),
+      ['Absen_Karyawan', 'Absen_TKBM', 'Rekap Absensi']
+    );
+
+    const empSheet = mockSS.getSheetByName('Absen_Karyawan');
+    const tkbmSheet = mockSS.getSheetByName('Absen_TKBM');
+    const rekapSheet = mockSS.getSheetByName('Rekap Absensi');
+
+    // Verify migrated v55 row + new Shift 2 rows sorted chronologically
+    assert.equal(empSheet._grid[0][0], 'ID Shift');
+    assert.equal(empSheet._grid[0].length, 13);
+    assert.equal(empSheet._grid.length, 4); // header + Andi (migrated) + Daniel + Budi
+    assert.equal(empSheet._grid[1][1], '2027-01-01');
+    assert.equal(empSheet._grid[1][4], 'Andi');
+    assert.equal(empSheet._grid[1][8], 'Terjadwal');
+    assert.equal(empSheet._grid[2][4], 'Daniel F Hutauruk');
+    assert.equal(empSheet._grid[2][9], 'Hadir');
+    assert.equal(empSheet._grid[3][9], 'Alpha');
+    assert.equal(empSheet._meta.lastBgs[3][9], '#FEE2E2'); // Alpha soft red
+
+    // Verify Absen_TKBM
+    assert.equal(tkbmSheet._grid[0][0], 'ID Shift');
+    assert.equal(tkbmSheet._grid[0].length, 10);
+    assert.equal(tkbmSheet._grid.length, 2); // header + 2027-01-02|2
+    assert.equal(tkbmSheet._grid[1][3], 6); // TKBM WH-A
+    assert.equal(tkbmSheet._grid[1][4], 0); // TKBM WH-CE
+    assert.equal(tkbmSheet._grid[1][5], 6); // Total TKBM
+    assert.equal(tkbmSheet._grid[1][8], 'Rev #1');
+
+    // Verify Rekap Absensi executive layout
+    assert.equal(rekapSheet._meta.hiddenGridlines, true);
+    assert.ok(rekapSheet._meta.merges.length >= 4);
+    const flatText = rekapSheet._grid.map((r) => r.join(' ')).join('\n');
+    assert.ok(flatText.includes('REKAPITULASI ABSENSI KARYAWAN & TKBM WAREHOUSE'));
+    assert.ok(flatText.includes('1. RINGKASAN KEHADIRAN PER GUDANG & GRUP'));
+    assert.ok(flatText.includes('2. REKAP HARIAN PER SHIFT (KARYAWAN & TKBM)'));
+    assert.ok(flatText.includes('3. REKAP AKUMULASI PER KARYAWAN'));
+    assert.ok(flatText.includes('Daniel F Hutauruk'));
+    assert.ok(flatText.includes('TOTAL KESELURUHAN'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 
