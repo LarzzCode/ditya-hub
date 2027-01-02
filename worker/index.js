@@ -50,6 +50,8 @@ const WH_ATTENDANCE_MONTH_KV_PREFIX = 'ditya_wh_attendance_month_v1:';
 const VALID_ATTENDANCE_SHIFTS = new Set(['1', '2', '3', 'NON']);
 const VALID_ATTENDANCE_STATUSES = new Set(['H', 'T', 'I', 'S', 'C', 'A']);
 const WH_ATTENDANCE_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const WH_MASTER_ADMIN_USERNAME = 'Gilarwdy';
+const WH_MASTER_ADMIN_PASSWORD_FALLBACK = 'GilarGanteng911';
 const VALID_PUBLIC_SHIFT_CODES = new Set(['1', '2', '3', 'OFF', 'MID', 'BACKUP', 'NON', '5JK', '']);
 const VALID_PUBLIC_WAREHOUSES = new Set(['WH-A', 'WH-CE', 'All']);
 const VALID_PUBLIC_ROLE_GROUPS = new Set(['Manajemen', 'Admin WH', 'Checker', 'Picker', 'Operator']);
@@ -6109,11 +6111,13 @@ async function verifyAttendanceSessionToken(rawToken, secret, expectedVersion, n
   try {
     const payload = JSON.parse(base64UrlDecodeStr(parts[1]));
     if (!payload || typeof payload !== 'object') return null;
-    if (Number(payload.ver) !== Number(expectedVersion)) return null;
+    const role = payload.role === 'master' ? 'master' : 'spv';
+    if (role !== 'master' && Number(payload.ver) !== Number(expectedVersion)) return null;
     if (typeof payload.exp !== 'number' || payload.exp <= nowMs) return null;
     return {
       officerName: typeof payload.officerName === 'string' ? payload.officerName.slice(0, 80) : '',
-      ver: Number(payload.ver),
+      role,
+      ver: Number(payload.ver || 1),
       iat: Number(payload.iat || 0),
       exp: payload.exp,
     };
@@ -6148,6 +6152,21 @@ function maskSheetsWebhookUrl(rawUrl) {
   return `${clean.slice(0, 36)}...${clean.slice(-8)}`;
 }
 
+function resolveMasterAdminCredentials(env) {
+  const username = String(env?.WH_MASTER_ADMIN_USER || WH_MASTER_ADMIN_USERNAME).trim();
+  const password = String(env?.WH_MASTER_ADMIN_PASSWORD || WH_MASTER_ADMIN_PASSWORD_FALLBACK);
+  return { username, password };
+}
+
+function isMasterAdminCredentialsMatch(rawUsername, rawPassword, env) {
+  const cleanUser = String(rawUsername || '').trim().toLowerCase();
+  const cleanPwd = typeof rawPassword === 'string' ? rawPassword : '';
+  if (!cleanUser || !cleanPwd) return false;
+  const master = resolveMasterAdminCredentials(env);
+  if (!constantTimeEqualStr(cleanUser, master.username.toLowerCase())) return false;
+  return constantTimeEqualStr(cleanPwd, master.password);
+}
+
 async function resolveAttendanceConfig(env) {
   const stored = env?.DITYA_SYNC_KV
     ? await env.DITYA_SYNC_KV.get(WH_ATTENDANCE_CONFIG_KV_KEY, 'json').catch(() => null)
@@ -6155,6 +6174,7 @@ async function resolveAttendanceConfig(env) {
   const envPassword = String(env?.WH_ABSEN_PASSWORD || '').trim();
   const envSheetsUrl = String(env?.WH_ABSEN_SHEETS_WEBHOOK_URL || '').trim();
   const envSheetsSecret = String(env?.WH_ABSEN_SHEETS_SECRET || '').trim();
+  const master = resolveMasterAdminCredentials(env);
 
   const hasEnvPassword = Boolean(envPassword);
   const hasKvPassword = Boolean(stored?.passwordHash && stored?.passwordSalt);
@@ -6162,9 +6182,9 @@ async function resolveAttendanceConfig(env) {
   const tokenVersion = Number(stored?.tokenVersion || 1);
 
   let sessionSecret = typeof stored?.sessionSecret === 'string' ? stored.sessionSecret : '';
-  if (!sessionSecret && hasEnvPassword) {
+  if (!sessionSecret) {
     sessionSecret = await sha256HexWorker(
-      `wh_absen_sess:${envPassword}:${String(env?.TELEGRAM_BOT_TOKEN || 'ditya')}`
+      `wh_absen_sess:${envPassword || master.password}:${String(env?.TELEGRAM_BOT_TOKEN || 'ditya')}`
     );
   }
 
@@ -6185,15 +6205,19 @@ async function resolveAttendanceConfig(env) {
       ? Math.round(rawAutoLock)
       : 24;
 
+  const appStatus = stored?.appStatus === 'live' ? 'live' : 'testing';
+
   return {
     stored: stored && typeof stored === 'object' ? stored : null,
     configured,
     hasEnvPassword,
     envPassword,
+    masterPassword: master.password,
     hasEnvSheets,
     sessionSecret,
     tokenVersion,
     autoLockHours,
+    appStatus,
     sheetsConnected: Boolean(sheetsWebhookUrl),
     sheetsWebhookUrl,
     sheetsSecret,
@@ -6205,6 +6229,9 @@ async function resolveAttendanceConfig(env) {
 async function verifyAttendanceRawPassword(candidate, config) {
   const pwd = typeof candidate === 'string' ? candidate : '';
   if (!pwd || !config) return false;
+  if (config.masterPassword && constantTimeEqualStr(pwd, config.masterPassword)) {
+    return true;
+  }
   if (config.hasEnvPassword) {
     return constantTimeEqualStr(pwd, config.envPassword);
   }
@@ -6318,7 +6345,7 @@ function extractBearerToken(request) {
 
 async function authenticateAttendanceRequest(request, env, nowMs = Date.now()) {
   const config = await resolveAttendanceConfig(env);
-  if (!config.configured || !config.sessionSecret) {
+  if (!config.sessionSecret) {
     return {
       ok: false,
       config,
@@ -6341,13 +6368,36 @@ async function authenticateAttendanceRequest(request, env, nowMs = Date.now()) {
       ok: false,
       config,
       response: jsonResponse(
-        { error: 'Sesi Absen tidak valid atau sudah berakhir. Silakan login kembali.' },
+        {
+          error: !config.configured
+            ? 'Password Tab Absen SPV / Leader belum diaktifkan.'
+            : 'Sesi Absen tidak valid atau sudah berakhir. Silakan login kembali.',
+        },
+        401,
+        request
+      ),
+    };
+  }
+  if (!config.configured && session.role !== 'master') {
+    return {
+      ok: false,
+      config,
+      response: jsonResponse(
+        { error: 'Password Tab Absen SPV / Leader belum diaktifkan.' },
         401,
         request
       ),
     };
   }
   return { ok: true, config, session };
+}
+
+function composeCombinedTkbmNote(tkbmNoteWhA, tkbmNoteWhCe, tkbmNote) {
+  const parts = [];
+  if (tkbmNoteWhA) parts.push(`WH-A: ${tkbmNoteWhA}`);
+  if (tkbmNoteWhCe) parts.push(`WH-CE: ${tkbmNoteWhCe}`);
+  if (tkbmNote) parts.push(tkbmNote);
+  return parts.join(' | ').slice(0, 260);
 }
 
 function sanitizeShiftAttendancePayload(raw, nowMs = Date.now()) {
@@ -6368,6 +6418,8 @@ function sanitizeShiftAttendancePayload(raw, nowMs = Date.now()) {
       ? Math.min(1998, tkbmWhA + tkbmWhCe)
       : rawTotal
     : rawTotal;
+  const tkbmNoteWhA = String(raw.tkbmNoteWhA || '').trim().slice(0, 140);
+  const tkbmNoteWhCe = String(raw.tkbmNoteWhCe || '').trim().slice(0, 140);
   const tkbmNote = String(raw.tkbmNote || '').trim().slice(0, 160);
   const manualLocked = Boolean(raw.manualLocked);
 
@@ -6418,6 +6470,8 @@ function sanitizeShiftAttendancePayload(raw, nowMs = Date.now()) {
     tkbmCount,
     tkbmWhA,
     tkbmWhCe,
+    tkbmNoteWhA,
+    tkbmNoteWhCe,
     tkbmNote,
     manualLocked,
     entries,
@@ -6438,6 +6492,8 @@ function attendanceContentSignature(record) {
     tkbmCount: Number(record.tkbmCount || 0),
     tkbmWhA: Number(record.tkbmWhA || 0),
     tkbmWhCe: Number(record.tkbmWhCe || 0),
+    tkbmNoteWhA: String(record.tkbmNoteWhA || ''),
+    tkbmNoteWhCe: String(record.tkbmNoteWhCe || ''),
     tkbmNote: record.tkbmNote,
     manualLocked: Boolean(record.manualLocked),
     entries: Array.isArray(record.entries)
@@ -6495,7 +6551,9 @@ function buildSheetsSyncPayload(record, sheetsSecret) {
   const tkbmWhA = Number(record.tkbmWhA || 0);
   const tkbmWhCe = Number(record.tkbmWhCe || 0);
   const tkbmTotal = Number(record.tkbmCount || 0);
-  const rawNote = String(record.tkbmNote || '').trim();
+  const noteWhA = String(record.tkbmNoteWhA || '').trim();
+  const noteWhCe = String(record.tkbmNoteWhCe || '').trim();
+  const rawNote = composeCombinedTkbmNote(noteWhA, noteWhCe, String(record.tkbmNote || '').trim());
   const splitPrefix = tkbmWhA > 0 || tkbmWhCe > 0 ? `[WH-A: ${tkbmWhA}, WH-CE: ${tkbmWhCe}]` : '';
   const legacyTkbmNote =
     splitPrefix && !rawNote.includes('WH-A:')
@@ -6547,6 +6605,8 @@ function buildSheetsSyncPayload(record, sheetsSecret) {
     v2: {
       schemaVersion: 2,
       shiftOrder,
+      noteWhA,
+      noteWhCe,
       empRows: entries.map((entry) => [
         record.recordKey,
         record.dateIso,
@@ -6576,6 +6636,41 @@ function buildSheetsSyncPayload(record, sheetsSecret) {
       ],
     },
   };
+}
+
+async function sendSheetsControlWebhook(webhookUrl, sheetsSecret, payloadObj, fetchImpl = fetch) {
+  if (!isAllowedSheetsWebhookUrl(webhookUrl)) {
+    return { ok: true, status: 'unconfigured', message: '' };
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
+  try {
+    const res = await fetchImpl(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      redirect: 'follow',
+      body: JSON.stringify({ ...payloadObj, secret: sheetsSecret }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    const text = await res.text().catch(() => '');
+    let parsed = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+    if (!res.ok) {
+      return { ok: false, status: 'failed', error: `HTTP ${res.status}` };
+    }
+    if (parsed && parsed.ok === false) {
+      return { ok: false, status: 'failed', error: String(parsed.error || 'Respons Sheets menolak aksi').slice(0, 140) };
+    }
+    return { ok: true, status: 'synced', message: parsed?.message || '' };
+  } catch (err) {
+    return { ok: false, status: 'failed', error: String(err?.message || 'Gagal menghubungi Google Sheets').slice(0, 140) };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function pushAttendanceToSheetsWebhook(webhookUrl, sheetsSecret, record, fetchImpl = fetch) {
@@ -6654,7 +6749,7 @@ export async function handleWhAttendanceAuthRequest(request, env, nowMs = Date.n
         hasEnvPassword: config.hasEnvPassword,
         requiresAdminPin: Boolean(!config.configured && storedLock && storedLock.enabled === true),
         sheetsConnected: config.sheetsConnected,
-        sheetsUrlPreview: config.sheetsUrlPreview,
+        appStatus: config.appStatus,
         updatedAt: config.updatedAt,
       },
       200,
@@ -6679,8 +6774,13 @@ export async function handleWhAttendanceAuthRequest(request, env, nowMs = Date.n
     if (config.configured) {
       return jsonResponse({ error: 'Password Tab Absen sudah diaktifkan.' }, 409, request);
     }
+    const rawUsername = String(body?.username || body?.officerName || '').trim();
+    const password = typeof body?.password === 'string' ? body.password : '';
+    const confirmPassword = typeof body?.confirmPassword === 'string' ? body.confirmPassword : '';
+    const isMasterSetup = isMasterAdminCredentialsMatch(rawUsername, body?.masterPassword || body?.adminPin || password, env);
+
     const storedLock = await env.DITYA_SYNC_KV.get(PRIVACY_LOCK_KV_KEY, 'json').catch(() => null);
-    if (storedLock && storedLock.enabled === true) {
+    if (storedLock && storedLock.enabled === true && !isMasterSetup) {
       const pinOk = await verifyServerPinAuthorization(body?.adminPin, storedLock);
       if (!pinOk) {
         return jsonResponse(
@@ -6691,8 +6791,6 @@ export async function handleWhAttendanceAuthRequest(request, env, nowMs = Date.n
       }
     }
 
-    const password = typeof body?.password === 'string' ? body.password : '';
-    const confirmPassword = typeof body?.confirmPassword === 'string' ? body.confirmPassword : '';
     const officerName = String(body?.officerName || '').trim().slice(0, 80);
     if (password.trim().length < 6 || password.length > 64) {
       return jsonResponse({ error: 'Password harus terdiri dari 6 sampai 64 karakter.' }, 400, request);
@@ -6703,22 +6801,26 @@ export async function handleWhAttendanceAuthRequest(request, env, nowMs = Date.n
 
     const passwordSalt = randomHexWorker(16);
     const passwordHash = await hashAttendancePassword(password, passwordSalt);
-    const sessionSecret = randomHexWorker(32);
-    const sheetsSecret = randomHexWorker(16);
+    const sessionSecret = config.stored?.sessionSecret || config.sessionSecret || randomHexWorker(32);
+    const sheetsSecret = config.stored?.sheetsSecret || randomHexWorker(16);
     const nextConfig = {
+      ...(config.stored || {}),
       passwordHash,
       passwordSalt,
       sessionSecret,
       tokenVersion: 1,
-      sheetsWebhookUrl: '',
+      sheetsWebhookUrl: config.stored?.sheetsWebhookUrl || '',
       sheetsSecret,
+      appStatus: config.stored?.appStatus === 'live' ? 'live' : 'testing',
       updatedAt: new Date(nowMs).toISOString(),
     };
     await env.DITYA_SYNC_KV.put(WH_ATTENDANCE_CONFIG_KV_KEY, JSON.stringify(nextConfig));
 
+    const role = isMasterAdminCredentialsMatch(rawUsername, password, env) ? 'master' : 'spv';
+    const finalOfficer = role === 'master' ? resolveMasterAdminCredentials(env).username : officerName;
     const expMs = nowMs + WH_ATTENDANCE_SESSION_TTL_MS;
     const token = await signAttendanceSessionToken(
-      { officerName, ver: 1, iat: nowMs, exp: expMs },
+      { officerName: finalOfficer, role, ver: 1, iat: nowMs, exp: expMs },
       sessionSecret
     );
     return jsonResponse(
@@ -6726,8 +6828,10 @@ export async function handleWhAttendanceAuthRequest(request, env, nowMs = Date.n
         ok: true,
         token,
         expiresAt: new Date(expMs).toISOString(),
-        officerName,
-        sheetsConnected: false,
+        officerName: finalOfficer,
+        role,
+        appStatus: nextConfig.appStatus,
+        sheetsConnected: Boolean(nextConfig.sheetsWebhookUrl),
       },
       200,
       request
@@ -6735,11 +6839,37 @@ export async function handleWhAttendanceAuthRequest(request, env, nowMs = Date.n
   }
 
   if (action === 'login') {
+    const candidate = typeof body?.password === 'string' ? body.password : '';
+    const rawUsername = String(body?.username || body?.officerName || '').trim();
+    const isMasterLogin = isMasterAdminCredentialsMatch(rawUsername, candidate, env);
+
+    if (isMasterLogin) {
+      const master = resolveMasterAdminCredentials(env);
+      const expMs = nowMs + WH_ATTENDANCE_SESSION_TTL_MS;
+      const token = await signAttendanceSessionToken(
+        { officerName: master.username, role: 'master', ver: config.tokenVersion, iat: nowMs, exp: expMs },
+        config.sessionSecret
+      );
+      return jsonResponse(
+        {
+          ok: true,
+          token,
+          expiresAt: new Date(expMs).toISOString(),
+          officerName: master.username,
+          role: 'master',
+          appStatus: config.appStatus,
+          sheetsConnected: config.sheetsConnected,
+          sheetsUrlPreview: config.sheetsUrlPreview,
+        },
+        200,
+        request
+      );
+    }
+
     if (!config.configured) {
       return jsonResponse({ error: 'Password Tab Absen belum diaktifkan.' }, 400, request);
     }
-    const candidate = typeof body?.password === 'string' ? body.password : '';
-    const officerName = String(body?.officerName || '').trim().slice(0, 80);
+    const officerName = String(body?.officerName || body?.username || '').trim().slice(0, 80);
 
     let passwordMatch = false;
     if (config.hasEnvPassword) {
@@ -6750,12 +6880,12 @@ export async function handleWhAttendanceAuthRequest(request, env, nowMs = Date.n
     }
 
     if (!passwordMatch) {
-      return jsonResponse({ error: 'Password SPV / Leader tidak sesuai.' }, 401, request);
+      return jsonResponse({ error: 'Username atau Password tidak sesuai.' }, 401, request);
     }
 
     const expMs = nowMs + WH_ATTENDANCE_SESSION_TTL_MS;
     const token = await signAttendanceSessionToken(
-      { officerName, ver: config.tokenVersion, iat: nowMs, exp: expMs },
+      { officerName, role: 'spv', ver: config.tokenVersion, iat: nowMs, exp: expMs },
       config.sessionSecret
     );
     return jsonResponse(
@@ -6764,8 +6894,9 @@ export async function handleWhAttendanceAuthRequest(request, env, nowMs = Date.n
         token,
         expiresAt: new Date(expMs).toISOString(),
         officerName,
+        role: 'spv',
+        appStatus: config.appStatus,
         sheetsConnected: config.sheetsConnected,
-        sheetsUrlPreview: config.sheetsUrlPreview,
       },
       200,
       request
@@ -6777,14 +6908,17 @@ export async function handleWhAttendanceAuthRequest(request, env, nowMs = Date.n
     if (!auth.ok) {
       return jsonResponse({ ok: false, valid: false }, 401, request);
     }
+    const isMaster = auth.session.role === 'master';
     return jsonResponse(
       {
         ok: true,
         valid: true,
         officerName: auth.session.officerName,
+        role: auth.session.role,
+        appStatus: auth.config.appStatus,
         expiresAt: new Date(auth.session.exp).toISOString(),
         sheetsConnected: auth.config.sheetsConnected,
-        sheetsUrlPreview: auth.config.sheetsUrlPreview,
+        ...(isMaster ? { sheetsUrlPreview: auth.config.sheetsUrlPreview } : {}),
       },
       200,
       request
@@ -6815,10 +6949,29 @@ export async function handleWhAttendanceConfigRequest(
   if (!auth.ok) return auth.response;
 
   const { config, session } = auth;
+  const isMaster = session.role === 'master';
 
   if (request.method === 'GET') {
+    if (!isMaster) {
+      return jsonResponse(
+        {
+          role: 'spv',
+          appStatus: config.appStatus,
+          sheetsConnected: config.sheetsConnected,
+          hasEnvPassword: config.hasEnvPassword,
+          hasEnvSheets: config.hasEnvSheets,
+          autoLockHours: config.autoLockHours,
+          updatedAt: config.updatedAt,
+        },
+        200,
+        request
+      );
+    }
     return jsonResponse(
       {
+        role: 'master',
+        appStatus: config.appStatus,
+        spvConfigured: config.configured,
         sheetsConnected: config.sheetsConnected,
         sheetsWebhookUrl: config.sheetsWebhookUrl,
         sheetsUrlPreview: config.sheetsUrlPreview,
@@ -6846,6 +6999,23 @@ export async function handleWhAttendanceConfigRequest(
 
   const action = String(body?.action || '').trim().toLowerCase();
 
+  // Master-only actions when SPV password is already configured:
+  const masterRestrictedActions = new Set([
+    'update-sheets',
+    'test-sheets',
+    'update-policy',
+    'set-app-status',
+    'clear-testing-data',
+    'set-spv-password',
+  ]);
+  if (masterRestrictedActions.has(action) && !isMaster) {
+    return jsonResponse(
+      { error: 'Akses ditolak. Pengaturan Google Sheets dan Sistem hanya dapat dikelola oleh Admin Utama.' },
+      403,
+      request
+    );
+  }
+
   if (action === 'update-sheets') {
     if (config.hasEnvSheets) {
       return jsonResponse(
@@ -6870,6 +7040,7 @@ export async function handleWhAttendanceConfigRequest(
 
     const updatedConfig = {
       ...baseStored,
+      sessionSecret: baseStored.sessionSecret || config.sessionSecret,
       sheetsWebhookUrl: rawUrl,
       sheetsSecret: nextSecret,
       updatedAt: new Date(nowMs).toISOString(),
@@ -6879,6 +7050,8 @@ export async function handleWhAttendanceConfigRequest(
     return jsonResponse(
       {
         ok: true,
+        role: 'master',
+        appStatus: config.appStatus,
         sheetsConnected: Boolean(rawUrl),
         sheetsWebhookUrl: rawUrl,
         sheetsUrlPreview: maskSheetsWebhookUrl(rawUrl),
@@ -6944,6 +7117,132 @@ export async function handleWhAttendanceConfigRequest(
     }
   }
 
+  if (action === 'set-app-status') {
+    const nextStatus = String(body?.appStatus || '').trim().toLowerCase();
+    if (nextStatus !== 'testing' && nextStatus !== 'live') {
+      return jsonResponse({ error: 'Status aplikasi harus testing atau live.' }, 400, request);
+    }
+    const baseStored = config.stored ? { ...config.stored } : {};
+    const updatedConfig = {
+      ...baseStored,
+      sessionSecret: baseStored.sessionSecret || config.sessionSecret,
+      appStatus: nextStatus,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    await env.DITYA_SYNC_KV.put(WH_ATTENDANCE_CONFIG_KV_KEY, JSON.stringify(updatedConfig));
+    return jsonResponse(
+      {
+        ok: true,
+        appStatus: nextStatus,
+        updatedAt: updatedConfig.updatedAt,
+      },
+      200,
+      request
+    );
+  }
+
+  if (action === 'clear-testing-data') {
+    if (config.appStatus === 'live') {
+      return jsonResponse(
+        { error: 'Hapus semua data & sheets diblokir karena status aplikasi sudah LIVE. Ubah ke TESTING terlebih dahulu bila benar-benar ingin mereset.' },
+        409,
+        request
+      );
+    }
+    const scope = String(body?.scope || 'all').trim().toLowerCase();
+    const targetMonth = typeof body?.monthKey === 'string' && /^\d{4}-\d{2}$/.test(body.monthKey.trim())
+      ? body.monthKey.trim()
+      : '';
+
+    let deletedMonths = 0;
+    if (scope === 'month' && targetMonth) {
+      const kvKey = `${WH_ATTENDANCE_MONTH_KV_PREFIX}${targetMonth}`;
+      if (typeof env.DITYA_SYNC_KV.delete === 'function') {
+        await env.DITYA_SYNC_KV.delete(kvKey);
+      } else {
+        await env.DITYA_SYNC_KV.put(kvKey, JSON.stringify({ monthKey: targetMonth, records: {} }));
+      }
+      deletedMonths = 1;
+    } else if (typeof env.DITYA_SYNC_KV.list === 'function') {
+      const listed = await env.DITYA_SYNC_KV.list({ prefix: WH_ATTENDANCE_MONTH_KV_PREFIX });
+      const keys = Array.isArray(listed?.keys) ? listed.keys : [];
+      for (const k of keys) {
+        const keyName = typeof k === 'string' ? k : k?.name;
+        if (!keyName) continue;
+        if (typeof env.DITYA_SYNC_KV.delete === 'function') {
+          await env.DITYA_SYNC_KV.delete(keyName);
+        } else {
+          await env.DITYA_SYNC_KV.put(keyName, JSON.stringify({ records: {} }));
+        }
+        deletedMonths += 1;
+      }
+    } else if (targetMonth) {
+      const kvKey = `${WH_ATTENDANCE_MONTH_KV_PREFIX}${targetMonth}`;
+      if (typeof env.DITYA_SYNC_KV.delete === 'function') {
+        await env.DITYA_SYNC_KV.delete(kvKey);
+      } else {
+        await env.DITYA_SYNC_KV.put(kvKey, JSON.stringify({ monthKey: targetMonth, records: {} }));
+      }
+      deletedMonths = 1;
+    }
+
+    let sheetsClear = { ok: true, status: 'unconfigured', message: '' };
+    if (config.sheetsConnected && body?.clearGoogleSheets !== false) {
+      sheetsClear = await sendSheetsControlWebhook(
+        config.sheetsWebhookUrl,
+        config.sheetsSecret,
+        {
+          type: 'clear_all_sheets',
+          monthKey: scope === 'month' ? targetMonth : '',
+          timestampWib: formatWibTimestampWorker(new Date(nowMs).toISOString()),
+        },
+        fetchImpl
+      );
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        deletedMonths,
+        sheetsClear,
+      },
+      200,
+      request
+    );
+  }
+
+  if (action === 'set-spv-password') {
+    if (config.hasEnvPassword) {
+      return jsonResponse(
+        { error: 'Password SPV dikelola lewat environment variable WH_ABSEN_PASSWORD di Cloudflare Worker.' },
+        400,
+        request
+      );
+    }
+    const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+    const confirmPassword = typeof body?.confirmPassword === 'string' ? body.confirmPassword : '';
+    if (newPassword.trim().length < 6 || newPassword.length > 64) {
+      return jsonResponse({ error: 'Password SPV baru harus 6 sampai 64 karakter.' }, 400, request);
+    }
+    if (newPassword !== confirmPassword) {
+      return jsonResponse({ error: 'Konfirmasi password SPV baru tidak sama.' }, 400, request);
+    }
+    const nextSalt = randomHexWorker(16);
+    const nextHash = await hashAttendancePassword(newPassword, nextSalt);
+    const nextVersion = Number(config.tokenVersion || 1) + 1;
+    const nextConfig = {
+      ...(config.stored || {}),
+      sessionSecret: config.stored?.sessionSecret || config.sessionSecret,
+      sheetsSecret: config.stored?.sheetsSecret || config.sheetsSecret || randomHexWorker(16),
+      passwordHash: nextHash,
+      passwordSalt: nextSalt,
+      tokenVersion: nextVersion,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    await env.DITYA_SYNC_KV.put(WH_ATTENDANCE_CONFIG_KV_KEY, JSON.stringify(nextConfig));
+    return jsonResponse({ ok: true, spvConfigured: true, updatedAt: nextConfig.updatedAt }, 200, request);
+  }
+
   if (action === 'change-password') {
     if (config.hasEnvPassword) {
       return jsonResponse(
@@ -6956,12 +7255,14 @@ export async function handleWhAttendanceConfigRequest(
     const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
     const confirmPassword = typeof body?.confirmPassword === 'string' ? body.confirmPassword : '';
 
-    if (!config.stored?.passwordHash || !config.stored?.passwordSalt) {
-      return jsonResponse({ error: 'Password belum diinisialisasi.' }, 400, request);
-    }
-    const currentHash = await hashAttendancePassword(currentPassword, config.stored.passwordSalt);
-    if (!constantTimeEqualStr(currentHash, config.stored.passwordHash)) {
-      return jsonResponse({ error: 'Password saat ini tidak sesuai.' }, 400, request);
+    if (!isMaster) {
+      if (!config.stored?.passwordHash || !config.stored?.passwordSalt) {
+        return jsonResponse({ error: 'Password belum diinisialisasi.' }, 400, request);
+      }
+      const currentHash = await hashAttendancePassword(currentPassword, config.stored.passwordSalt);
+      if (!constantTimeEqualStr(currentHash, config.stored.passwordHash)) {
+        return jsonResponse({ error: 'Password saat ini tidak sesuai.' }, 400, request);
+      }
     }
     if (newPassword.trim().length < 6 || newPassword.length > 64) {
       return jsonResponse({ error: 'Password baru harus 6 sampai 64 karakter.' }, 400, request);
@@ -6974,7 +7275,8 @@ export async function handleWhAttendanceConfigRequest(
     const nextHash = await hashAttendancePassword(newPassword, nextSalt);
     const nextVersion = Number(config.tokenVersion || 1) + 1;
     const nextConfig = {
-      ...config.stored,
+      ...(config.stored || {}),
+      sessionSecret: config.stored?.sessionSecret || config.sessionSecret,
       passwordHash: nextHash,
       passwordSalt: nextSalt,
       tokenVersion: nextVersion,
@@ -6985,8 +7287,8 @@ export async function handleWhAttendanceConfigRequest(
     const officerName = String(body?.officerName || session.officerName || '').trim().slice(0, 80);
     const expMs = nowMs + WH_ATTENDANCE_SESSION_TTL_MS;
     const nextToken = await signAttendanceSessionToken(
-      { officerName, ver: nextVersion, iat: nowMs, exp: expMs },
-      config.sessionSecret
+      { officerName, role: session.role, ver: nextVersion, iat: nowMs, exp: expMs },
+      nextConfig.sessionSecret
     );
     return jsonResponse(
       {
@@ -6994,6 +7296,7 @@ export async function handleWhAttendanceConfigRequest(
         token: nextToken,
         expiresAt: new Date(expMs).toISOString(),
         officerName,
+        role: session.role,
       },
       200,
       request
@@ -7012,6 +7315,7 @@ export async function handleWhAttendanceConfigRequest(
     const baseStored = config.stored ? { ...config.stored } : {};
     const updatedConfig = {
       ...baseStored,
+      sessionSecret: baseStored.sessionSecret || config.sessionSecret,
       autoLockHours: rawHours,
       updatedAt: new Date(nowMs).toISOString(),
     };
@@ -7050,7 +7354,8 @@ export async function handleWhAttendanceRequest(
   const auth = await authenticateAttendanceRequest(request, env, nowMs);
   if (!auth.ok) return auth.response;
 
-  const { config } = auth;
+  const { config, session } = auth;
+  const isMaster = session.role === 'master';
   const url = new URL(request.url);
 
   if (request.method === 'GET') {
@@ -7087,6 +7392,8 @@ export async function handleWhAttendanceRequest(
         monthKey,
         records,
         record,
+        role: session.role,
+        appStatus: config.appStatus,
         sheetsConnected: config.sheetsConnected,
         autoLockHours: config.autoLockHours,
       },
@@ -7166,7 +7473,7 @@ export async function handleWhAttendanceRequest(
     }
 
     const wasLocked = isAttendanceRecordLockedWorker(existing, config.autoLockHours, nowMs);
-    if (wasLocked) {
+    if (wasLocked && !isMaster) {
       const unlockOk = await verifyAttendanceRawPassword(body?.unlockPassword, config);
       if (!unlockOk) {
         return jsonResponse(
@@ -7240,6 +7547,13 @@ export async function handleWhAttendanceRequest(
   }
 
   if (request.method === 'DELETE') {
+    if (!isMaster) {
+      return jsonResponse(
+        { error: 'Hanya Admin Utama yang dapat menghapus riwayat absensi & data Google Sheets.' },
+        403,
+        request
+      );
+    }
     const body = await request.json().catch(() => ({}));
     const recordKey = String(body?.recordKey || '').trim();
     const match = recordKey.match(/^(\d{4}-\d{2})-\d{2}\|(1|2|3|NON)$/);
@@ -7254,7 +7568,20 @@ export async function handleWhAttendanceRequest(
       delete mapObj[recordKey];
       await env.DITYA_SYNC_KV.put(kvKey, JSON.stringify({ monthKey, records: mapObj }));
     }
-    return jsonResponse({ ok: true, deleted: true, recordKey }, 200, request);
+    let sheetsDelete = { ok: true, status: 'unconfigured', message: '' };
+    if (config.sheetsConnected && body?.deleteFromSheets !== false) {
+      sheetsDelete = await sendSheetsControlWebhook(
+        config.sheetsWebhookUrl,
+        config.sheetsSecret,
+        {
+          type: 'delete_shift_attendance',
+          shiftKey: recordKey,
+          timestampWib: formatWibTimestampWorker(new Date(nowMs).toISOString()),
+        },
+        fetchImpl
+      );
+    }
+    return jsonResponse({ ok: true, deleted: true, recordKey, sheetsDelete }, 200, request);
   }
 
   return jsonResponse({ error: 'Method not allowed' }, 405, request);

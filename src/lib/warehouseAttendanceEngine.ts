@@ -53,6 +53,9 @@ export interface AttendanceSummary {
   unmarked: number;
 }
 
+export type AttendanceRole = 'spv' | 'master';
+export type AttendanceAppStatus = 'testing' | 'live';
+
 export interface ShiftAttendanceRecord {
   recordKey: string;
   monthKey: string;
@@ -62,6 +65,8 @@ export interface ShiftAttendanceRecord {
   tkbmCount: number;
   tkbmWhA?: number;
   tkbmWhCe?: number;
+  tkbmNoteWhA?: string;
+  tkbmNoteWhCe?: string;
   tkbmNote: string;
   entries: AttendanceEntry[];
   summary: AttendanceSummary;
@@ -90,7 +95,8 @@ export interface AttendanceAuthStatus {
   hasEnvPassword: boolean;
   requiresAdminPin: boolean;
   sheetsConnected: boolean;
-  sheetsUrlPreview: string;
+  appStatus?: AttendanceAppStatus;
+  sheetsUrlPreview?: string;
   updatedAt: string;
 }
 
@@ -98,13 +104,17 @@ export interface AttendanceSession {
   token: string;
   expiresAt: string;
   officerName: string;
+  role: AttendanceRole;
 }
 
 export interface AttendanceConfigInfo {
+  role?: AttendanceRole;
+  appStatus?: AttendanceAppStatus;
+  spvConfigured?: boolean;
   sheetsConnected: boolean;
-  sheetsWebhookUrl: string;
-  sheetsUrlPreview: string;
-  sheetsSecret: string;
+  sheetsWebhookUrl?: string;
+  sheetsUrlPreview?: string;
+  sheetsSecret?: string;
   hasEnvPassword: boolean;
   hasEnvSheets: boolean;
   autoLockHours?: number;
@@ -720,6 +730,19 @@ export function buildShiftSwapPatches(
   ];
 }
 
+export function formatCombinedTkbmNote(
+  record: Pick<ShiftAttendanceRecord, 'tkbmNoteWhA' | 'tkbmNoteWhCe' | 'tkbmNote'>
+): string {
+  const parts: string[] = [];
+  const noteA = String(record.tkbmNoteWhA || '').trim();
+  const noteCe = String(record.tkbmNoteWhCe || '').trim();
+  const noteGeneral = String(record.tkbmNote || '').trim();
+  if (noteA) parts.push(`WH-A: ${noteA}`);
+  if (noteCe) parts.push(`WH-CE: ${noteCe}`);
+  if (noteGeneral) parts.push(noteGeneral);
+  return parts.join(' | ');
+}
+
 export function buildAttendanceWhatsappReport(record: ShiftAttendanceRecord): string {
   const summary = computeAttendanceSummary(record.entries);
   const split = resolveRecordTkbmAreaSplit(record);
@@ -746,9 +769,12 @@ export function buildAttendanceWhatsappReport(record: ShiftAttendanceRecord): st
   if (!split.isLegacyUnassigned && (split.tkbmWhA > 0 || split.tkbmWhCe > 0)) {
     lines.push(`Rincian Area TKBM: WH-A ${split.tkbmWhA} orang | WH-CE ${split.tkbmWhCe} orang`);
   }
-  if (record.tkbmNote.trim()) {
-    lines.push(`Catatan TKBM: ${record.tkbmNote.trim()}`);
-  }
+  const noteA = String(record.tkbmNoteWhA || '').trim();
+  const noteCe = String(record.tkbmNoteWhCe || '').trim();
+  const noteGeneral = String(record.tkbmNote || '').trim();
+  if (noteA) lines.push(`Catatan TKBM WH-A: ${noteA}`);
+  if (noteCe) lines.push(`Catatan TKBM WH-CE: ${noteCe}`);
+  if (noteGeneral) lines.push(`Catatan TKBM Umum: ${noteGeneral}`);
 
   const exceptions = record.entries.filter(
     (entry) => entry.status === 'T' || entry.status === 'I' || entry.status === 'S' || entry.status === 'C' || entry.status === 'A'
@@ -1590,6 +1616,58 @@ function doPost(e) {
         employeeCount: incomingEmpRows.length
       });
     }
+    if (body.type === 'delete_shift_attendance') {
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
+      const wb = prepareWorkbookSheets(ss);
+      const shiftKey = String(body.shiftKey || '').trim();
+      const timestampWib = String(body.timestampWib || '');
+      const nextEmpData = readExistingEmpRows(wb.empSheet).filter(function (r) {
+        return String(r[0] || '') !== shiftKey;
+      });
+      const nextTkbmData = readExistingTkbmRows(wb.tkbmSheet).filter(function (r) {
+        return String(r[0] || '') !== shiftKey;
+      });
+      const empMatrix = [EMP_HEADERS].concat(nextEmpData);
+      writeTableSafely(wb.empSheet, empMatrix);
+      styleEmpSheet(wb.empSheet, empMatrix);
+
+      const tkbmMatrix = [TKBM_HEADERS].concat(nextTkbmData);
+      writeTableSafely(wb.tkbmSheet, tkbmMatrix);
+      styleTkbmSheet(wb.tkbmSheet, tkbmMatrix);
+
+      rebuildRekapSheet(wb.rekapSheet, nextEmpData, nextTkbmData, timestampWib);
+      return jsonOut({ ok: true, deletedShiftKey: shiftKey });
+    }
+    if (body.type === 'clear_all_sheets') {
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
+      const wb = prepareWorkbookSheets(ss);
+      const monthFilter = String(body.monthKey || '').trim();
+      const timestampWib = String(body.timestampWib || '');
+      const nextEmpData = monthFilter
+        ? readExistingEmpRows(wb.empSheet).filter(function (r) {
+            return String(r[1] || '').slice(0, 7) !== monthFilter;
+          })
+        : [];
+      const nextTkbmData = monthFilter
+        ? readExistingTkbmRows(wb.tkbmSheet).filter(function (r) {
+            return String(r[1] || '').slice(0, 7) !== monthFilter;
+          })
+        : [];
+      const empMatrix = [EMP_HEADERS].concat(nextEmpData);
+      writeTableSafely(wb.empSheet, empMatrix);
+      styleEmpSheet(wb.empSheet, empMatrix);
+
+      const tkbmMatrix = [TKBM_HEADERS].concat(nextTkbmData);
+      writeTableSafely(wb.tkbmSheet, tkbmMatrix);
+      styleTkbmSheet(wb.tkbmSheet, tkbmMatrix);
+
+      rebuildRekapSheet(wb.rekapSheet, nextEmpData, nextTkbmData, timestampWib);
+      return jsonOut({
+        ok: true,
+        cleared: true,
+        message: monthFilter ? ('Data bulan ' + monthFilter + ' dibersihkan dari 3 sheet') : 'Seluruh data testing dibersihkan dari 3 sheet'
+      });
+    }
     return jsonOut({ ok: false, error: 'Tipe payload tidak dikenal' });
   } catch (err) {
     return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
@@ -1673,7 +1751,7 @@ export async function exportAttendanceToXlsx(
       split.tkbmWhA,
       split.tkbmWhCe,
       split.tkbmCount,
-      rec.tkbmNote,
+      formatCombinedTkbmNote(rec),
       officer,
       revLabel,
       rec.updatedAt,
@@ -1892,6 +1970,7 @@ export function loadStoredAttendanceSession(): AttendanceSession | null {
       token: parsed.token,
       expiresAt: parsed.expiresAt,
       officerName: typeof parsed.officerName === 'string' ? parsed.officerName : '',
+      role: parsed.role === 'master' ? 'master' : 'spv',
     };
   } catch {
     return null;
@@ -1934,8 +2013,15 @@ export async function setupAttendancePassword(params: {
   password: string;
   confirmPassword: string;
   adminPin?: string;
+  username?: string;
   officerName?: string;
-}): Promise<{ ok: boolean; session?: AttendanceSession; sheetsConnected?: boolean; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  session?: AttendanceSession;
+  appStatus?: AttendanceAppStatus;
+  sheetsConnected?: boolean;
+  error?: string;
+}> {
   try {
     const res = await fetch('/api/wh-attendance-auth', {
       method: 'POST',
@@ -1947,6 +2033,8 @@ export async function setupAttendancePassword(params: {
       token?: string;
       expiresAt?: string;
       officerName?: string;
+      role?: AttendanceRole;
+      appStatus?: AttendanceAppStatus;
       sheetsConnected?: boolean;
       error?: string;
     }>(res);
@@ -1958,8 +2046,10 @@ export async function setupAttendancePassword(params: {
       session: {
         token: data.token,
         expiresAt: data.expiresAt,
-        officerName: data.officerName || params.officerName || '',
+        officerName: data.officerName || params.officerName || params.username || '',
+        role: data.role === 'master' ? 'master' : 'spv',
       },
+      appStatus: data.appStatus === 'live' ? 'live' : 'testing',
       sheetsConnected: Boolean(data.sheetsConnected),
     };
   } catch {
@@ -1969,10 +2059,12 @@ export async function setupAttendancePassword(params: {
 
 export async function loginAttendanceSession(params: {
   password: string;
+  username?: string;
   officerName?: string;
 }): Promise<{
   ok: boolean;
   session?: AttendanceSession;
+  appStatus?: AttendanceAppStatus;
   sheetsConnected?: boolean;
   sheetsUrlPreview?: string;
   error?: string;
@@ -1988,6 +2080,8 @@ export async function loginAttendanceSession(params: {
       token?: string;
       expiresAt?: string;
       officerName?: string;
+      role?: AttendanceRole;
+      appStatus?: AttendanceAppStatus;
       sheetsConnected?: boolean;
       sheetsUrlPreview?: string;
       error?: string;
@@ -2000,8 +2094,10 @@ export async function loginAttendanceSession(params: {
       session: {
         token: data.token,
         expiresAt: data.expiresAt,
-        officerName: data.officerName || params.officerName || '',
+        officerName: data.officerName || params.officerName || params.username || '',
+        role: data.role === 'master' ? 'master' : 'spv',
       },
+      appStatus: data.appStatus === 'live' ? 'live' : 'testing',
       sheetsConnected: Boolean(data.sheetsConnected),
       sheetsUrlPreview: data.sheetsUrlPreview || '',
     };
@@ -2013,6 +2109,8 @@ export async function loginAttendanceSession(params: {
 export async function verifyAttendanceToken(token: string): Promise<{
   valid: boolean;
   officerName?: string;
+  role?: AttendanceRole;
+  appStatus?: AttendanceAppStatus;
   expiresAt?: string;
   sheetsConnected?: boolean;
   sheetsUrlPreview?: string;
@@ -2030,6 +2128,8 @@ export async function verifyAttendanceToken(token: string): Promise<{
     const data = await parseJsonSafe<{
       valid?: boolean;
       officerName?: string;
+      role?: AttendanceRole;
+      appStatus?: AttendanceAppStatus;
       expiresAt?: string;
       sheetsConnected?: boolean;
       sheetsUrlPreview?: string;
@@ -2037,6 +2137,8 @@ export async function verifyAttendanceToken(token: string): Promise<{
     return {
       valid: Boolean(data?.valid),
       officerName: data?.officerName,
+      role: data?.role === 'master' ? 'master' : 'spv',
+      appStatus: data?.appStatus === 'live' ? 'live' : 'testing',
       expiresAt: data?.expiresAt,
       sheetsConnected: data?.sheetsConnected,
       sheetsUrlPreview: data?.sheetsUrlPreview,
@@ -2053,6 +2155,8 @@ export async function fetchAttendanceMonth(
   ok: boolean;
   unauthorized?: boolean;
   records: ShiftAttendanceRecord[];
+  role?: AttendanceRole;
+  appStatus: AttendanceAppStatus;
   sheetsConnected: boolean;
   autoLockHours: number;
   error?: string;
@@ -2064,11 +2168,20 @@ export async function fetchAttendanceMonth(
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.status === 401) {
-      return { ok: false, unauthorized: true, records: [], sheetsConnected: false, autoLockHours: 24 };
+      return {
+        ok: false,
+        unauthorized: true,
+        records: [],
+        appStatus: 'testing',
+        sheetsConnected: false,
+        autoLockHours: 24,
+      };
     }
     const data = await parseJsonSafe<{
       ok?: boolean;
       records?: ShiftAttendanceRecord[];
+      role?: AttendanceRole;
+      appStatus?: AttendanceAppStatus;
       sheetsConnected?: boolean;
       autoLockHours?: number;
       error?: string;
@@ -2077,6 +2190,7 @@ export async function fetchAttendanceMonth(
       return {
         ok: false,
         records: [],
+        appStatus: 'testing',
         sheetsConnected: false,
         autoLockHours: 24,
         error: data?.error || `Gagal memuat data absensi (HTTP ${res.status}).`,
@@ -2085,6 +2199,8 @@ export async function fetchAttendanceMonth(
     return {
       ok: true,
       records: Array.isArray(data.records) ? data.records : [],
+      role: data.role === 'master' ? 'master' : 'spv',
+      appStatus: data.appStatus === 'live' ? 'live' : 'testing',
       sheetsConnected: Boolean(data.sheetsConnected),
       autoLockHours: typeof data.autoLockHours === 'number' ? data.autoLockHours : 24,
     };
@@ -2092,6 +2208,7 @@ export async function fetchAttendanceMonth(
     return {
       ok: false,
       records: [],
+      appStatus: 'testing',
       sheetsConnected: false,
       autoLockHours: 24,
       error: 'Koneksi gagal memuat data absensi.',
@@ -2108,6 +2225,8 @@ export async function saveShiftAttendanceApi(
     tkbmCount: number;
     tkbmWhA?: number;
     tkbmWhCe?: number;
+    tkbmNoteWhA?: string;
+    tkbmNoteWhCe?: string;
     tkbmNote: string;
     manualLocked?: boolean;
     unlockPassword?: string;
@@ -2160,6 +2279,34 @@ export async function saveShiftAttendanceApi(
     };
   } catch {
     return { ok: false, error: 'Koneksi gagal saat menyimpan absensi shift.' };
+  }
+}
+
+export async function deleteShiftAttendanceApi(
+  token: string,
+  recordKey: string,
+  deleteFromSheets = true
+): Promise<{ ok: boolean; unauthorized?: boolean; forbidden?: boolean; error?: string }> {
+  try {
+    const res = await fetch('/api/wh-attendance', {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ recordKey, deleteFromSheets }),
+    });
+    if (res.status === 401) return { ok: false, unauthorized: true };
+    const data = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
+    if (res.status === 403) {
+      return { ok: false, forbidden: true, error: data?.error || 'Akses ditolak.' };
+    }
+    if (!res.ok || !data?.ok) {
+      return { ok: false, error: data?.error || `Gagal menghapus shift (HTTP ${res.status}).` };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Koneksi gagal saat menghapus data shift.' };
   }
 }
 
@@ -2306,6 +2453,7 @@ export async function changeAttendancePasswordApi(
       token?: string;
       expiresAt?: string;
       officerName?: string;
+      role?: AttendanceRole;
       error?: string;
     }>(res);
     if (!res.ok || !data?.ok || !data.token || !data.expiresAt) {
@@ -2317,10 +2465,98 @@ export async function changeAttendancePasswordApi(
         token: data.token,
         expiresAt: data.expiresAt,
         officerName: data.officerName || params.officerName || '',
+        role: data.role === 'master' ? 'master' : 'spv',
       },
     };
   } catch {
     return { ok: false, error: 'Koneksi gagal saat memperbarui password.' };
+  }
+}
+
+export async function setSpvPasswordByMasterApi(
+  token: string,
+  params: { newPassword: string; confirmPassword: string }
+): Promise<{ ok: boolean; unauthorized?: boolean; error?: string }> {
+  try {
+    const res = await fetch('/api/wh-attendance-config', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: 'set-spv-password', ...params }),
+    });
+    if (res.status === 401) return { ok: false, unauthorized: true };
+    const data = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
+    if (!res.ok || !data?.ok) {
+      return { ok: false, error: data?.error || `Gagal mengatur password SPV (HTTP ${res.status}).` };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Koneksi gagal saat menyimpan password SPV.' };
+  }
+}
+
+export async function setAttendanceAppStatusApi(
+  token: string,
+  appStatus: AttendanceAppStatus
+): Promise<{ ok: boolean; unauthorized?: boolean; appStatus?: AttendanceAppStatus; error?: string }> {
+  try {
+    const res = await fetch('/api/wh-attendance-config', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: 'set-app-status', appStatus }),
+    });
+    if (res.status === 401) return { ok: false, unauthorized: true };
+    const data = await parseJsonSafe<{ ok?: boolean; appStatus?: AttendanceAppStatus; error?: string }>(res);
+    if (!res.ok || !data?.ok) {
+      return { ok: false, error: data?.error || `Gagal mengubah status aplikasi (HTTP ${res.status}).` };
+    }
+    return { ok: true, appStatus: data.appStatus === 'live' ? 'live' : 'testing' };
+  } catch {
+    return { ok: false, error: 'Koneksi gagal saat mengubah status aplikasi.' };
+  }
+}
+
+export async function clearAttendanceTestingDataApi(
+  token: string,
+  params: { scope: 'month' | 'all'; monthKey?: string; clearGoogleSheets?: boolean }
+): Promise<{
+  ok: boolean;
+  unauthorized?: boolean;
+  deletedMonths?: number;
+  sheetsClear?: { ok: boolean; status: string; message?: string; error?: string };
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/wh-attendance-config', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: 'clear-testing-data', ...params }),
+    });
+    if (res.status === 401) return { ok: false, unauthorized: true };
+    const data = await parseJsonSafe<{
+      ok?: boolean;
+      deletedMonths?: number;
+      sheetsClear?: { ok: boolean; status: string; message?: string; error?: string };
+      error?: string;
+    }>(res);
+    if (!res.ok || !data?.ok) {
+      return { ok: false, error: data?.error || `Gagal menghapus data testing (HTTP ${res.status}).` };
+    }
+    return {
+      ok: true,
+      deletedMonths: data.deletedMonths,
+      sheetsClear: data.sheetsClear,
+    };
+  } catch {
+    return { ok: false, error: 'Koneksi gagal saat menghapus data testing & Google Sheets.' };
   }
 }
 

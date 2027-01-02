@@ -3031,7 +3031,7 @@ test('Public Warehouse Portal engine and route isolation protect private modules
     assert.equal(groupSummaryJan2.find((g) => g.group === 'Group C')?.todayCode, '2');
     assert.equal(groupSummaryJan2.find((g) => g.group === 'Group D')?.todayCode, 'OFF');
 
-    // Static isolation checks: /jadwal-wh is universal, shows creator credit & portfolio, never leaks private modules, and R-10 <= 2
+    // Static isolation checks: /jadwal-wh is universal, removes creator footer/portfolio link, never leaks private modules, and R-10 <= 2
     const mainSrc = fs.readFileSync(path.join(root, 'src/main.tsx'), 'utf8');
     const portalSrc = fs.readFileSync(path.join(root, 'src/components/PublicWarehousePortal.tsx'), 'utf8');
     const attendanceSrc = fs.readFileSync(path.join(root, 'src/components/WarehouseAttendancePanel.tsx'), 'utf8');
@@ -3039,8 +3039,8 @@ test('Public Warehouse Portal engine and route isolation protect private modules
 
     assert.ok(mainSrc.includes('isPublicWarehouseRoute'));
     assert.ok(mainSrc.includes('PublicWarehousePortal'));
-    assert.ok(portalSrc.includes('Gilar Wahiditya Eka Putra'));
-    assert.ok(portalSrc.includes('https://portogilar.vercel.app/'));
+    assert.equal(portalSrc.includes('Dibuat oleh'), false);
+    assert.equal(portalSrc.includes('portogilar.vercel.app'), false);
     for (const forbiddenUniversalToken of [
       'Jadwal Saya',
       'Pilih Nama Saya',
@@ -6433,13 +6433,46 @@ test('v55: Worker /api/wh-attendance-auth, config, and attendance API enforce pa
     );
     assert.equal(unauthGet.status, 401);
 
-    // 6. SSRF guard rejects non-Google Apps Script webhook URL
-    const ssrfRes = await workerMod.handleWhAttendanceConfigRequest(
+    // 6. SPV cannot configure Google Sheets (403); Master Admin can, with SSRF guard
+    const spvForbiddenSheets = await workerMod.handleWhAttendanceConfigRequest(
       new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token1}`,
+        },
+        body: JSON.stringify({
+          action: 'update-sheets',
+          webhookUrl: 'https://script.google.com/macros/s/AKfycbxBlockedSpv/exec',
+        }),
+      }),
+      mockEnv,
+      t0 + 3500
+    );
+    assert.equal(spvForbiddenSheets.status, 403);
+
+    const masterLoginRes = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'login',
+          username: 'Gilarwdy',
+          password: 'GilarGanteng911',
+        }),
+      }),
+      mockEnv,
+      t0 + 3800
+    );
+    assert.equal(masterLoginRes.status, 200);
+    const masterToken = (await masterLoginRes.json()).token;
+
+    const ssrfRes = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${masterToken}`,
         },
         body: JSON.stringify({
           action: 'update-sheets',
@@ -6451,14 +6484,14 @@ test('v55: Worker /api/wh-attendance-auth, config, and attendance API enforce pa
     );
     assert.equal(ssrfRes.status, 400);
 
-    // 7. Save valid Google Apps Script webhook URL
+    // 7. Master Admin saves valid Google Apps Script webhook URL
     const sheetsUrl = 'https://script.google.com/macros/s/AKfycbxMockDeploymentId123/exec';
     const saveCfgRes = await workerMod.handleWhAttendanceConfigRequest(
       new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token1}`,
+          Authorization: `Bearer ${masterToken}`,
         },
         body: JSON.stringify({
           action: 'update-sheets',
@@ -7031,12 +7064,24 @@ test('v57: Worker /api/wh-attendance area-split TKBM, auto-lock 423 override, au
     const spvToken = setupJson.token;
     assert.ok(spvToken);
 
-    // Configure Sheets webhook
+    // Master Admin configures Sheets webhook
+    const masterLogin1 = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'login', username: 'Gilarwdy', password: 'GilarGanteng911' }),
+      }),
+      mockEnv,
+      t0 + 500
+    );
+    assert.equal(masterLogin1.status, 200);
+    const masterToken = (await masterLogin1.json()).token;
+
     const sheetsUrl = 'https://script.google.com/macros/s/AKfycbxPhase2Test/exec';
     const cfgRes = await workerMod.handleWhAttendanceConfigRequest(
       new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken}` },
         body: JSON.stringify({ action: 'update-sheets', webhookUrl: sheetsUrl }),
       }),
       mockEnv,
@@ -7211,11 +7256,34 @@ test('v57: Worker /api/wh-attendance area-split TKBM, auto-lock 423 override, au
     assert.equal(json3.record.revision, 3);
     assert.equal(json3.record.auditLog[0].action, 'unlocked_edit');
 
-    // 6. Auto-lock policy update validation
-    const badPolicy = await workerMod.handleWhAttendanceConfigRequest(
+    // 6. Auto-lock policy update validation (Master-only; SPV receives 403)
+    const spvPolicyForbidden = await workerMod.handleWhAttendanceConfigRequest(
       new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken2}` },
+        body: JSON.stringify({ action: 'update-policy', autoLockHours: 48 }),
+      }),
+      mockEnv,
+      t0 + 27 * 3600 * 1000
+    );
+    assert.equal(spvPolicyForbidden.status, 403);
+
+    const masterLogin2 = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'login', username: 'Gilarwdy', password: 'GilarGanteng911' }),
+      }),
+      mockEnv,
+      t0 + 27 * 3600 * 1000
+    );
+    assert.equal(masterLogin2.status, 200);
+    const masterToken2 = (await masterLogin2.json()).token;
+
+    const badPolicy = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken2}` },
         body: JSON.stringify({ action: 'update-policy', autoLockHours: 5 }),
       }),
       mockEnv,
@@ -7226,7 +7294,7 @@ test('v57: Worker /api/wh-attendance area-split TKBM, auto-lock 423 override, au
     const okPolicy = await workerMod.handleWhAttendanceConfigRequest(
       new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken2}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken2}` },
         body: JSON.stringify({ action: 'update-policy', autoLockHours: 48 }),
       }),
       mockEnv,
@@ -7533,10 +7601,22 @@ test('v58: Google Apps Script 3-sheet engine creates Absen_Karyawan, Absen_TKBM,
     );
     const { token } = await setupRes.json();
 
+    const masterLoginRes = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'login', username: 'Gilarwdy', password: 'GilarGanteng911' }),
+      }),
+      mockEnv,
+      t0 + 50
+    );
+    assert.equal(masterLoginRes.status, 200);
+    const masterToken = (await masterLoginRes.json()).token;
+
     await workerMod.handleWhAttendanceConfigRequest(
       new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken}` },
         body: JSON.stringify({ action: 'update-sheets', webhookUrl: 'https://script.google.com/macros/s/AKfycbxV58Test/exec' }),
       }),
       mockEnv,
@@ -7556,7 +7636,7 @@ test('v58: Google Apps Script 3-sheet engine creates Absen_Karyawan, Absen_TKBM,
     const pingRes = await workerMod.handleWhAttendanceConfigRequest(
       new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken}` },
         body: JSON.stringify({ action: 'test-sheets' }),
       }),
       mockEnv,
@@ -7639,6 +7719,443 @@ test('v58: Google Apps Script 3-sheet engine creates Absen_Karyawan, Absen_TKBM,
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v59: Master Admin Gilarwdy RBAC hides Sheets from SPV, supports per-WH TKBM notes & default final lock, deletes/clears 3 Google Sheets tabs in testing mode, and blocks wipe in live mode', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-v59-'));
+  try {
+    await transpileTsToTempDir(
+      ['src/lib/shiftEngine.ts', 'src/lib/warehouseAttendanceEngine.ts'],
+      tmpDir
+    );
+    const attMod = await import(pathToFileURL(path.join(tmpDir, 'warehouseAttendanceEngine.mjs')).href);
+
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    // Mock 3-sheet Apps Script workbook
+    function createMockSheet(name) {
+      const grid = [];
+      const ensureSize = (rows, cols) => {
+        while (grid.length < rows) grid.push([]);
+        for (let r = 0; r < rows; r += 1) {
+          while (grid[r].length < cols) grid[r].push('');
+        }
+      };
+      return {
+        _grid: grid,
+        getName: () => name,
+        getLastRow: () => {
+          for (let r = grid.length - 1; r >= 0; r -= 1) {
+            if (grid[r].some((v) => v !== '' && v !== null && v !== undefined)) return r + 1;
+          }
+          return 0;
+        },
+        getLastColumn: () => {
+          let maxC = 0;
+          for (let r = 0; r < grid.length; r += 1) {
+            for (let c = grid[r].length - 1; c >= 0; c -= 1) {
+              if (grid[r][c] !== '' && grid[r][c] !== null && grid[r][c] !== undefined) {
+                if (c + 1 > maxC) maxC = c + 1;
+                break;
+              }
+            }
+          }
+          return maxC;
+        },
+        setTabColor: () => {},
+        setFrozenRows: () => {},
+        setHiddenGridlines: () => {},
+        setColumnWidth: () => {},
+        setRowHeight: () => {},
+        getRange: (r1, c1, numRows = 1, numCols = 1) => ({
+          getValues: () => {
+            const out = [];
+            for (let r = 0; r < numRows; r += 1) {
+              const row = [];
+              for (let c = 0; c < numCols; c += 1) {
+                row.push((grid[r1 - 1 + r] && grid[r1 - 1 + r][c1 - 1 + c]) ?? '');
+              }
+              out.push(row);
+            }
+            return out;
+          },
+          setValues: (matrix) => {
+            ensureSize(r1 - 1 + numRows, c1 - 1 + numCols);
+            for (let r = 0; r < numRows; r += 1) {
+              for (let c = 0; c < numCols; c += 1) {
+                grid[r1 - 1 + r][c1 - 1 + c] = matrix[r][c];
+              }
+            }
+          },
+          clearContent: () => {
+            for (let r = 0; r < numRows; r += 1) {
+              for (let c = 0; c < numCols; c += 1) {
+                if (grid[r1 - 1 + r]) grid[r1 - 1 + r][c1 - 1 + c] = '';
+              }
+            }
+          },
+          setBackgrounds: () => {},
+          setFontColors: () => {},
+          setFontWeights: () => {},
+          setHorizontalAlignments: () => {},
+          setFontSizes: () => {},
+          setVerticalAlignment: () => {},
+          setFontFamily: () => {},
+          setFontSize: () => {},
+          setNumberFormat: () => {},
+          setBorder: () => {},
+          merge: () => {},
+          breakApart: () => {},
+        }),
+      };
+    }
+
+    const sheets = [createMockSheet('Sheet1')];
+    let activeSheet = sheets[0];
+    const mockSS = {
+      getSheetByName: (name) => sheets.find((s) => s.getName() === name) || null,
+      insertSheet: (name) => {
+        const s = createMockSheet(name);
+        sheets.push(s);
+        return s;
+      },
+      deleteSheet: (target) => {
+        const idx = sheets.indexOf(target);
+        if (idx >= 0) sheets.splice(idx, 1);
+      },
+      getSheets: () => sheets.slice(),
+      setActiveSheet: (s) => { activeSheet = s; },
+      moveActiveSheet: (pos) => {
+        const idx = sheets.indexOf(activeSheet);
+        if (idx >= 0) {
+          sheets.splice(idx, 1);
+          sheets.splice(Math.max(0, pos - 1), 0, activeSheet);
+        }
+      },
+    };
+    const gasCode = attMod.buildGoogleAppsScriptCode('secV59');
+    const runner = new Function(
+      'SpreadsheetApp', 'ContentService', 'LockService', 'Utilities',
+      `${gasCode}\nreturn { doPost };`
+    );
+    const { doPost } = runner(
+      { getActiveSpreadsheet: () => mockSS, BorderStyle: { SOLID: 'SOLID' } },
+      { MimeType: { JSON: 'application/json' }, createTextOutput: (s) => ({ _text: s, setMimeType() { return this; } }) },
+      { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+      { formatDate: (d) => d.toISOString().slice(0, 10) }
+    );
+    const liveFetch = async (_url, init) => {
+      const out = doPost({ postData: { contents: init.body } });
+      return new Response(out._text, { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const kvMap = new Map();
+    const mockEnv = {
+      DITYA_SYNC_KV: {
+        async get(k, t) { const v = kvMap.get(k); return v === undefined ? null : t === 'json' ? JSON.parse(v) : v; },
+        async put(k, v) { kvMap.set(k, String(v)); },
+        async delete(k) { kvMap.delete(k); },
+        async list({ prefix = '' } = {}) {
+          return { keys: [...kvMap.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })) };
+        },
+      },
+    };
+
+    const t0 = Date.UTC(2027, 0, 2, 7, 0, 0);
+
+    // 1. Gilarwdy (case-insensitive) logs in BEFORE SPV password is even configured
+    const masterLoginRes = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'login', username: 'gilarwdy', password: 'GilarGanteng911' }),
+      }),
+      mockEnv,
+      t0
+    );
+    assert.equal(masterLoginRes.status, 200);
+    const masterLogin = await masterLoginRes.json();
+    assert.equal(masterLogin.role, 'master');
+    assert.equal(masterLogin.appStatus, 'testing');
+    const masterToken = masterLogin.token;
+
+    // Public auth GET never exposes sheetsUrlPreview
+    const pubStatus = await (await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth'),
+      mockEnv,
+      t0 + 10
+    )).json();
+    assert.equal('sheetsUrlPreview' in pubStatus, false);
+    assert.equal(pubStatus.appStatus, 'testing');
+
+    // 2. Master Admin sets SPV password directly and configures Google Sheets webhook
+    const setPwdRes = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken}` },
+        body: JSON.stringify({ action: 'set-spv-password', newPassword: 'SpvPass2027', confirmPassword: 'SpvPass2027' }),
+      }),
+      mockEnv,
+      t0 + 20
+    );
+    assert.equal(setPwdRes.status, 200);
+
+    const cfgSaveRes = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken}` },
+        body: JSON.stringify({ action: 'update-sheets', webhookUrl: 'https://script.google.com/macros/s/AKfycbxV59/exec' }),
+      }),
+      mockEnv,
+      t0 + 30
+    );
+    assert.equal(cfgSaveRes.status, 200);
+    const cfgRaw = JSON.parse(kvMap.get('ditya_wh_attendance_config_v1'));
+    cfgRaw.sheetsSecret = 'secV59';
+    kvMap.set('ditya_wh_attendance_config_v1', JSON.stringify(cfgRaw));
+
+    // 3. SPV logs in and MUST NOT see sheetsUrlPreview, sheetsWebhookUrl, or sheetsSecret, and gets 403 on restricted actions
+    const spvLoginRes = await workerMod.handleWhAttendanceAuthRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'login', officerName: 'Reka', password: 'SpvPass2027' }),
+      }),
+      mockEnv,
+      t0 + 40
+    );
+    assert.equal(spvLoginRes.status, 200);
+    const spvLogin = await spvLoginRes.json();
+    assert.equal(spvLogin.role, 'spv');
+    assert.equal('sheetsUrlPreview' in spvLogin, false);
+    const spvToken = spvLogin.token;
+
+    const spvCfgGet = await (await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        headers: { Authorization: `Bearer ${spvToken}` },
+      }),
+      mockEnv,
+      t0 + 50
+    )).json();
+    assert.equal('sheetsWebhookUrl' in spvCfgGet, false);
+    assert.equal('sheetsSecret' in spvCfgGet, false);
+
+    for (const restrictedBody of [
+      { action: 'update-sheets', webhookUrl: 'https://script.google.com/macros/s/AKfycbxHack/exec' },
+      { action: 'test-sheets' },
+      { action: 'set-app-status', appStatus: 'live' },
+      { action: 'clear-testing-data', scope: 'all' },
+      { action: 'set-spv-password', newPassword: 'HackPass1', confirmPassword: 'HackPass1' },
+    ]) {
+      const r = await workerMod.handleWhAttendanceConfigRequest(
+        new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken}` },
+          body: JSON.stringify(restrictedBody),
+        }),
+        mockEnv,
+        t0 + 60,
+        liveFetch
+      );
+      assert.equal(r.status, 403, `Expected 403 for SPV on ${restrictedBody.action}`);
+    }
+
+    // 4. SPV saves shift 1 with per-WH TKBM notes & manualLocked: true
+    const entry1 = [
+      { personId: 'p-1', no: '1', name: 'Budi', position: 'Picker', warehouse: 'WH-A', group: 'Group A', status: 'H', note: '', isBackup: false },
+    ];
+    const save1Res = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken}` },
+        body: JSON.stringify({
+          dateIso: '2027-01-02',
+          shiftCode: '1',
+          submittedBy: 'Reka',
+          tkbmWhA: 4,
+          tkbmWhCe: 3,
+          tkbmNoteWhA: 'Bongkar 2 kontainer',
+          tkbmNoteWhCe: 'Muat palet',
+          tkbmNote: 'Lembur gabungan',
+          manualLocked: true,
+          entries: entry1,
+        }),
+      }),
+      mockEnv,
+      t0 + 100,
+      liveFetch
+    );
+    assert.equal(save1Res.status, 200);
+    const save1 = await save1Res.json();
+    assert.equal(save1.record.tkbmNoteWhA, 'Bongkar 2 kontainer');
+    assert.equal(save1.record.tkbmNoteWhCe, 'Muat palet');
+    assert.equal(save1.record.manualLocked, true);
+    assert.equal(save1.record.sheetsSyncStatus, 'synced');
+
+    // Verify per-WH TKBM notes formatted in Absen_TKBM and WhatsApp report
+    const tkbmSheet = mockSS.getSheetByName('Absen_TKBM');
+    const empSheet = mockSS.getSheetByName('Absen_Karyawan');
+    assert.ok(String(tkbmSheet._grid[1][6]).includes('WH-A: Bongkar 2 kontainer'));
+    assert.ok(String(tkbmSheet._grid[1][6]).includes('WH-CE: Muat palet'));
+    assert.ok(String(tkbmSheet._grid[1][6]).includes('Lembur gabungan'));
+    const waText = attMod.buildAttendanceWhatsappReport(save1.record);
+    assert.ok(waText.includes('Catatan TKBM WH-A: Bongkar 2 kontainer'));
+    assert.ok(waText.includes('Catatan TKBM WH-CE: Muat palet'));
+    assert.ok(waText.includes('Catatan TKBM Umum: Lembur gabungan'));
+
+    // Shift is locked immediately for SPV without unlockPassword (423) and SPV cannot DELETE (403)
+    const spvLockedEdit = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken}` },
+        body: JSON.stringify({
+          dateIso: '2027-01-02',
+          shiftCode: '1',
+          submittedBy: 'Reka',
+          tkbmWhA: 5,
+          tkbmWhCe: 3,
+          manualLocked: true,
+          entries: entry1,
+        }),
+      }),
+      mockEnv,
+      t0 + 120,
+      liveFetch
+    );
+    assert.equal(spvLockedEdit.status, 423);
+
+    const spvDeleteForbidden = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spvToken}` },
+        body: JSON.stringify({ recordKey: '2027-01-02|1' }),
+      }),
+      mockEnv,
+      t0 + 130,
+      liveFetch
+    );
+    assert.equal(spvDeleteForbidden.status, 403);
+
+    // Master Admin CAN edit locked shift directly without unlockPassword
+    const masterEditRes = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken}` },
+        body: JSON.stringify({
+          dateIso: '2027-01-02',
+          shiftCode: '1',
+          submittedBy: 'Gilarwdy',
+          tkbmWhA: 6,
+          tkbmWhCe: 3,
+          tkbmNoteWhA: 'Koreksi admin',
+          manualLocked: true,
+          entries: entry1,
+        }),
+      }),
+      mockEnv,
+      t0 + 140,
+      liveFetch
+    );
+    assert.equal(masterEditRes.status, 200);
+
+    // Save a second shift (shift 2) then test single-shift DELETE via Master Admin
+    await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken}` },
+        body: JSON.stringify({
+          dateIso: '2027-01-02',
+          shiftCode: '2',
+          submittedBy: 'Gilarwdy',
+          tkbmWhA: 2,
+          tkbmWhCe: 1,
+          manualLocked: false,
+          entries: entry1,
+        }),
+      }),
+      mockEnv,
+      t0 + 150,
+      liveFetch
+    );
+    assert.equal(tkbmSheet.getLastRow(), 3); // header + 2 shifts
+
+    const delShift1 = await workerMod.handleWhAttendanceRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken}` },
+        body: JSON.stringify({ recordKey: '2027-01-02|1', deleteFromSheets: true }),
+      }),
+      mockEnv,
+      t0 + 160,
+      liveFetch
+    );
+    assert.equal(delShift1.status, 200);
+    assert.equal(tkbmSheet.getLastRow(), 2); // header + only shift 2 left
+    assert.equal(empSheet.getLastRow(), 2);
+
+    // 5. Master Admin wipes all testing data & empties all 3 sheets while appStatus === 'testing'
+    const wipeRes = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken}` },
+        body: JSON.stringify({ action: 'clear-testing-data', scope: 'all', clearGoogleSheets: true }),
+      }),
+      mockEnv,
+      t0 + 170,
+      liveFetch
+    );
+    assert.equal(wipeRes.status, 200);
+    const wipeJson = await wipeRes.json();
+    assert.equal(wipeJson.sheetsClear.status, 'synced');
+    assert.equal(tkbmSheet.getLastRow(), 1); // header only
+    assert.equal(empSheet.getLastRow(), 1);  // header only
+    assert.equal(kvMap.has('ditya_wh_attendance_month_v1:2027-01'), false);
+
+    // 6. Switch appStatus to 'live' -> clear-testing-data MUST be blocked with HTTP 409
+    const liveRes = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken}` },
+        body: JSON.stringify({ action: 'set-app-status', appStatus: 'live' }),
+      }),
+      mockEnv,
+      t0 + 180
+    );
+    assert.equal(liveRes.status, 200);
+    assert.equal((await liveRes.json()).appStatus, 'live');
+
+    const blockedWipe = await workerMod.handleWhAttendanceConfigRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/wh-attendance-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${masterToken}` },
+        body: JSON.stringify({ action: 'clear-testing-data', scope: 'all' }),
+      }),
+      mockEnv,
+      t0 + 190,
+      liveFetch
+    );
+    assert.equal(blockedWipe.status, 409);
+
+    // 7. Static guardrails: no Sheets settings strings or footer credit in PublicWarehousePortal / creator footer
+    const panelSrc = fs.readFileSync(path.join(root, 'src/components/WarehouseAttendancePanel.tsx'), 'utf8');
+    assert.ok(panelSrc.includes('isMaster ?'));
+    assert.ok(panelSrc.includes('Otomatis Kunci Final Shift & Data'));
+    assert.ok(panelSrc.includes('tkbmNoteWhA'));
+    assert.ok(panelSrc.includes('tkbmNoteWhCe'));
+    assert.equal(panelSrc.includes('\u2014'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

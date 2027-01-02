@@ -675,7 +675,7 @@ export async function renderPersonSevenDayPng(
   ctx.font = '600 21px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(
-    'Portal Jadwal WH Linc Group · Dibuat oleh Gilar Wahiditya · portogilar.vercel.app',
+    'Portal Jadwal WH · Linc Group',
     width / 2,
     height - 46
   );

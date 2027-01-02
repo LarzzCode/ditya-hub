@@ -16,12 +16,15 @@ import {
   buildInitialAttendanceDraft,
   buildShiftSwapPatches,
   changeAttendancePasswordApi,
+  clearAttendanceTestingDataApi,
   computeAttendanceSummary,
   computeMonthlyAttendanceAnalytics,
+  deleteShiftAttendanceApi,
   exportAttendanceToXlsx,
   fetchAttendanceAuthStatus,
   fetchAttendanceConfig,
   fetchAttendanceMonth,
+  formatCombinedTkbmNote,
   getAttendanceShiftLabel,
   getAttendanceShiftShortLabel,
   getBackupCandidatePeople,
@@ -35,11 +38,14 @@ import {
   resyncAttendanceSheetsApi,
   saveShiftAttendanceApi,
   saveStoredAttendanceSession,
+  setAttendanceAppStatusApi,
+  setSpvPasswordByMasterApi,
   setupAttendancePassword,
   testAttendanceSheetsConnection,
   updateAttendancePolicyApi,
   updateAttendanceSheetsConfig,
   verifyAttendanceToken,
+  type AttendanceAppStatus,
   type AttendanceAuthStatus,
   type AttendanceConfigInfo,
   type AttendanceEntry,
@@ -95,6 +101,8 @@ function normalizeDraftSnapshot(
   tkbmCount: number,
   tkbmWhA: number,
   tkbmWhCe: number,
+  tkbmNoteWhA: string,
+  tkbmNoteWhCe: string,
   tkbmNote: string,
   manualLocked: boolean,
   entries: AttendanceEntry[]
@@ -106,6 +114,8 @@ function normalizeDraftSnapshot(
     tkbmCount: clampCount(tkbmCount),
     tkbmWhA: clampCount(tkbmWhA),
     tkbmWhCe: clampCount(tkbmWhCe),
+    tkbmNoteWhA: tkbmNoteWhA.trim(),
+    tkbmNoteWhCe: tkbmNoteWhCe.trim(),
     tkbmNote: tkbmNote.trim(),
     manualLocked: Boolean(manualLocked),
     entries: entries.map((e) => ({
@@ -172,6 +182,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
   const [session, setSession] = useState<AttendanceSession | null>(null);
 
   // Unlock / Setup form state
+  const [authMode, setAuthMode] = useState<'login' | 'setup'>('login');
   const [passwordInput, setPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [adminPinInput, setAdminPinInput] = useState('');
@@ -194,19 +205,24 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
 
   const [monthRecords, setMonthRecords] = useState<ShiftAttendanceRecord[]>([]);
   const [monthLoading, setMonthLoading] = useState(false);
+  const [appStatus, setAppStatus] = useState<AttendanceAppStatus>('testing');
   const [sheetsConnected, setSheetsConnected] = useState(false);
   const [autoLockHours, setAutoLockHours] = useState<number>(24);
   const [saving, setSaving] = useState(false);
   const [resyncingKey, setResyncingKey] = useState('');
   const [resyncingAll, setResyncingAll] = useState(false);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState('');
+  const [deletingKey, setDeletingKey] = useState('');
   const [exporting, setExporting] = useState(false);
 
   const [entries, setEntries] = useState<AttendanceEntry[]>([]);
   const [tkbmWhA, setTkbmWhA] = useState<number>(0);
   const [tkbmWhCe, setTkbmWhCe] = useState<number>(0);
   const [legacyUnassignedTkbm, setLegacyUnassignedTkbm] = useState<number>(0);
+  const [tkbmNoteWhA, setTkbmNoteWhA] = useState<string>('');
+  const [tkbmNoteWhCe, setTkbmNoteWhCe] = useState<string>('');
   const [tkbmNote, setTkbmNote] = useState<string>('');
-  const [manualLocked, setManualLocked] = useState<boolean>(false);
+  const [manualLocked, setManualLocked] = useState<boolean>(true);
   const [baselineSnap, setBaselineSnap] = useState<string>('');
   const [openNoteIds, setOpenNoteIds] = useState<Record<string, boolean>>({});
 
@@ -239,7 +255,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
   const [importBusy, setImportBusy] = useState<boolean>(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
 
-  // Settings modal state
+  // Settings / Master Admin modal state
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [configInfo, setConfigInfo] = useState<AttendanceConfigInfo | null>(null);
   const [configLoading, setConfigLoading] = useState(false);
@@ -248,6 +264,14 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
   const [sheetsMsg, setSheetsMsg] = useState('');
   const [sheetsErr, setSheetsErr] = useState('');
   const [showScriptGuide, setShowScriptGuide] = useState(false);
+
+  const [statusBusy, setStatusBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [statusErr, setStatusErr] = useState('');
+  const [confirmClearScope, setConfirmClearScope] = useState<'' | 'month' | 'all'>('');
+  const [clearBusy, setClearBusy] = useState(false);
+  const [clearMsg, setClearMsg] = useState('');
+  const [clearErr, setClearErr] = useState('');
 
   const [policyHoursDraft, setPolicyHoursDraft] = useState<number>(24);
   const [policyBusy, setPolicyBusy] = useState<boolean>(false);
@@ -261,6 +285,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
   const [pwdMsg, setPwdMsg] = useState('');
   const [pwdErr, setPwdErr] = useState('');
 
+  const isMaster = session?.role === 'master';
   const monthKey = attDate.slice(0, 7);
   const activeRecordKey = `${attDate}|${attShift}`;
   const effectiveTkbmTotal = tkbmWhA + tkbmWhCe > 0 ? tkbmWhA + tkbmWhCe : legacyUnassignedTkbm;
@@ -274,7 +299,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
     () => isShiftRecordLocked(savedRecord, autoLockHours),
     [savedRecord, autoLockHours]
   );
-  const isFormLocked = lockInfo.locked && unlockedForEditKey !== activeRecordKey;
+  const isFormLocked = lockInfo.locked && !isMaster && unlockedForEditKey !== activeRecordKey;
 
   const spvLeaderOptions = useMemo(
     () => getSpvLeaderOptions(dataset, attDate, attShift),
@@ -366,6 +391,8 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
       setPasswordInput('');
       setAuthError('');
       setSettingsOpen(false);
+      setConfirmDeleteKey('');
+      setConfirmClearScope('');
       setUnlockedForEditKey('');
       setUnlockOverridePwd('');
       setShowUnlockPrompt(false);
@@ -384,22 +411,27 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
       if (cancelled) return;
       setAuthStatus(status);
       if (status) {
+        setAppStatus(status.appStatus === 'live' ? 'live' : 'testing');
         setSheetsConnected(status.sheetsConnected);
       }
 
       const stored = loadStoredAttendanceSession();
-      if (stored && status?.configured) {
+      if (stored && (status?.configured || stored.role === 'master')) {
         const check = await verifyAttendanceToken(stored.token);
         if (cancelled) return;
         if (check.valid) {
+          const verifiedRole =
+            check.role === 'master' ? 'master' : stored.role === 'master' ? 'master' : 'spv';
           const verified: AttendanceSession = {
             token: stored.token,
             expiresAt: check.expiresAt || stored.expiresAt,
             officerName: check.officerName || stored.officerName,
+            role: verifiedRole,
           };
           saveStoredAttendanceSession(verified);
           setSession(verified);
           setSubmittedBy(verified.officerName);
+          setAppStatus(check.appStatus || status?.appStatus || 'testing');
           setSheetsConnected(Boolean(check.sheetsConnected));
           onUnlockChange(true);
         } else {
@@ -432,6 +464,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
       }
       if (res.ok) {
         setMonthRecords(res.records);
+        setAppStatus(res.appStatus);
         setSheetsConnected(res.sheetsConnected);
         setAutoLockHours(res.autoLockHours);
         setPolicyHoursDraft(res.autoLockHours);
@@ -453,8 +486,10 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
       ? resolveRecordTkbmAreaSplit(savedRecord)
       : { tkbmWhA: 0, tkbmWhCe: 0, tkbmCount: 0, isLegacyUnassigned: false };
     const nextLegacy = split.isLegacyUnassigned ? split.tkbmCount : 0;
+    const nextTkbmNoteWhA = savedRecord ? savedRecord.tkbmNoteWhA || '' : '';
+    const nextTkbmNoteWhCe = savedRecord ? savedRecord.tkbmNoteWhCe || '' : '';
     const nextTkbmNote = savedRecord ? savedRecord.tkbmNote : '';
-    const nextManualLocked = Boolean(savedRecord?.manualLocked);
+    const nextManualLocked = savedRecord ? Boolean(savedRecord.manualLocked) : true;
     const onDutyLead = spvLeaderOptions.find((o) => o.isOnDuty);
     const nextOfficer =
       savedRecord?.submittedBy || session.officerName || onDutyLead?.name || '';
@@ -463,6 +498,8 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
     setTkbmWhA(split.tkbmWhA);
     setTkbmWhCe(split.tkbmWhCe);
     setLegacyUnassignedTkbm(nextLegacy);
+    setTkbmNoteWhA(nextTkbmNoteWhA);
+    setTkbmNoteWhCe(nextTkbmNoteWhCe);
     setTkbmNote(nextTkbmNote);
     setManualLocked(nextManualLocked);
     setSubmittedBy(nextOfficer);
@@ -475,6 +512,8 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
         split.tkbmCount,
         split.tkbmWhA,
         split.tkbmWhCe,
+        nextTkbmNoteWhA,
+        nextTkbmNoteWhCe,
         nextTkbmNote,
         nextManualLocked,
         nextEntries
@@ -491,6 +530,8 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
         effectiveTkbmTotal,
         tkbmWhA,
         tkbmWhCe,
+        tkbmNoteWhA,
+        tkbmNoteWhCe,
         tkbmNote,
         manualLocked,
         entries
@@ -502,6 +543,8 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
       effectiveTkbmTotal,
       tkbmWhA,
       tkbmWhCe,
+      tkbmNoteWhA,
+      tkbmNoteWhCe,
       tkbmNote,
       manualLocked,
       entries,
@@ -560,6 +603,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
       password: passwordInput,
       confirmPassword: confirmPasswordInput,
       adminPin: adminPinInput.trim(),
+      username: officerInput.trim(),
       officerName: officerInput.trim(),
     });
     setAuthBusy(false);
@@ -571,12 +615,13 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
     saveStoredAttendanceSession(res.session);
     setSession(res.session);
     setSubmittedBy(res.session.officerName);
+    setAppStatus(res.appStatus || 'testing');
     setAuthStatus((prev) => ({
       configured: true,
       hasEnvPassword: false,
       requiresAdminPin: false,
+      appStatus: res.appStatus || prev?.appStatus || 'testing',
       sheetsConnected: Boolean(res.sheetsConnected),
-      sheetsUrlPreview: prev?.sheetsUrlPreview || '',
       updatedAt: new Date().toISOString(),
     }));
     setPasswordInput('');
@@ -590,27 +635,33 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
     e.preventDefault();
     setAuthError('');
     if (!passwordInput.trim()) {
-      setAuthError('Masukkan password SPV / Leader.');
+      setAuthError('Masukkan password terlebih dahulu.');
       return;
     }
     setAuthBusy(true);
     const res = await loginAttendanceSession({
       password: passwordInput,
+      username: officerInput.trim(),
       officerName: officerInput.trim(),
     });
     setAuthBusy(false);
     if (!res.ok || !res.session) {
-      setAuthError(res.error || 'Password tidak sesuai.');
+      setAuthError(res.error || 'Username atau password tidak sesuai.');
       return;
     }
     onTaptic('success');
     saveStoredAttendanceSession(res.session);
     setSession(res.session);
     setSubmittedBy(res.session.officerName);
+    setAppStatus(res.appStatus || 'testing');
     setSheetsConnected(Boolean(res.sheetsConnected));
     setPasswordInput('');
     onUnlockChange(true);
-    onToast('Tab Absen berhasil dibuka.');
+    onToast(
+      res.session.role === 'master'
+        ? 'Login Admin Utama berhasil. Akses penuh aktif.'
+        : 'Tab Absen berhasil dibuka.'
+    );
   };
 
   const updateTkbmWhA = (val: number) => {
@@ -715,6 +766,8 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
       tkbmCount: cleanTotal,
       tkbmWhA: sendWhA,
       tkbmWhCe: sendWhCe,
+      tkbmNoteWhA: tkbmNoteWhA.trim(),
+      tkbmNoteWhCe: tkbmNoteWhCe.trim(),
       tkbmNote: tkbmNote.trim(),
       manualLocked,
       ...(unlockOverridePwd.trim() ? { unlockPassword: unlockOverridePwd } : {}),
@@ -761,6 +814,8 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
         saved.tkbmCount,
         savedSplit.tkbmWhA,
         savedSplit.tkbmWhCe,
+        saved.tkbmNoteWhA || '',
+        saved.tkbmNoteWhCe || '',
         saved.tkbmNote,
         Boolean(saved.manualLocked),
         saved.entries
@@ -769,9 +824,9 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
 
     if (res.skippedKvWrite) {
       onToast('Tidak ada perubahan baru. Data absensi sudah terbaru.');
-    } else if (saved.sheetsSyncStatus === 'synced') {
+    } else if (isMaster && saved.sheetsSyncStatus === 'synced') {
       onToast(`Absensi Rev #${saved.revision || 1} tersimpan & terkirim ke Google Sheets.`);
-    } else if (saved.sheetsSyncStatus === 'failed') {
+    } else if (isMaster && saved.sheetsSyncStatus === 'failed') {
       onToast(`Absensi tersimpan di Cloud. Sinkron Sheets gagal: ${saved.sheetsSyncError || 'cek URL'}`);
     } else {
       onToast(`Absensi shift & TKBM (Rev #${saved.revision || 1}) berhasil disimpan.`);
@@ -787,6 +842,8 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
     tkbmCount: effectiveTkbmTotal,
     tkbmWhA,
     tkbmWhCe,
+    tkbmNoteWhA: tkbmNoteWhA.trim(),
+    tkbmNoteWhCe: tkbmNoteWhCe.trim(),
     tkbmNote: tkbmNote.trim(),
     entries,
     summary,
@@ -904,6 +961,25 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
     } else {
       onToast(`Sync selesai: ${okCount} berhasil, ${failCount} gagal.${lastError ? ` ${lastError}` : ''}`);
     }
+  };
+
+  const handleDeleteRecord = async (recordKey: string) => {
+    if (!session || !isMaster || deletingKey) return;
+    setDeletingKey(recordKey);
+    const res = await deleteShiftAttendanceApi(session.token, recordKey, true);
+    setDeletingKey('');
+    setConfirmDeleteKey('');
+    if (res.unauthorized) {
+      clearSessionAndLock('Sesi Admin berakhir. Silakan login kembali.');
+      return;
+    }
+    if (!res.ok) {
+      onToast(res.error || 'Gagal menghapus data absensi.');
+      return;
+    }
+    onTaptic('success');
+    setMonthRecords((prev) => prev.filter((r) => r.recordKey !== recordKey));
+    onToast('Shift dihapus dari Cloud & 3 sheet Google Sheets.');
   };
 
   // Kelola Jadwal SPV handlers
@@ -1075,13 +1151,18 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
     onToast('Portal WH dikembalikan ke jadwal bawaan.');
   };
 
-  // Settings modal handlers
+  // Settings / Master Admin modal handlers
   const openSettingsModal = async () => {
     if (!session) return;
     onTaptic('tap');
     setSettingsOpen(true);
     setSheetsMsg('');
     setSheetsErr('');
+    setStatusMsg('');
+    setStatusErr('');
+    setClearMsg('');
+    setClearErr('');
+    setConfirmClearScope('');
     setPolicyMsg('');
     setPolicyErr('');
     setPwdMsg('');
@@ -1095,14 +1176,83 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
     }
     if (res.ok && res.config) {
       setConfigInfo(res.config);
-      setSheetsUrlDraft(res.config.sheetsWebhookUrl || '');
-      setSheetsConnected(res.config.sheetsConnected);
+      if (isMaster) {
+        setSheetsUrlDraft(res.config.sheetsWebhookUrl || '');
+        setSheetsConnected(res.config.sheetsConnected);
+      }
+      if (res.config.appStatus === 'live' || res.config.appStatus === 'testing') {
+        setAppStatus(res.config.appStatus);
+      }
       const nextPolicy = typeof res.config.autoLockHours === 'number' ? res.config.autoLockHours : 24;
       setAutoLockHours(nextPolicy);
       setPolicyHoursDraft(nextPolicy);
     } else if (res.error) {
-      setSheetsErr(res.error);
+      if (isMaster) setSheetsErr(res.error);
+      else setPwdErr(res.error);
     }
+  };
+
+  const handleSetAppStatus = async (nextStatus: AttendanceAppStatus) => {
+    if (!session || !isMaster || statusBusy) return;
+    setStatusBusy(true);
+    setStatusMsg('');
+    setStatusErr('');
+    setConfirmClearScope('');
+    const res = await setAttendanceAppStatusApi(session.token, nextStatus);
+    setStatusBusy(false);
+    if (res.unauthorized) {
+      clearSessionAndLock('Sesi Admin berakhir. Silakan login kembali.');
+      return;
+    }
+    if (!res.ok || !res.appStatus) {
+      setStatusErr(res.error || 'Gagal mengubah status aplikasi.');
+      return;
+    }
+    onTaptic('success');
+    setAppStatus(res.appStatus);
+    setConfigInfo((prev) => (prev ? { ...prev, appStatus: res.appStatus } : prev));
+    setStatusMsg(
+      res.appStatus === 'live'
+        ? 'Status diubah ke LIVE. Penghapusan massal data & sheets kini dikunci demi keamanan.'
+        : 'Status diubah ke TESTING. Fitur hapus data testing & kosongkan 3 sheet kini aktif.'
+    );
+  };
+
+  const handleClearTestingData = async (scope: 'month' | 'all') => {
+    if (!session || !isMaster || clearBusy) return;
+    setClearBusy(true);
+    setClearMsg('');
+    setClearErr('');
+    const res = await clearAttendanceTestingDataApi(session.token, {
+      scope,
+      monthKey: scope === 'month' ? monthKey : undefined,
+      clearGoogleSheets: true,
+    });
+    setClearBusy(false);
+    setConfirmClearScope('');
+    if (res.unauthorized) {
+      clearSessionAndLock('Sesi Admin berakhir. Silakan login kembali.');
+      return;
+    }
+    if (!res.ok) {
+      setClearErr(res.error || 'Gagal membersihkan data testing.');
+      return;
+    }
+    onTaptic('success');
+    setMonthRecords([]);
+    setUnlockedForEditKey('');
+    setUnlockOverridePwd('');
+    const sheetsNote =
+      res.sheetsClear?.status === 'synced'
+        ? ' 3 sheet Google Sheets ikut dibersihkan.'
+        : res.sheetsClear?.status === 'failed'
+          ? ` (Catatan: Google Sheets gagal dibersihkan: ${res.sheetsClear.error || 'cek deploy Code.gs terbaru'})`
+          : '';
+    setClearMsg(
+      scope === 'month'
+        ? `Data testing bulan ${monthKey} berhasil dihapus.${sheetsNote}`
+        : `Seluruh data testing (${res.deletedMonths || 0} arsip bulan) berhasil dihapus.${sheetsNote}`
+    );
   };
 
   const handleSaveSheetsConfig = async (rotateSecret = false) => {
@@ -1203,6 +1353,29 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
       return;
     }
     setPwdBusy(true);
+    if (isMaster) {
+      const res = await setSpvPasswordByMasterApi(session.token, {
+        newPassword: newPwdDraft,
+        confirmPassword: confPwdDraft,
+      });
+      setPwdBusy(false);
+      if (res.unauthorized) {
+        clearSessionAndLock('Sesi Admin berakhir. Silakan login kembali.');
+        return;
+      }
+      if (!res.ok) {
+        setPwdErr(res.error || 'Gagal mengatur password SPV.');
+        return;
+      }
+      onTaptic('success');
+      setNewPwdDraft('');
+      setConfPwdDraft('');
+      setConfigInfo((prev) => (prev ? { ...prev, spvConfigured: true } : prev));
+      setAuthStatus((prev) => (prev ? { ...prev, configured: true } : prev));
+      setPwdMsg('Password SPV / Leader berhasil diatur ulang. Sesi SPV lama otomatis terkunci.');
+      return;
+    }
+
     const res = await changeAttendancePasswordApi(session.token, {
       currentPassword: currPwdDraft,
       newPassword: newPwdDraft,
@@ -1239,9 +1412,12 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
     );
   }
 
-  // LOCKED VIEW (Setup or Login)
+  // LOCKED VIEW (Unified Login / Initial SPV Setup)
   if (!session) {
-    const needsSetup = authStatus !== null && !authStatus.configured;
+    const canChooseSetup = authStatus !== null && !authStatus.configured;
+    const isSetupView = canChooseSetup && authMode === 'setup';
+    const onDutyQuickLeads = loginLeadOptions.filter((opt) => opt.isOnDuty).slice(0, 4);
+
     return (
       <div className="jwh-surface-card jwh-absen-lock-card">
         <div className="jwh-absen-lock-icon" aria-hidden="true">
@@ -1253,14 +1429,14 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
         </div>
 
         <div className="jwh-absen-lock-copy">
-          <span className="jwh-overview-kicker">Khusus SPV & Leader</span>
+          <span className="jwh-overview-kicker">Khusus SPV, Leader & Admin</span>
           <h2 className="jwh-section-title">
-            {needsSetup ? 'Aktivasi Password Tab Absen' : 'Akses Absen Terkunci'}
+            {isSetupView ? 'Aktivasi Password Tab Absen' : 'Akses Absen Terkunci'}
           </h2>
           <p className="jwh-section-sub">
-            {needsSetup
-              ? 'Buat password khusus untuk membuka absensi karyawan per shift, input TKBM per area, rekap visual bulanan, dan kelola jadwal.'
-              : 'Masukkan password SPV atau Leader untuk mengisi absensi, melihat rekap bulanan, dan memperbarui jadwal WH.'}
+            {isSetupView
+              ? 'Buat password khusus SPV dan Leader untuk membuka input absensi shift, TKBM per area, rekap visual, dan kelola jadwal.'
+              : 'Masuk dengan nama petugas dan password Anda untuk mengakses absensi shift, TKBM per area, serta rekap bulanan.'}
           </p>
         </div>
 
@@ -1271,30 +1447,83 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
         ) : (
           <form
             className="jwh-absen-auth-form"
-            onSubmit={needsSetup ? handleSetupSubmit : handleLoginSubmit}
+            onSubmit={isSetupView ? handleSetupSubmit : handleLoginSubmit}
           >
+            {canChooseSetup ? (
+              <div className="jwh-auth-mode-seg" role="tablist" aria-label="Pilih mode masuk">
+                <button
+                  type="button"
+                  role="tab"
+                  className="jwh-absen-subnav-btn"
+                  aria-selected={authMode === 'login'}
+                  onClick={() => {
+                    onTaptic('tap');
+                    setAuthMode('login');
+                    setAuthError('');
+                  }}
+                >
+                  Masuk Akun
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className="jwh-absen-subnav-btn"
+                  aria-selected={authMode === 'setup'}
+                  onClick={() => {
+                    onTaptic('tap');
+                    setAuthMode('setup');
+                    setAuthError('');
+                  }}
+                >
+                  Aktivasi Awal SPV
+                </button>
+              </div>
+            ) : null}
+
             <div className="jwh-absen-field">
               <label htmlFor="jwh-absen-officer" className="jwh-absen-label">
-                Nama Petugas (opsional)
+                {isSetupView ? 'Nama Petugas (opsional)' : 'Username / Nama Petugas'}
               </label>
-              <select
+              <input
                 id="jwh-absen-officer"
+                type="text"
+                list="jwh-login-lead-list"
+                autoComplete="username"
                 className="jwh-absen-input"
                 value={officerInput}
                 onChange={(e) => setOfficerInput(e.target.value)}
-              >
-                <option value="">Pilih SPV / Leader bertugas...</option>
+                placeholder={isSetupView ? 'Nama SPV / Leader bertugas...' : 'Pilih nama atau ketik username...'}
+              />
+              <datalist id="jwh-login-lead-list">
                 {loginLeadOptions.map((opt) => (
                   <option key={opt.id} value={opt.name}>
-                    {opt.name} ({opt.position}{opt.isOnDuty ? ' · Sedang Shift' : ''})
+                    {opt.position}{opt.isOnDuty ? ' (Sedang Shift)' : ''}
                   </option>
                 ))}
-              </select>
+              </datalist>
+              {onDutyQuickLeads.length > 0 && !isSetupView ? (
+                <div className="jwh-login-chip-row" aria-label="Petugas sedang bertugas">
+                  {onDutyQuickLeads.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className="jwh-filter-pill jwh-login-lead-chip"
+                      aria-pressed={officerInput === opt.name}
+                      onClick={() => {
+                        onTaptic('tap');
+                        setOfficerInput(opt.name);
+                      }}
+                    >
+                      {opt.name}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
 
             <div className="jwh-absen-field">
               <label htmlFor="jwh-absen-password" className="jwh-absen-label">
-                {needsSetup ? 'Password Baru (min. 6 karakter)' : 'Password SPV / Leader'}
+                {isSetupView ? 'Password Baru (min. 6 karakter)' : 'Password'}
               </label>
               <div className="jwh-absen-pwd-wrap">
                 <input
@@ -1303,8 +1532,8 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                   className="jwh-absen-input"
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder={needsSetup ? 'Contoh: LincWH2027!' : 'Masukkan password...'}
-                  autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                  placeholder={isSetupView ? 'Contoh: LincWH2027!' : 'Masukkan password...'}
+                  autoComplete={isSetupView ? 'new-password' : 'current-password'}
                   required
                 />
                 <button
@@ -1317,7 +1546,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
               </div>
             </div>
 
-            {needsSetup ? (
+            {isSetupView ? (
               <>
                 <div className="jwh-absen-field">
                   <label htmlFor="jwh-absen-confirm" className="jwh-absen-label">
@@ -1368,7 +1597,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
             >
               {authBusy
                 ? 'Memverifikasi...'
-                : needsSetup
+                : isSetupView
                   ? 'Aktifkan & Buka Tab Absen'
                   : 'Buka Tab Absen'}
             </button>
@@ -1384,14 +1613,29 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
       {/* Toolbar */}
       <div className="jwh-surface-card jwh-absen-toolbar">
         <div className="jwh-absen-toolbar-meta">
-          <span className="jwh-overview-kicker">Mode SPV & Leader</span>
+          <span className="jwh-overview-kicker">
+            {isMaster ? 'Konsol Admin Utama' : 'Ruang Kerja SPV & Leader'}
+          </span>
           <div className="jwh-absen-toolbar-badges">
-            <span className="badge badge-emerald">
-              {session.officerName ? `Petugas: ${session.officerName}` : 'Sesi Terbuka'}
+            <span className={`badge ${isMaster ? 'badge-cobalt' : 'badge-emerald'}`}>
+              {isMaster
+                ? `Admin Utama: ${session.officerName || 'Gilarwdy'}`
+                : session.officerName
+                  ? `Petugas: ${session.officerName}`
+                  : 'Sesi Aktif'}
             </span>
-            <span className={`badge ${sheetsConnected ? 'badge-cobalt' : 'badge-neutral'}`}>
-              {sheetsConnected ? 'Google Sheets Terhubung' : 'Cloud KV (Sheets Siap Disambung)'}
-            </span>
+            {isMaster ? (
+              <span className={`badge ${appStatus === 'live' ? 'badge-emerald' : 'badge-amber'}`}>
+                {appStatus === 'live' ? 'Status: LIVE' : 'Status: TESTING'}
+              </span>
+            ) : appStatus === 'testing' ? (
+              <span className="badge badge-amber">Mode Testing</span>
+            ) : null}
+            {isMaster ? (
+              <span className={`badge ${sheetsConnected ? 'badge-cobalt' : 'badge-neutral'}`}>
+                {sheetsConnected ? '3 Sheets Terhubung' : 'Sheets Belum Disambung'}
+              </span>
+            ) : null}
             {autoLockHours > 0 ? (
               <span className="badge badge-neutral">Kunci Otomatis {autoLockHours}j</span>
             ) : null}
@@ -1401,9 +1645,15 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
           </div>
         </div>
         <div className="jwh-head-actions">
-          <button type="button" className="dh-btn jwh-compact-btn" onClick={() => void openSettingsModal()}>
-            Pengaturan & Sheets
-          </button>
+          {isMaster ? (
+            <button type="button" className="dh-btn jwh-compact-btn" onClick={() => void openSettingsModal()}>
+              Konsol Admin & Sheets
+            </button>
+          ) : !authStatus?.hasEnvPassword ? (
+            <button type="button" className="dh-btn jwh-compact-btn" onClick={() => void openSettingsModal()}>
+              Password
+            </button>
+          ) : null}
           <button
             type="button"
             className="dh-btn jwh-compact-btn"
@@ -1539,13 +1789,17 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                         {lockInfo.reason === 'manual' ? 'Terkunci Final' : 'Terkunci Otomatis'}
                       </span>
                     ) : null}
-                    <span className={`badge ${savedRecord.sheetsSyncStatus === 'synced' ? 'badge-emerald' : savedRecord.sheetsSyncStatus === 'failed' ? 'badge-danger' : 'badge-cobalt'}`}>
-                      {savedRecord.sheetsSyncStatus === 'synced'
-                        ? 'Tersimpan & Sync Sheets'
-                        : savedRecord.sheetsSyncStatus === 'failed'
-                          ? 'Tersimpan (Sheets Gagal)'
-                          : 'Tersimpan di Cloud'}
-                    </span>
+                    {isMaster ? (
+                      <span className={`badge ${savedRecord.sheetsSyncStatus === 'synced' ? 'badge-emerald' : savedRecord.sheetsSyncStatus === 'failed' ? 'badge-danger' : 'badge-cobalt'}`}>
+                        {savedRecord.sheetsSyncStatus === 'synced'
+                          ? 'Tersimpan & Sync Sheets'
+                          : savedRecord.sheetsSyncStatus === 'failed'
+                            ? 'Tersimpan (Sheets Gagal)'
+                            : 'Tersimpan di Cloud'}
+                      </span>
+                    ) : (
+                      <span className="badge badge-emerald">Tersimpan</span>
+                    )}
                   </>
                 ) : (
                   <span className="badge badge-neutral">Belum Disimpan</span>
@@ -1556,56 +1810,62 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
 
           {/* Auto-Lock / Final Lock Banner */}
           {lockInfo.locked ? (
-            <div className={`jwh-surface-card jwh-absen-lock-banner ${isFormLocked ? 'is-locked' : 'is-unlocked'}`}>
+            <div className={`jwh-surface-card jwh-absen-lock-banner ${isMaster || !isFormLocked ? 'is-unlocked' : 'is-locked'}`}>
               <div className="jwh-absen-lock-banner-copy">
                 <strong>
-                  {isFormLocked
-                    ? lockInfo.reason === 'manual'
-                      ? 'Absensi Shift Dikunci Final'
-                      : 'Absensi Shift Terkunci Otomatis'
-                    : 'Mode Edit Sementara Terbuka'}
+                  {isMaster
+                    ? 'Akses Penuh Admin Utama'
+                    : isFormLocked
+                      ? lockInfo.reason === 'manual'
+                        ? 'Absensi Shift Dikunci Final'
+                        : 'Absensi Shift Terkunci Otomatis'
+                      : 'Mode Edit Sementara Terbuka'}
                 </strong>
                 <span className="jwh-section-sub">
-                  {isFormLocked
-                    ? `${
-                        lockInfo.reason === 'manual'
-                          ? 'Shift ini telah dikunci final oleh petugas.'
-                          : `Shift ini terkunci otomatis karena sudah melewati batas ${autoLockHours} jam sejak input awal.`
-                      } Terakhir diubah oleh ${savedRecord?.updatedBy || savedRecord?.submittedBy || '-'}.`
-                    : 'Perubahan yang Anda simpan pada shift ini akan diverifikasi password dan dicatat sebagai Edit Terkunci pada Log Audit.'}
+                  {isMaster
+                    ? `Shift ini berstatus Terkunci bagi SPV / Leader, namun Anda dapat langsung mengedit atau mengubah status Kunci Final. Terakhir diubah oleh ${savedRecord?.updatedBy || savedRecord?.submittedBy || '-'}.`
+                    : isFormLocked
+                      ? `${
+                          lockInfo.reason === 'manual'
+                            ? 'Shift ini telah dikunci final oleh petugas.'
+                            : `Shift ini terkunci otomatis karena sudah melewati batas ${autoLockHours} jam sejak input awal.`
+                        } Terakhir diubah oleh ${savedRecord?.updatedBy || savedRecord?.submittedBy || '-'}.`
+                      : 'Perubahan yang Anda simpan pada shift ini akan diverifikasi password dan dicatat sebagai Edit Terkunci pada Log Audit.'}
                 </span>
               </div>
 
-              <div className="jwh-absen-lock-actions">
-                {isFormLocked ? (
-                  <button
-                    type="button"
-                    className="dh-btn dh-btn-primary jwh-compact-btn"
-                    onClick={() => {
-                      onTaptic('tap');
-                      setShowUnlockPrompt((prev) => !prev);
-                      setUnlockErr('');
-                    }}
-                  >
-                    {showUnlockPrompt ? 'Tutup Form Kunci' : 'Buka Kunci Edit'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="dh-btn jwh-compact-btn"
-                    onClick={() => {
-                      onTaptic('tap');
-                      setUnlockedForEditKey('');
-                      setUnlockOverridePwd('');
-                      setUnlockErr('');
-                    }}
-                  >
-                    Batal Buka Kunci
-                  </button>
-                )}
-              </div>
+              {!isMaster ? (
+                <div className="jwh-absen-lock-actions">
+                  {isFormLocked ? (
+                    <button
+                      type="button"
+                      className="dh-btn dh-btn-primary jwh-compact-btn"
+                      onClick={() => {
+                        onTaptic('tap');
+                        setShowUnlockPrompt((prev) => !prev);
+                        setUnlockErr('');
+                      }}
+                    >
+                      {showUnlockPrompt ? 'Tutup Form Kunci' : 'Buka Kunci Edit'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="dh-btn jwh-compact-btn"
+                      onClick={() => {
+                        onTaptic('tap');
+                        setUnlockedForEditKey('');
+                        setUnlockOverridePwd('');
+                        setUnlockErr('');
+                      }}
+                    >
+                      Batal Buka Kunci
+                    </button>
+                  )}
+                </div>
+              ) : null}
 
-              {isFormLocked && showUnlockPrompt ? (
+              {!isMaster && isFormLocked && showUnlockPrompt ? (
                 <form className="jwh-absen-unlock-form" onSubmit={handleConfirmUnlockOverride}>
                   <input
                     type="password"
@@ -1665,7 +1925,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                   Absen TKBM per Area ({getAttendanceShiftShortLabel(attShift)})
                 </h3>
                 <p className="jwh-section-sub">
-                  Isi jumlah orang TKBM untuk WH-A dan WH-CE secara terpisah. Total dihitung otomatis.
+                  Isi jumlah orang dan catatan TKBM untuk masing-masing area gudang. Total dihitung otomatis.
                 </p>
               </div>
               <span className="badge badge-cobalt jwh-absen-tkbm-total-badge">
@@ -1725,6 +1985,16 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                     +
                   </button>
                 </div>
+                <input
+                  type="text"
+                  className="jwh-absen-input jwh-absen-tkbm-note-input"
+                  disabled={isFormLocked}
+                  aria-label="Catatan TKBM WH-A"
+                  value={tkbmNoteWhA}
+                  onChange={(e) => setTkbmNoteWhA(e.target.value)}
+                  placeholder="Catatan WH-A (opsional)..."
+                  maxLength={140}
+                />
               </div>
 
               <div className="jwh-absen-tkbm-area-box is-whce">
@@ -1772,6 +2042,16 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                     +
                   </button>
                 </div>
+                <input
+                  type="text"
+                  className="jwh-absen-input jwh-absen-tkbm-note-input"
+                  disabled={isFormLocked}
+                  aria-label="Catatan TKBM WH-CE"
+                  value={tkbmNoteWhCe}
+                  onChange={(e) => setTkbmNoteWhCe(e.target.value)}
+                  placeholder="Catatan WH-CE (opsional)..."
+                  maxLength={140}
+                />
               </div>
             </div>
 
@@ -1779,9 +2059,10 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
               type="text"
               className="jwh-absen-input"
               disabled={isFormLocked}
+              aria-label="Catatan TKBM Semua WH"
               value={tkbmNote}
               onChange={(e) => setTkbmNote(e.target.value)}
-              placeholder="Catatan TKBM (opsional, misal: bongkar 2 kontainer, lembur 2 jam)..."
+              placeholder="Catatan Umum / Semua WH (opsional)..."
               maxLength={160}
             />
           </div>
@@ -1974,19 +2255,28 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
               </div>
             )}
 
-            {/* Final Lock Toggle */}
-            <label className="jwh-absen-final-lock-toggle">
-              <input
-                type="checkbox"
-                checked={manualLocked}
-                disabled={isFormLocked}
-                onChange={(e) => {
-                  onTaptic('toggle');
-                  setManualLocked(e.target.checked);
-                }}
-              />
-              <span>
-                Kunci Final Shift Ini setelah disimpan (butuh password SPV / Leader untuk revisi berikutnya)
+            {/* Final Lock Toggle (iOS Switch, default checked on new drafts) */}
+            <label className="jwh-ios-switch-row">
+              <div className="jwh-ios-switch-copy">
+                <strong className="jwh-ios-switch-title">Otomatis Kunci Final Shift & Data</strong>
+                <span className="jwh-section-sub">
+                  Aktif otomatis saat disimpan. Hilangkan centang bila absensi masih sementara.
+                </span>
+              </div>
+              <span className="jwh-ios-switch">
+                <input
+                  type="checkbox"
+                  className="jwh-ios-switch-input"
+                  checked={manualLocked}
+                  disabled={isFormLocked}
+                  onChange={(e) => {
+                    onTaptic('toggle');
+                    setManualLocked(e.target.checked);
+                  }}
+                />
+                <span className="jwh-ios-switch-track" aria-hidden="true">
+                  <span className="jwh-ios-switch-thumb" />
+                </span>
               </span>
             </label>
 
@@ -2064,7 +2354,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
               </div>
               {sortedMonthRecords.length > 0 ? (
                 <div className="jwh-head-actions">
-                  {sheetsConnected ? (
+                  {isMaster && sheetsConnected ? (
                     <button
                       type="button"
                       className="dh-btn jwh-compact-btn"
@@ -2101,6 +2391,9 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                     recSplit.tkbmWhA > 0 || recSplit.tkbmWhCe > 0
                       ? ` (A:${recSplit.tkbmWhA} CE:${recSplit.tkbmWhCe})`
                       : '';
+                  const combinedNote = formatCombinedTkbmNote(rec);
+                  const isConfirmingDel = confirmDeleteKey === rec.recordKey;
+                  const isDeletingRow = deletingKey === rec.recordKey;
                   return (
                     <div key={rec.recordKey} className="jwh-absen-history-row">
                       <div className="jwh-absen-history-meta">
@@ -2118,33 +2411,76 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                         <span className="jwh-person-meta">
                           Hadir {rec.summary.H}/{rec.summary.total} · TKBM {rec.tkbmCount} org{splitText} · {rec.updatedBy || rec.submittedBy || '-'}
                         </span>
+                        {combinedNote ? (
+                          <span className="jwh-person-meta jwh-absen-history-note">
+                            Catatan TKBM: {combinedNote}
+                          </span>
+                        ) : null}
                       </div>
                       <div className="jwh-head-actions">
-                        <span
-                          className={`badge ${
-                            rec.sheetsSyncStatus === 'synced'
-                              ? 'badge-emerald'
-                              : rec.sheetsSyncStatus === 'failed'
-                                ? 'badge-danger'
-                                : 'badge-neutral'
-                          }`}
-                        >
-                          {rec.sheetsSyncStatus === 'synced'
-                            ? 'Synced'
-                            : rec.sheetsSyncStatus === 'failed'
-                              ? 'Gagal Sync'
-                              : 'Cloud'}
-                        </span>
-                        {sheetsConnected && rec.sheetsSyncStatus !== 'synced' ? (
-                          <button
-                            type="button"
-                            className="dh-btn jwh-compact-btn"
-                            disabled={resyncingKey === rec.recordKey}
-                            onClick={() => void handleResyncRecord(rec.recordKey)}
-                          >
-                            {resyncingKey === rec.recordKey ? 'Sync...' : 'Sync Sheets'}
-                          </button>
-                        ) : null}
+                        {isMaster ? (
+                          <>
+                            <span
+                              className={`badge ${
+                                rec.sheetsSyncStatus === 'synced'
+                                  ? 'badge-emerald'
+                                  : rec.sheetsSyncStatus === 'failed'
+                                    ? 'badge-danger'
+                                    : 'badge-neutral'
+                              }`}
+                            >
+                              {rec.sheetsSyncStatus === 'synced'
+                                ? 'Synced'
+                                : rec.sheetsSyncStatus === 'failed'
+                                  ? 'Gagal Sync'
+                                  : 'Cloud'}
+                            </span>
+                            {sheetsConnected && rec.sheetsSyncStatus !== 'synced' ? (
+                              <button
+                                type="button"
+                                className="dh-btn jwh-compact-btn"
+                                disabled={resyncingKey === rec.recordKey}
+                                onClick={() => void handleResyncRecord(rec.recordKey)}
+                              >
+                                {resyncingKey === rec.recordKey ? 'Sync...' : 'Sync Sheets'}
+                              </button>
+                            ) : null}
+                            {isConfirmingDel ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="dh-btn jwh-compact-btn jwh-danger-btn"
+                                  disabled={isDeletingRow}
+                                  onClick={() => void handleDeleteRecord(rec.recordKey)}
+                                >
+                                  {isDeletingRow ? 'Menghapus...' : 'Yakin Hapus?'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="dh-btn jwh-compact-btn"
+                                  disabled={isDeletingRow}
+                                  onClick={() => setConfirmDeleteKey('')}
+                                >
+                                  Batal
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="dh-btn jwh-compact-btn jwh-danger-btn"
+                                disabled={isDeletingRow}
+                                onClick={() => {
+                                  onTaptic('tap');
+                                  setConfirmDeleteKey(rec.recordKey);
+                                }}
+                              >
+                                Hapus
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <span className="badge badge-emerald">Tersimpan</span>
+                        )}
                         <button
                           type="button"
                           className="dh-btn jwh-compact-btn"
@@ -2935,21 +3271,176 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
         </>
       ) : null}
 
-      {/* Settings & Google Sheets Bridge Dialog */}
+      {/* Settings / Master Admin Console Dialog */}
       <NativeDialog
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        title="Pengaturan Absen & Google Sheets"
-        subtitle="Hubungkan spreadsheet otomatis, atur kunci otomatis, dan kelola password SPV / Leader."
+        title={isMaster ? 'Konsol Admin Utama & Google Sheets' : 'Password SPV & Leader'}
+        subtitle={
+          isMaster
+            ? 'Kelola status Testing / Live, pembersihan 3 sheet Google Sheets, webhook Apps Script, dan akses SPV.'
+            : 'Perbarui password akses ruang kerja SPV dan Leader.'
+        }
       >
         <div className="jwh-absen-settings-stack">
           {configLoading ? (
             <p className="jwh-section-sub">Memuat konfigurasi...</p>
+          ) : !isMaster ? (
+            <div className="jwh-absen-settings-box">
+              <strong className="jwh-absen-card-title">Ganti Password SPV & Leader</strong>
+              {configInfo?.hasEnvPassword ? (
+                <p className="jwh-section-sub">
+                  Password saat ini dikelola lewat konfigurasi server. Hubungi Admin Utama bila membutuhkan perubahan.
+                </p>
+              ) : (
+                <form className="jwh-absen-auth-form" onSubmit={handleChangePassword}>
+                  <input
+                    type="password"
+                    className="jwh-absen-input"
+                    value={currPwdDraft}
+                    onChange={(e) => setCurrPwdDraft(e.target.value)}
+                    placeholder="Password saat ini..."
+                    required
+                  />
+                  <input
+                    type="password"
+                    className="jwh-absen-input"
+                    value={newPwdDraft}
+                    onChange={(e) => setNewPwdDraft(e.target.value)}
+                    placeholder="Password baru (min. 6 karakter)..."
+                    required
+                  />
+                  <input
+                    type="password"
+                    className="jwh-absen-input"
+                    value={confPwdDraft}
+                    onChange={(e) => setConfPwdDraft(e.target.value)}
+                    placeholder="Ulangi password baru..."
+                    required
+                  />
+                  {pwdErr ? <div className="jwh-absen-error">{pwdErr}</div> : null}
+                  {pwdMsg ? <div className="jwh-absen-ok">{pwdMsg}</div> : null}
+                  <button
+                    type="submit"
+                    className="dh-btn dh-btn-primary jwh-compact-btn"
+                    disabled={pwdBusy}
+                  >
+                    {pwdBusy ? 'Memperbarui...' : 'Perbarui Password'}
+                  </button>
+                </form>
+              )}
+            </div>
           ) : (
             <>
+              {/* 1. Status Aplikasi (Testing vs Live) & Reset Sheets Testing */}
               <div className="jwh-absen-settings-box">
                 <div className="jwh-section-head">
-                  <strong className="jwh-absen-card-title">Koneksi Google Spreadsheets</strong>
+                  <strong className="jwh-absen-card-title">Status Aplikasi (Testing vs Live)</strong>
+                  <span className={`badge ${appStatus === 'live' ? 'badge-emerald' : 'badge-amber'}`}>
+                    {appStatus === 'live' ? 'LIVE' : 'TESTING'}
+                  </span>
+                </div>
+                <p className="jwh-section-sub">
+                  Selama mode <strong>TESTING</strong>, Anda dapat menghapus data uji coba sekaligus mengosongkan 3 tab Google Sheets. Ubah ke <strong>LIVE</strong> saat siap dipakai resmi agar penghapusan massal otomatis terkunci.
+                </p>
+
+                <div className="jwh-master-status-grid" role="group" aria-label="Pilih status aplikasi">
+                  <button
+                    type="button"
+                    className={`jwh-filter-pill jwh-master-status-btn ${appStatus === 'testing' ? 'is-testing' : ''}`}
+                    aria-pressed={appStatus === 'testing'}
+                    disabled={statusBusy || appStatus === 'testing'}
+                    onClick={() => void handleSetAppStatus('testing')}
+                  >
+                    Mode Testing
+                  </button>
+                  <button
+                    type="button"
+                    className={`jwh-filter-pill jwh-master-status-btn ${appStatus === 'live' ? 'is-live' : ''}`}
+                    aria-pressed={appStatus === 'live'}
+                    disabled={statusBusy || appStatus === 'live'}
+                    onClick={() => void handleSetAppStatus('live')}
+                  >
+                    Mode Live
+                  </button>
+                </div>
+
+                {statusErr ? <div className="jwh-absen-error">{statusErr}</div> : null}
+                {statusMsg ? <div className="jwh-absen-ok">{statusMsg}</div> : null}
+
+                {appStatus === 'testing' ? (
+                  <div className="jwh-master-wipe-box">
+                    <span className="jwh-absen-label">Pembersihan Data Testing & Google Sheets</span>
+                    {confirmClearScope ? (
+                      <div className="jwh-sched-reset-confirm">
+                        <span className="jwh-section-sub">
+                          {confirmClearScope === 'month'
+                            ? `Yakin hapus seluruh absensi bulan ${monthKey} dari Cloud dan 3 sheet Google Sheets?`
+                            : 'Yakin hapus SEMUA data testing di seluruh bulan dan kosongkan 3 tab Google Sheets (header & layout tetap rapi)?'}
+                        </span>
+                        <div className="jwh-head-actions">
+                          <button
+                            type="button"
+                            className="dh-btn jwh-compact-btn jwh-danger-btn"
+                            disabled={clearBusy}
+                            onClick={() => void handleClearTestingData(confirmClearScope)}
+                          >
+                            {clearBusy ? 'Membersihkan...' : 'Ya, Hapus Sekarang'}
+                          </button>
+                          <button
+                            type="button"
+                            className="dh-btn jwh-compact-btn"
+                            disabled={clearBusy}
+                            onClick={() => setConfirmClearScope('')}
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="jwh-head-actions">
+                        <button
+                          type="button"
+                          className="dh-btn jwh-compact-btn jwh-danger-btn"
+                          disabled={clearBusy}
+                          onClick={() => {
+                            onTaptic('tap');
+                            setConfirmClearScope('month');
+                            setClearErr('');
+                            setClearMsg('');
+                          }}
+                        >
+                          Bersihkan Bulan Ini ({monthKey}) & Sheets
+                        </button>
+                        <button
+                          type="button"
+                          className="dh-btn jwh-compact-btn jwh-danger-btn"
+                          disabled={clearBusy}
+                          onClick={() => {
+                            onTaptic('tap');
+                            setConfirmClearScope('all');
+                            setClearErr('');
+                            setClearMsg('');
+                          }}
+                        >
+                          Hapus Semua Data Testing & Kosongkan 3 Sheet
+                        </button>
+                      </div>
+                    )}
+                    {clearErr ? <div className="jwh-absen-error">{clearErr}</div> : null}
+                    {clearMsg ? <div className="jwh-absen-ok">{clearMsg}</div> : null}
+                  </div>
+                ) : (
+                  <div className="jwh-absen-ok">
+                    Proteksi aktif: aplikasi berstatus LIVE sehingga penghapusan massal data & Google Sheets dikunci. Anda tetap dapat menghapus shift tertentu per baris bila perlu.
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Koneksi Google Spreadsheets (3 Sheet Rapih) */}
+              <div className="jwh-absen-settings-box">
+                <div className="jwh-section-head">
+                  <strong className="jwh-absen-card-title">Koneksi Google Spreadsheets (3 Sheet Rapih)</strong>
                   <span className={`badge ${configInfo?.sheetsConnected ? 'badge-emerald' : 'badge-neutral'}`}>
                     {configInfo?.sheetsConnected ? 'Terhubung' : 'Belum Terhubung'}
                   </span>
@@ -3044,10 +3535,10 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                 {showScriptGuide ? (
                   <div className="jwh-absen-guide-box">
                     <ol className="jwh-absen-guide-steps">
-                      <li>Script ini otomatis membuat & merapikan 3 tab: <strong>Absen_Karyawan</strong>, <strong>Absen_TKBM</strong>, dan <strong>Rekap Absensi</strong> (tab lama Rekap_TKBM otomatis dimigrasikan & dibersihkan).</li>
+                      <li>Script ini otomatis merapikan 3 tab: <strong>Absen_Karyawan</strong>, <strong>Absen_TKBM</strong>, dan <strong>Rekap Absensi</strong>, serta mendukung perintah <strong>Hapus Shift</strong> dan <strong>Bersihkan Data Testing</strong> langsung dari Konsol Admin Utama.</li>
                       <li>Buka Google Sheets -&gt; Ekstensi -&gt; Apps Script, hapus kode lama, lalu tempel Script Code.gs terbaru di bawah dan klik Simpan.</li>
                       <li><strong>Jika deploy baru:</strong> Deploy -&gt; New deployment -&gt; Web app -&gt; Execute as: Me -&gt; Who has access: Anyone. <strong>Jika update script lama:</strong> Deploy -&gt; Manage deployments (Kelola deployment) -&gt; ikon pensil (Edit) -&gt; Version: New version (Versi baru) -&gt; Deploy.</li>
-                      <li>Salin URL Web App (.../exec) lalu klik Simpan &amp; Tes Koneksi. Setelah itu klik <strong>Sync Semua Shift Bulan Ini</strong> di tab Input Absen agar seluruh data tersusun rapi.</li>
+                      <li>Salin URL Web App (.../exec) lalu klik Simpan &amp; Tes Koneksi. Setelah itu klik <strong>Sync Semua Shift Bulan Ini</strong> di tab Input Absen bila ada riwayat sebelumnya.</li>
                     </ol>
                     <pre className="jwh-absen-code-box">{appsScriptCode}</pre>
                     <button
@@ -3068,7 +3559,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                 ) : null}
               </div>
 
-              {/* Auto-Lock Policy Settings */}
+              {/* 3. Kebijakan Kunci Otomatis */}
               <div className="jwh-absen-settings-box">
                 <div className="jwh-section-head">
                   <strong className="jwh-absen-card-title">Kebijakan Kunci Otomatis Absensi</strong>
@@ -3077,7 +3568,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                   </span>
                 </div>
                 <p className="jwh-section-sub">
-                  Absensi yang melewati batas waktu otomatis terkunci agar riwayat aman. Revisi terlambat tetap bisa dilakukan dengan password SPV / Leader.
+                  Absensi yang melewati batas waktu otomatis terkunci bagi SPV / Leader. Admin Utama tetap dapat langsung mengedit kapan saja.
                 </p>
                 <div className="jwh-absen-field">
                   <label htmlFor="jwh-policy-hours" className="jwh-absen-label">
@@ -3110,28 +3601,26 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                 </div>
               </div>
 
+              {/* 4. Atur / Reset Password SPV & Leader (Tanpa password lama) */}
               <div className="jwh-absen-settings-box">
-                <strong className="jwh-absen-card-title">Ganti Password SPV & Leader</strong>
+                <div className="jwh-section-head">
+                  <strong className="jwh-absen-card-title">Atur / Reset Password SPV & Leader</strong>
+                  <span className={`badge ${configInfo?.spvConfigured ? 'badge-emerald' : 'badge-amber'}`}>
+                    {configInfo?.spvConfigured ? 'Aktif' : 'Belum Diatur'}
+                  </span>
+                </div>
                 {configInfo?.hasEnvPassword ? (
                   <p className="jwh-section-sub">
-                    Password saat ini dikelola lewat environment variable WH_ABSEN_PASSWORD di Cloudflare Worker.
+                    Password SPV saat ini dikelola lewat environment variable WH_ABSEN_PASSWORD di Cloudflare Worker.
                   </p>
                 ) : (
                   <form className="jwh-absen-auth-form" onSubmit={handleChangePassword}>
                     <input
                       type="password"
                       className="jwh-absen-input"
-                      value={currPwdDraft}
-                      onChange={(e) => setCurrPwdDraft(e.target.value)}
-                      placeholder="Password saat ini..."
-                      required
-                    />
-                    <input
-                      type="password"
-                      className="jwh-absen-input"
                       value={newPwdDraft}
                       onChange={(e) => setNewPwdDraft(e.target.value)}
-                      placeholder="Password baru (min. 6 karakter)..."
+                      placeholder="Password SPV baru (min. 6 karakter)..."
                       required
                     />
                     <input
@@ -3139,7 +3628,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                       className="jwh-absen-input"
                       value={confPwdDraft}
                       onChange={(e) => setConfPwdDraft(e.target.value)}
-                      placeholder="Ulangi password baru..."
+                      placeholder="Ulangi password SPV baru..."
                       required
                     />
                     {pwdErr ? <div className="jwh-absen-error">{pwdErr}</div> : null}
@@ -3149,7 +3638,7 @@ export const WarehouseAttendancePanel: React.FC<WarehouseAttendancePanelProps> =
                       className="dh-btn dh-btn-primary jwh-compact-btn"
                       disabled={pwdBusy}
                     >
-                      {pwdBusy ? 'Memperbarui...' : 'Perbarui Password'}
+                      {pwdBusy ? 'Menyimpan...' : 'Simpan Password SPV'}
                     </button>
                   </form>
                 )}

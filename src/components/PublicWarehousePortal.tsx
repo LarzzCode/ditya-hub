@@ -52,9 +52,6 @@ interface ViewTransitionDoc {
   startViewTransition?: (cb: () => void) => { finished?: Promise<unknown> };
 }
 
-const CREATOR_NAME = 'Gilar Wahiditya Eka Putra';
-const CREATOR_PORTFOLIO_URL = 'https://portogilar.vercel.app/';
-
 function getTabOrder(tab: PortalTab): number {
   if (tab === 'daftar') return 0;
   if (tab === 'matriks') return 1;
@@ -1351,46 +1348,6 @@ export const PublicWarehousePortal: React.FC = () => {
           />
         </section>
       ) : null}
-
-      {/* Universal Creator Footer */}
-      <footer
-        className="jwh-footer-bar jwh-hero-enter"
-        style={{ '--enter-idx': 3 } as React.CSSProperties}
-      >
-        <div className="jwh-footer-meta">
-          <div className="jwh-footer-sig">Portal Jadwal WH · Linc Group</div>
-          <div className="jwh-footer-note">
-            Jadwal universal untuk seluruh personel WH-A, WH-CE, SPV, dan Leader.
-          </div>
-          <div className="jwh-footer-creator">
-            Dibuat oleh <strong>{CREATOR_NAME}</strong>
-          </div>
-        </div>
-        <a
-          href={CREATOR_PORTFOLIO_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="jwh-porto-link"
-        >
-          <span>Portofolio · portogilar.vercel.app</span>
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 20 20"
-            fill="none"
-            className="jwh-porto-arrow"
-            aria-hidden="true"
-          >
-            <path
-              d="M6 14L14 6M14 6H7.5M14 6V12.5"
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </a>
-      </footer>
 
       {/* Public Person Detail Dialog */}
       <NativeDialog
