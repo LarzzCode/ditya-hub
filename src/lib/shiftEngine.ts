@@ -121,25 +121,14 @@ export function getJakartaNow(now: Date = new Date()): {
   timeLabel: string;
   minuteOfDay: number;
 } {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Jakarta',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(now);
-
-  const map: Record<string, string> = {};
-  for (const part of parts) {
-    if (part.type !== 'literal') map[part.type] = part.value;
-  }
-
-  const hour = Number(map.hour || 0);
-  const minute = Number(map.minute || 0);
+  const wib = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const year = String(wib.getUTCFullYear()).padStart(4, '0');
+  const month = String(wib.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(wib.getUTCDate()).padStart(2, '0');
+  const hour = wib.getUTCHours();
+  const minute = wib.getUTCMinutes();
   return {
-    isoDate: `${map.year}-${map.month}-${map.day}`,
+    isoDate: `${year}-${month}-${day}`,
     timeLabel: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} WIB`,
     minuteOfDay: hour * 60 + minute,
   };

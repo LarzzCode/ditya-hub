@@ -134,7 +134,10 @@ export const ProductivityGravityArena: React.FC<ProductivityGravityArenaProps> =
     if (!ctx) return;
 
     const { width, height } = sizeRef.current;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const isLite =
+      typeof document !== 'undefined' &&
+      document.documentElement?.getAttribute('data-perf') === 'lite';
+    const dpr = isLite ? 1 : Math.min(2, window.devicePixelRatio || 1);
     const targetW = Math.round(width * dpr);
     const targetH = Math.round(height * dpr);
     if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -327,6 +330,8 @@ export const ProductivityGravityArena: React.FC<ProductivityGravityArenaProps> =
     };
   }, [drawFrame]);
 
+  const wakeLoopRef = useRef<(() => void) | null>(null);
+
   // Reconcile bodies whenever habits or completion states change.
   useEffect(() => {
     const { width, height } = sizeRef.current;
@@ -342,41 +347,80 @@ export const ProductivityGravityArena: React.FC<ProductivityGravityArenaProps> =
       );
     }
     drawFrame();
+    wakeLoopRef.current?.();
   }, [doneSet, drawFrame, habits]);
 
-  // 60fps physics loop (respects prefers-reduced-motion: reduce).
+  // 60fps physics loop (respects prefers-reduced-motion: reduce; auto-sleeps in lite mode).
   useEffect(() => {
     const reduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (reduced) {
       drawFrame();
+      wakeLoopRef.current = null;
       return;
     }
 
     let rafId = 0;
     let lastTs = performance.now();
+    let frameCount = 0;
+    let running = false;
 
     const tick = (now: number) => {
       const dt = Math.min(0.032, Math.max(0.004, (now - lastTs) / 1000));
       lastTs = now;
+      frameCount += 1;
       const { width, height } = sizeRef.current;
       stepGravityWorld(bodiesRef.current, gravityRef.current, width, height, dt);
       if (particlesRef.current.length > 0) {
         particlesRef.current = stepGravityParticles(particlesRef.current, dt);
       }
       drawFrame();
+
+      const isLite =
+        typeof document !== 'undefined' &&
+        document.documentElement?.getAttribute('data-perf') === 'lite';
+      if (isLite && frameCount >= 45 && !dragRef.current && particlesRef.current.length === 0) {
+        let maxSpeed = 0;
+        for (const b of bodiesRef.current) {
+          const sp = Math.hypot(b.vx, b.vy);
+          if (sp > maxSpeed) maxSpeed = sp;
+        }
+        if (maxSpeed < 6) {
+          running = false;
+          rafId = 0;
+          return;
+        }
+      }
+
       rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
+    const wake = () => {
+      frameCount = 0;
+      if (running) return;
+      running = true;
+      lastTs = performance.now();
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    wakeLoopRef.current = wake;
+    wake();
+    return () => {
+      running = false;
+      wakeLoopRef.current = null;
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, [drawFrame]);
 
-  // Mobile gyroscope gravity listener.
+  // Mobile gyroscope gravity listener (disabled in lite mode to save CPU/GPU).
   useEffect(() => {
+    const isLite =
+      typeof document !== 'undefined' &&
+      document.documentElement?.getAttribute('data-perf') === 'lite';
     if (
       typeof window === 'undefined' ||
+      isLite ||
       gyroState === 'needs_permission' ||
       gyroState === 'unsupported'
     ) {
@@ -433,6 +477,7 @@ export const ProductivityGravityArena: React.FC<ProductivityGravityArenaProps> =
       ...spawnCompletionParticles(width / 2, height * 0.45, '#60A5FA', 10),
     ];
     drawFrame();
+    wakeLoopRef.current?.();
   };
 
   const getLocalPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -448,6 +493,7 @@ export const ProductivityGravityArena: React.FC<ProductivityGravityArenaProps> =
       ...particlesRef.current,
       ...spawnCompletionParticles(body.x, body.y, willComplete ? '#10B981' : '#60A5FA', 14),
     ];
+    wakeLoopRef.current?.();
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -477,6 +523,7 @@ export const ProductivityGravityArena: React.FC<ProductivityGravityArenaProps> =
     };
     hoverDoneZoneRef.current = !hit.done && isPointInDoneZone(y, sizeRef.current.height);
     onTapticRef.current?.('tap');
+    wakeLoopRef.current?.();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {

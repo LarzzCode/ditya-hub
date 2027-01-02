@@ -1,6 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { triggerTelegramBriefing } from '../lib/ecosystemData';
 import type { TapticKind, TapticMode } from '../lib/tapticEngine';
+import {
+  getKeepAwakeMode,
+  getNativeDeviceModel,
+  getNativeServiceStatus,
+  isBatteryOptimizationIgnored,
+  isEmbeddedDashboardApk,
+  requestIgnoreBatteryOptimizations,
+  setKeepAwakeMode,
+  triggerNativeApkUpdateCheck,
+  type EffectivePerfMode,
+  type KeepAwakeMode,
+} from '../lib/deviceProfileEngine';
 
 interface ControlCenterDrawerProps {
   open: boolean;
@@ -25,6 +37,8 @@ interface ControlCenterDrawerProps {
   shiftHours: string;
   weatherSummary: string;
   onTriggerTaptic: (kind: TapticKind) => void;
+  perfMode?: EffectivePerfMode;
+  onChangePerfMode?: (mode: EffectivePerfMode) => void;
 }
 
 export const ControlCenterDrawer: React.FC<ControlCenterDrawerProps> = ({
@@ -50,15 +64,26 @@ export const ControlCenterDrawer: React.FC<ControlCenterDrawerProps> = ({
   shiftHours,
   weatherSummary,
   onTriggerTaptic,
+  perfMode = 'full',
+  onChangePerfMode,
 }) => {
   const [tgBusy, setTgBusy] = useState<'finance_recap' | 'weekly_wrapped' | null>(null);
   const [tgNotice, setTgNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [keepAwake, setKeepAwake] = useState<KeepAwakeMode>(() => getKeepAwakeMode());
+  const [pingBusy, setPingBusy] = useState(false);
+  const [embedNotice, setEmbedNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const isNativeApk = isEmbeddedDashboardApk();
+  const serviceStatus = open && isNativeApk ? getNativeServiceStatus() : null;
+  const batteryIgnored = open && isNativeApk ? (serviceStatus?.batteryOptIgnored ?? isBatteryOptimizationIgnored()) : false;
+  const deviceLabel = isNativeApk ? getNativeDeviceModel() : 'Mode Web Dashboard';
 
   useEffect(() => {
     if (!open) {
       setTgNotice(null);
+      setEmbedNotice(null);
       return;
     }
+    setKeepAwake(getKeepAwakeMode());
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -69,6 +94,45 @@ export const ControlCenterDrawer: React.FC<ControlCenterDrawerProps> = ({
   }, [onClose, open]);
 
   if (!open) return null;
+
+  const handleSelectKeepAwake = (mode: KeepAwakeMode) => {
+    onTriggerTaptic('toggle');
+    setKeepAwake(mode);
+    setKeepAwakeMode(mode);
+    const label =
+      mode === 'charging' ? 'Layar menyala saat mengisi daya.' : mode === 'always' ? 'Layar selalu menyala saat dashboard terbuka.' : 'Pengaturan layar kembali ke otomatis.';
+    setEmbedNotice({ tone: 'ok', text: label });
+  };
+
+  const handleTestRealtimePing = async () => {
+    if (pingBusy) return;
+    onTriggerTaptic('tap');
+    setPingBusy(true);
+    setEmbedNotice(null);
+    try {
+      const res = await fetch('/api/realtime-feed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'ping_test' }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      onTriggerTaptic('success');
+      setEmbedNotice({
+        tone: 'ok',
+        text: isNativeApk
+          ? 'Sinyal tes terkirim. Notifikasi realtime akan segera muncul.'
+          : 'Sinyal tes terkirim ke feed realtime Ditya Hub.',
+      });
+    } catch {
+      onTriggerTaptic('error');
+      setEmbedNotice({
+        tone: 'err',
+        text: 'Gagal mengirim sinyal tes realtime. Periksa koneksi jaringan.',
+      });
+    } finally {
+      setPingBusy(false);
+    }
+  };
 
   const tapticShortLabel =
     tapticMode === 'all' ? 'Getar + Audio' : tapticMode === 'haptic_only' ? 'Getar Saja' : 'Mati';
@@ -496,6 +560,131 @@ export const ControlCenterDrawer: React.FC<ControlCenterDrawerProps> = ({
               aria-live="polite"
             >
               {tgNotice.text}
+            </p>
+          ) : null}
+        </div>
+
+        {/* Embedded Dashboard Control Panel (Samsung J2 Core & Realtime Notifications) */}
+        <div className="dh-cc-embed-box" role="region" aria-label="Panel Dashboard Tertanam">
+          <div className="dh-cc-embed-head">
+            <span className="dh-cc-embed-title">Panel Dashboard Tertanam</span>
+            <span
+              className="dh-cc-embed-badge"
+              data-tone={isNativeApk && serviceStatus && !serviceStatus.running ? 'warn' : 'ok'}
+            >
+              {isNativeApk
+                ? serviceStatus?.running
+                  ? 'Servis 24/7 Aktif'
+                  : 'Memulai Servis'
+                : 'Realtime Web'}
+            </span>
+          </div>
+          <p className="dh-cc-embed-meta">
+            Perangkat: {deviceLabel}
+            {serviceStatus?.versionName ? ` · v${serviceStatus.versionName}` : ''}
+          </p>
+
+          <div className="dh-cc-embed-row">
+            <span className="dh-cc-embed-label">Profil Animasi</span>
+            <div className="dh-cc-embed-seg" role="group" aria-label="Pilih profil animasi">
+              <button
+                type="button"
+                className="dh-cc-seg-btn"
+                aria-pressed={perfMode === 'lite'}
+                onClick={() => {
+                  onTriggerTaptic('toggle');
+                  onChangePerfMode?.('lite');
+                }}
+              >
+                Hemat GPU
+              </button>
+              <button
+                type="button"
+                className="dh-cc-seg-btn"
+                aria-pressed={perfMode === 'full'}
+                onClick={() => {
+                  onTriggerTaptic('toggle');
+                  onChangePerfMode?.('full');
+                }}
+              >
+                Penuh
+              </button>
+            </div>
+          </div>
+
+          <div className="dh-cc-embed-row">
+            <span className="dh-cc-embed-label">Layar Menyala</span>
+            <div className="dh-cc-embed-seg" role="group" aria-label="Mode layar tetap menyala">
+              <button
+                type="button"
+                className="dh-cc-seg-btn"
+                aria-pressed={keepAwake === 'charging'}
+                onClick={() => handleSelectKeepAwake('charging')}
+              >
+                Cas
+              </button>
+              <button
+                type="button"
+                className="dh-cc-seg-btn"
+                aria-pressed={keepAwake === 'always'}
+                onClick={() => handleSelectKeepAwake('always')}
+              >
+                Selalu
+              </button>
+              <button
+                type="button"
+                className="dh-cc-seg-btn"
+                aria-pressed={keepAwake === 'off'}
+                onClick={() => handleSelectKeepAwake('off')}
+              >
+                Auto
+              </button>
+            </div>
+          </div>
+
+          <div className="dh-cc-embed-actions">
+            <button
+              type="button"
+              disabled={pingBusy}
+              className="dh-btn dh-btn-primary dh-cc-span-2"
+              onClick={() => void handleTestRealtimePing()}
+            >
+              {pingBusy ? 'Mengirim tes...' : 'Tes Notif Realtime'}
+            </button>
+            {isNativeApk ? (
+              <>
+                <button
+                  type="button"
+                  className="dh-btn"
+                  onClick={() => {
+                    onTriggerTaptic('tap');
+                    requestIgnoreBatteryOptimizations();
+                  }}
+                >
+                  {batteryIgnored ? 'Baterai Bebas ✓' : 'Anti-Mati Baterai'}
+                </button>
+                <button
+                  type="button"
+                  className="dh-btn"
+                  onClick={() => {
+                    onTriggerTaptic('tap');
+                    triggerNativeApkUpdateCheck();
+                  }}
+                >
+                  Cek Update APK
+                </button>
+              </>
+            ) : null}
+          </div>
+
+          {embedNotice ? (
+            <p
+              className="dh-cc-notice"
+              data-tone={embedNotice.tone}
+              role="status"
+              aria-live="polite"
+            >
+              {embedNotice.text}
             </p>
           ) : null}
         </div>

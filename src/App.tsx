@@ -235,6 +235,15 @@ import {
   type CommuteWeatherSummary,
 } from './lib/commuteWeather';
 import type { SpotlightAction, SpotlightContext } from './lib/spotlightEngine';
+import {
+  applyPerfModeToDom,
+  isEmbeddedDashboardApk,
+  loadPerfModePref,
+  resolveEffectivePerfMode,
+  savePerfModePref,
+  syncNativeLocalContext,
+  type EffectivePerfMode,
+} from './lib/deviceProfileEngine';
 
 const CUSTOM_SCHEDULE_STORAGE_KEY = 'ditya-hub-custom-schedule-v1';
 const RHYTHM_CHECK_STORAGE_KEY = 'ditya-hub-rhythm-checks-v1';
@@ -532,10 +541,14 @@ export const App: React.FC = () => {
         window.history.pushState(null, '', nextHash);
       }
       if (window.scrollY > 4) {
-        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        window.scrollTo(0, 0);
       }
       window.requestAnimationFrame(() => {
-        stageRef.current?.focus({ preventScroll: true });
+        try {
+          stageRef.current?.focus({ preventScroll: true });
+        } catch {
+          stageRef.current?.focus();
+        }
       });
     },
     [activeView, fireTaptic]
@@ -577,8 +590,31 @@ export const App: React.FC = () => {
     return 'dark';
   });
 
+  const [perfMode, setPerfMode] = useState<EffectivePerfMode>(() =>
+    resolveEffectivePerfMode(loadPerfModePref())
+  );
+
+  const handleChangePerfMode = useCallback((next: EffectivePerfMode) => {
+    setPerfMode(next);
+    savePerfModePref(next);
+    applyPerfModeToDom(next);
+  }, []);
+
+  useEffect(() => {
+    applyPerfModeToDom(perfMode);
+  }, [perfMode]);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.setAttribute('data-theme', schemePref);
+    }
+  }, [schemePref]);
+
   const applySchemePref = useCallback((next: ColorSchemePref) => {
     setSchemePref(next);
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.setAttribute('data-theme', next);
+    }
     const meta = document.querySelector('meta[name="color-scheme"]');
     if (meta) {
       meta.setAttribute('content', next === 'system' ? 'light dark' : next);
@@ -597,6 +633,9 @@ export const App: React.FC = () => {
         const next: ColorSchemePref =
           val === 'dark' || val === 'light' || val === 'system' ? val : 'dark';
         setSchemePref(next);
+        if (typeof document !== 'undefined' && document.documentElement) {
+          document.documentElement.setAttribute('data-theme', next);
+        }
         const meta = document.querySelector('meta[name="color-scheme"]');
         if (meta) meta.setAttribute('content', next === 'system' ? 'light dark' : next);
       }
@@ -1225,12 +1264,15 @@ export const App: React.FC = () => {
     [fireTaptic, stsAutoLockBills, stsCapInput, stsPaydayInput, stsReserveInput, stsSaving]
   );
 
-  // Feature #2: Opt-in Local PWA Reminders & Live Next Up Countdown
+  // Feature #2: Opt-in Local PWA Reminders & Live Next Up Countdown (auto-on inside embedded dashboard APK)
   const [remindersEnabled, setRemindersEnabled] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(REMINDERS_STORAGE_KEY) === '1';
+      const saved = localStorage.getItem(REMINDERS_STORAGE_KEY);
+      if (saved === '1') return true;
+      if (saved === '0') return false;
+      return isEmbeddedDashboardApk();
     } catch {
-      return false;
+      return isEmbeddedDashboardApk();
     }
   });
   const [reminderNotice, setReminderNotice] = useState<string | null>(null);
@@ -1247,7 +1289,7 @@ export const App: React.FC = () => {
 
   const dispatchLocalNotification = useCallback(async (title: string, body: string, tag: string) => {
     try {
-      if ('serviceWorker' in navigator) {
+      if ('serviceWorker' in navigator && !isEmbeddedDashboardApk()) {
         const reg = await navigator.serviceWorker.ready;
         if (reg && typeof reg.showNotification === 'function') {
           await reg.showNotification(title, {
@@ -1351,6 +1393,39 @@ export const App: React.FC = () => {
             `${block.title} (${block.timeRange} WIB)`,
             `${timingText}. ${block.detail}`,
             dedupKey
+          );
+        }
+      }
+    }
+
+    // Kemenag RI Majalengka Adzan & 10-minute Pre-Adzan reminders
+    // (In embedded APK, dedupKey matches PrayerAndShiftAlarmEngine so alerts never duplicate)
+    const { schedule: prayerSched } = getPrayerStatusAtMinute(
+      jakartaNow.isoDate,
+      jakartaNow.minuteOfDay
+    );
+    for (const slot of prayerSched.prayers) {
+      const deltaPrayer = slot.minuteOfDay - jakartaNow.minuteOfDay;
+      if (deltaPrayer >= 8 && deltaPrayer <= 10) {
+        const preKey = `${jakartaNow.isoDate}:prayer:${slot.key}:pre10`;
+        if (!cleanedMap[preKey]) {
+          cleanedMap[preKey] = true;
+          changed = true;
+          void dispatchLocalNotification(
+            `${deltaPrayer} Menit Menuju ${slot.label}`,
+            `Waktu ${slot.label} di ${prayerSched.locationLabel} pukul ${slot.timeLabel} WIB.`,
+            preKey
+          );
+        }
+      } else if (deltaPrayer >= -2 && deltaPrayer <= 0) {
+        const nowKey = `${jakartaNow.isoDate}:prayer:${slot.key}:now`;
+        if (!cleanedMap[nowKey]) {
+          cleanedMap[nowKey] = true;
+          changed = true;
+          void dispatchLocalNotification(
+            `Waktu Sholat ${slot.label} Tiba`,
+            `Pukul ${slot.timeLabel} WIB untuk wilayah ${prayerSched.locationLabel}.`,
+            nowKey
           );
         }
       }
@@ -2395,6 +2470,125 @@ export const App: React.FC = () => {
   const todayQuranRecord = quranChecks[jakartaNow.isoDate] || {};
   const completedQuranTodayCount = QURAN_ROUTINES.filter((r) => Boolean(todayQuranRecord[r.id])).length;
 
+  useEffect(() => {
+    syncNativeLocalContext({
+      todayShift: todayShiftInfo.code || '',
+      tomorrowShift: todayStreakInfo.tomorrowShift || '',
+      remindersEnabled,
+      quranToday: {
+        waqiah: Boolean(todayQuranRecord.waqiah),
+        mulk: Boolean(todayQuranRecord.mulk),
+        baqarah_last3: Boolean(todayQuranRecord.baqarah_last3),
+      },
+    });
+  }, [
+    remindersEnabled,
+    todayQuranRecord.baqarah_last3,
+    todayQuranRecord.mulk,
+    todayQuranRecord.waqiah,
+    todayShiftInfo.code,
+    todayStreakInfo.tomorrowShift,
+  ]);
+
+  const realtimeSeqRef = useRef(0);
+  type RealtimeFeedEventPayload = {
+    seq?: number;
+    category?: string;
+    title?: string;
+    body?: string;
+    id?: string;
+  };
+  const handleRealtimeEventRef = useRef<(raw: string | Record<string, unknown>) => void>(() => {});
+  handleRealtimeEventRef.current = (raw: string | Record<string, unknown>) => {
+    let ev: RealtimeFeedEventPayload | null = null;
+    if (typeof raw === 'string') {
+      try {
+        ev = JSON.parse(raw) as RealtimeFeedEventPayload;
+      } catch {
+        return;
+      }
+    } else if (raw && typeof raw === 'object') {
+      ev = raw as RealtimeFeedEventPayload;
+    }
+    if (!ev) return;
+    if (typeof ev.seq === 'number' && ev.seq > realtimeSeqRef.current) {
+      realtimeSeqRef.current = ev.seq;
+    }
+    const cat = String(ev.category || '');
+    if (cat === 'drop') void loadDropCount();
+    else if (cat === 'handoff') void loadHandoffItems();
+    else if (cat === 'finance' && financeConfig) refreshFinanceSummary(financeConfig);
+    else if (cat === 'agenda') void loadCalendarAgendas();
+    else if (cat === 'uptime') void loadUptimeStatus();
+    else if (cat === 'security') void syncPrivacyLockFromCloud();
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onEv = (raw: string | Record<string, unknown>) => {
+      handleRealtimeEventRef.current(raw);
+    };
+    window.__onDityaRealtimeEvent = onEv;
+
+    // On web browsers (outside embedded APK Foreground Service), lightly poll when visible
+    let webTimer: number | null = null;
+    if (!isEmbeddedDashboardApk()) {
+      const pollWebFeed = async () => {
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+        try {
+          const url = `/api/realtime-feed?since=${encodeURIComponent(String(realtimeSeqRef.current))}`;
+          const res = await fetch(url, { cache: 'no-store' });
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            lastSeq?: number;
+            events?: Array<{
+              seq?: number;
+              id?: string;
+              category?: string;
+              title?: string;
+              body?: string;
+            }>;
+          };
+          const events = Array.isArray(data?.events) ? data.events : [];
+          if (typeof data?.lastSeq === 'number' && data.lastSeq > realtimeSeqRef.current) {
+            const firstRun = realtimeSeqRef.current === 0;
+            realtimeSeqRef.current = data.lastSeq;
+            if (!firstRun) {
+              for (const ev of events) {
+                handleRealtimeEventRef.current(ev);
+                if (
+                  remindersEnabled &&
+                  typeof Notification !== 'undefined' &&
+                  Notification.permission === 'granted' &&
+                  ev.title
+                ) {
+                  void dispatchLocalNotification(
+                    ev.title,
+                    ev.body || '',
+                    String(ev.id || `rt-${ev.seq || Date.now()}`)
+                  );
+                }
+              }
+            }
+          }
+        } catch {
+          // Non-blocking fallback poll
+        }
+      };
+      void pollWebFeed();
+      webTimer = window.setInterval(() => {
+        void pollWebFeed();
+      }, 25_000);
+    }
+
+    return () => {
+      if (window.__onDityaRealtimeEvent === onEv) {
+        delete window.__onDityaRealtimeEvent;
+      }
+      if (webTimer !== null) window.clearInterval(webTimer);
+    };
+  }, [dispatchLocalNotification, remindersEnabled]);
+
   const nextUpcomingAgenda = useMemo(
     () => findNextUpcomingAgenda(calendarAgendas, jakartaNow.isoDate),
     [calendarAgendas, jakartaNow.isoDate]
@@ -2845,7 +3039,7 @@ export const App: React.FC = () => {
 
   return (
     <>
-      <LiveSkyAtmosphere atmosphere={skyAtmosphere} />
+      <LiveSkyAtmosphere atmosphere={skyAtmosphere} liteMode={perfMode === 'lite'} />
 
       {!isLockedActive ? (
         <>
@@ -5222,6 +5416,8 @@ export const App: React.FC = () => {
             : 'Cuaca Pilangsari'
         }
         onTriggerTaptic={fireTaptic}
+        perfMode={perfMode}
+        onChangePerfMode={handleChangePerfMode}
       />
 
       <PersonDetailDialog

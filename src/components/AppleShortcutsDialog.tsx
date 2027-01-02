@@ -30,24 +30,18 @@ interface InstantLinkItem {
   url: string;
 }
 
+const SHORT_MONTHS_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
 function formatShortTimestamp(iso: string): string {
   if (!iso) return '-';
   const parsed = Date.parse(iso);
   if (Number.isNaN(parsed)) return iso;
-  try {
-    return (
-      new Intl.DateTimeFormat('id-ID', {
-        timeZone: 'Asia/Jakarta',
-        day: 'numeric',
-        month: 'short',
-        hour: '2-digit',
-        minute: '2-digit',
-        hourCycle: 'h23',
-      }).format(new Date(parsed)) + ' WIB'
-    );
-  } catch {
-    return iso;
-  }
+  const wib = new Date(parsed + 7 * 60 * 60 * 1000);
+  const d = wib.getUTCDate();
+  const m = SHORT_MONTHS_ID[wib.getUTCMonth()] || 'Jan';
+  const hh = String(wib.getUTCHours()).padStart(2, '0');
+  const mm = String(wib.getUTCMinutes()).padStart(2, '0');
+  return `${d} ${m}, ${hh}:${mm} WIB`;
 }
 
 export const AppleShortcutsDialog: React.FC<AppleShortcutsDialogProps> = ({

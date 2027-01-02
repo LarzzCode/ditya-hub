@@ -3,6 +3,7 @@ import type { SkyAtmosphereState } from '../lib/skyAtmosphere';
 
 interface LiveSkyAtmosphereProps {
   atmosphere: SkyAtmosphereState;
+  liteMode?: boolean;
 }
 
 const STAR_SEEDS: ReadonlyArray<{
@@ -148,8 +149,26 @@ const RAIN_BACKGROUND_SEEDS: ReadonlyArray<{
   { left: '97%', delay: '0.35s', duration: '1.49s', height: 22 },
 ];
 
-const LiveSkyAtmosphereInner: React.FC<LiveSkyAtmosphereProps> = ({ atmosphere }) => {
+const LiveSkyAtmosphereInner: React.FC<LiveSkyAtmosphereProps> = ({ atmosphere, liteMode }) => {
   if (!atmosphere.active) return null;
+
+  const isLite =
+    liteMode ??
+    (typeof document !== 'undefined' &&
+      document.documentElement?.getAttribute('data-perf') === 'lite');
+
+  if (isLite) {
+    return (
+      <div
+        className="dh-sky-backdrop"
+        data-mood={atmosphere.mood}
+        data-lite="true"
+        aria-hidden="true"
+      >
+        <div className="dh-sky-gradient" />
+      </div>
+    );
+  }
 
   return (
     <div

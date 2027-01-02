@@ -55,6 +55,9 @@ const VALID_PUBLIC_WAREHOUSES = new Set(['WH-A', 'WH-CE', 'All']);
 const VALID_PUBLIC_ROLE_GROUPS = new Set(['Manajemen', 'Admin WH', 'Checker', 'Picker', 'Operator']);
 const HOME_LAYOUT_KV_KEY = 'ditya_home_layout_v1';
 const PRODUCTIVITY_KV_KEY = 'ditya_productivity_v1';
+const REALTIME_FEED_KV_KEY = 'ditya_realtime_feed_v1';
+const REALTIME_FEED_MAX_ITEMS = 40;
+let realtimeFeedMemCache = { kvRef: null, ts: 0, payload: null };
 const DEFAULT_PRODUCTIVITY_IDS = [
   'read-15m',
   'podcast-1',
@@ -685,6 +688,20 @@ export async function handleDropRequest(request, env, nowMs = Date.now()) {
     );
     await deleteDropImagesFromKv(env, evictedItems);
     await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems));
+    await appendRealtimeFeedEvent(
+      env,
+      {
+        id: `drop:${newItem.id}`,
+        category: 'drop',
+        priority: 'high',
+        title: `Ditya Drop Baru: ${newItem.label || 'Catatan'}`,
+        body: newItem.hasImage
+          ? newItem.content || 'Gambar baru dikirim ke Ditya Drop.'
+          : newItem.content || 'Catatan baru dikirim ke Ditya Drop.',
+        targetPath: '/?open=drop',
+      },
+      nowMs
+    );
 
     return jsonResponse({ item: newItem, items: nextItems }, 201, request);
   }
@@ -877,6 +894,18 @@ export async function handleDropFileUploadRequest(request, env, nowMs = Date.now
   );
   await deleteDropImagesFromKv(env, evictedItems);
   await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems));
+  await appendRealtimeFeedEvent(
+    env,
+    {
+      id: `drop:${newItem.id}`,
+      category: 'drop',
+      priority: 'high',
+      title: `Ditya Drop File: ${newItem.label || resolved.fileName}`,
+      body: newItem.content || `Berkas ${resolved.fileName} berhasil dikirim ke Ditya Drop.`,
+      targetPath: '/?open=drop',
+    },
+    nowMs
+  );
 
   return jsonResponse({ item: newItem, items: nextItems }, 201, request);
 }
@@ -2752,6 +2781,18 @@ export async function paySubscriptionFromWorker(
   }
 
   const nextUnpaid = updatedBills.filter((b) => !b.isPaid).reduce((acc, b) => acc + b.amount, 0);
+  await appendRealtimeFeedEvent(
+    env,
+    {
+      id: `fin:${txId || targetBill.id}:${Math.floor(nowMs / 1000)}`,
+      category: 'finance',
+      priority: 'high',
+      title: `Tagihan Dibayar: ${targetBill.name}`,
+      body: `Nominal ${formatRupiahWorker(targetBill.amount)} telah dicatat ke Lar Finance.`,
+      targetPath: '/#finance',
+    },
+    nowMs
+  );
   return {
     ok: true,
     mode,
@@ -3833,6 +3874,21 @@ export async function recordQuickTransactionFromWorker(
         { expirationTtl: 60 }
       ).catch(() => undefined);
     }
+    await appendRealtimeFeedEvent(
+      env,
+      {
+        id: `fin:${txId}`,
+        category: 'finance',
+        priority: 'high',
+        title:
+          item.type === 'income'
+            ? `Pemasukan: +${formatRupiahWorker(item.amount)}`
+            : `Pengeluaran: -${formatRupiahWorker(item.amount)}`,
+        body: `${item.description || item.category} (${sourceTag || 'cepat'})`,
+        targetPath: '/#finance',
+      },
+      nowMs
+    );
     return liveResult;
   }
 
@@ -3911,6 +3967,21 @@ export async function recordQuickTransactionFromWorker(
     JSON.stringify({ sig: txDedupSig, tsMs: nowMs, response: queuedResult }),
     { expirationTtl: 60 }
   ).catch(() => undefined);
+  await appendRealtimeFeedEvent(
+    env,
+    {
+      id: `fin:${queueId}`,
+      category: 'finance',
+      priority: 'high',
+      title:
+        item.type === 'income'
+          ? `Pemasukan (Antre): +${formatRupiahWorker(item.amount)}`
+          : `Pengeluaran (Antre): -${formatRupiahWorker(item.amount)}`,
+      body: `${item.description || item.category} (${sourceTag || 'cepat'})`,
+      targetPath: '/#finance',
+    },
+    nowMs
+  );
   return queuedResult;
 }
 
@@ -4721,9 +4792,7 @@ async function buildPayloadForNotificationItem(
 export async function runScheduledTelegramChecks(env, nowMs = Date.now(), fetchImpl = fetch) {
   const token = env?.TELEGRAM_BOT_TOKEN;
   const chatId = env?.TELEGRAM_CHAT_ID;
-  if (!token || !chatId) {
-    return { sentCount: 0, skipped: 'secrets_missing' };
-  }
+  const hasTelegram = Boolean(token && chatId);
 
   const clock = getJakartaBriefingClock(nowMs);
   const todayCode = resolveOwnerShiftFromRosterOrCycle(clock.todayIso);
@@ -4743,7 +4812,43 @@ export async function runScheduledTelegramChecks(env, nowMs = Date.now(), fetchI
   const bucketHhmm = `${String(clock.hourWib).padStart(2, '0')}${clock.minuteWib < 30 ? '00' : '30'}`;
   let sentCount = 0;
 
+  const describeScheduledAlert = (item) => {
+    switch (item.type) {
+      case 'daily_status':
+        return { title: `Briefing Harian (${clock.todayLabel})`, body: `Shift hari ini: ${describeBriefingShift(item.shiftCode)}.`, targetPath: '/#home' };
+      case 'pre_depart':
+        return { title: 'Persiapan Berangkat Kerja', body: `Shift ${describeBriefingShift(item.shiftCode)} segera dimulai.`, targetPath: '/#schedule' };
+      case 'pre_return':
+        return { title: 'Persiapan Pulang Kerja', body: `Cek kondisi cuaca rute pulang setelah shift ${item.shiftCode}.`, targetPath: '/#schedule' };
+      case 'quran_morning':
+        return { title: "Wirid Pagi: Al-Waqi'ah", body: 'Sempatkan membaca Surat Al-Waqi\'ah sebelum beraktivitas.', targetPath: '/#quran' };
+      case 'quran_night':
+        return { title: 'Wirid Malam: Al-Mulk & Al-Baqarah', body: 'Waktunya wirid malam sebelum beristirahat.', targetPath: '/#quran' };
+      case 'finance_recap':
+        return { title: 'Rekap Keuangan Harian (21:00 WIB)', body: 'Tinjau pemasukan dan pengeluaran hari ini di Lar Finance.', targetPath: '/#finance' };
+      case 'weekly_wrapped':
+        return { title: 'Sunday Wrapped (Rapor 7 Hari)', body: 'Rangkuman keuangan, produktivitas, dan wirid minggu ini siap dilihat.', targetPath: '/#home' };
+      default:
+        return { title: 'Pengingat Ditya Hub', body: `Jadwal ${item.type} pukul ${clock.hhmm} WIB.`, targetPath: '/#home' };
+    }
+  };
+
   for (const item of dueItems) {
+    const rtInfo = describeScheduledAlert(item);
+    await appendRealtimeFeedEvent(
+      env,
+      {
+        id: `sched:${clock.todayIso}:${bucketHhmm}:${item.type}`,
+        category: item.type.startsWith('quran') ? 'quran' : item.type.startsWith('finance') ? 'finance' : 'schedule',
+        priority: 'high',
+        title: rtInfo.title,
+        body: rtInfo.body,
+        targetPath: rtInfo.targetPath,
+      },
+      nowMs
+    );
+
+    if (!hasTelegram) continue;
     const dedupKey = `${TG_DEDUP_KV_PREFIX}${clock.todayIso}_${bucketHhmm}_${item.type}`;
     if (env?.DITYA_SYNC_KV) {
       const alreadySent = await env.DITYA_SYNC_KV.get(dedupKey);
@@ -4779,16 +4884,28 @@ export async function runScheduledTelegramChecks(env, nowMs = Date.now(), fetchI
 
   if (agendaWindowKind && env?.DITYA_SYNC_KV) {
     const agendaDedupKey = `${TG_DEDUP_KV_PREFIX}${clock.todayIso}_${bucketHhmm}_agenda_${agendaWindowKind}`;
-    const alreadySentAgenda = await env.DITYA_SYNC_KV.get(agendaDedupKey);
-    if (!alreadySentAgenda) {
-      const targetIso = agendaWindowKind === 'h1' ? clock.tomorrowIso : clock.todayIso;
-      const targetLabel = agendaWindowKind === 'h1' ? clock.tomorrowLabel : clock.todayLabel;
-      const targetShiftCode = resolveOwnerShiftFromRosterOrCycle(targetIso);
-      const rawAgendas = await env.DITYA_SYNC_KV.get(AGENDAS_KV_KEY, 'json');
-      const dueAgendas = normalizeStoredAgendas(rawAgendas, clock.todayIso).filter(
-        (item) => item.notifyTelegram !== false && item.dateIso === targetIso
+    const alreadySentAgenda = hasTelegram ? await env.DITYA_SYNC_KV.get(agendaDedupKey) : null;
+    const targetIso = agendaWindowKind === 'h1' ? clock.tomorrowIso : clock.todayIso;
+    const targetLabel = agendaWindowKind === 'h1' ? clock.tomorrowLabel : clock.todayLabel;
+    const targetShiftCode = resolveOwnerShiftFromRosterOrCycle(targetIso);
+    const rawAgendas = await env.DITYA_SYNC_KV.get(AGENDAS_KV_KEY, 'json');
+    const dueAgendas = normalizeStoredAgendas(rawAgendas, clock.todayIso).filter(
+      (item) => item.notifyTelegram !== false && item.dateIso === targetIso
+    );
+    if (dueAgendas.length > 0) {
+      await appendRealtimeFeedEvent(
+        env,
+        {
+          id: `sched:${clock.todayIso}:${bucketHhmm}:agenda_${agendaWindowKind}`,
+          category: 'agenda',
+          priority: 'high',
+          title: agendaWindowKind === 'h1' ? `Agenda Besok (${targetLabel})` : `Agenda Hari Ini (${targetLabel})`,
+          body: dueAgendas.map((a) => a.title).join(', '),
+          targetPath: '/#schedule',
+        },
+        nowMs
       );
-      if (dueAgendas.length > 0) {
+      if (hasTelegram && !alreadySentAgenda) {
         const agendaHtml = buildAgendaTelegramReminderHtml({
           kind: agendaWindowKind,
           dateLabel: targetLabel,
@@ -4807,12 +4924,24 @@ export async function runScheduledTelegramChecks(env, nowMs = Date.now(), fetchI
   // 07:00 WIB Bill Sentinel: notify unpaid bills due within 3 days (or overdue)
   if (clock.hourWib === 7 && clock.minuteWib < 30 && env?.DITYA_SYNC_KV) {
     const billsDedupKey = `${TG_DEDUP_KV_PREFIX}${clock.todayIso}_0700_bills_due`;
-    const alreadySentBills = await env.DITYA_SYNC_KV.get(billsDedupKey);
-    if (!alreadySentBills) {
-      const billsRes = await fetchFinanceBillsForWorker(env, clock.todayIso, fetchImpl);
-      const dueSoonBills = billsRes.bills.filter((b) => !b.isPaid && b.daysUntilDue <= 3);
-      if (dueSoonBills.length > 0) {
-        const dueTotal = dueSoonBills.reduce((acc, b) => acc + b.amount, 0);
+    const alreadySentBills = hasTelegram ? await env.DITYA_SYNC_KV.get(billsDedupKey) : null;
+    const billsRes = await fetchFinanceBillsForWorker(env, clock.todayIso, fetchImpl);
+    const dueSoonBills = billsRes.bills.filter((b) => !b.isPaid && b.daysUntilDue <= 3);
+    if (dueSoonBills.length > 0) {
+      const dueTotal = dueSoonBills.reduce((acc, b) => acc + b.amount, 0);
+      await appendRealtimeFeedEvent(
+        env,
+        {
+          id: `sched:${clock.todayIso}:0700:bills_due`,
+          category: 'finance',
+          priority: 'high',
+          title: `Tagihan Jatuh Tempo (${dueSoonBills.length})`,
+          body: `Total ${formatRupiahWorker(dueTotal)}: ${dueSoonBills.map((b) => b.name).join(', ')}.`,
+          targetPath: '/#finance',
+        },
+        nowMs
+      );
+      if (hasTelegram && !alreadySentBills) {
         const billsHtml = buildBillsTelegramHtml({
           dateLabel: clock.todayLabel,
           bills: dueSoonBills,
@@ -4832,6 +4961,10 @@ export async function runScheduledTelegramChecks(env, nowMs = Date.now(), fetchI
         }
       }
     }
+  }
+
+  if (!hasTelegram) {
+    return { sentCount: 0, skipped: 'secrets_missing' };
   }
 
   return { sentCount, dueCount: dueItems.length, hhmm: clock.hhmm };
@@ -5049,6 +5182,14 @@ export async function handleHandoffRequest(request, env) {
 
     const nextItems = [newItem, ...currentItems].slice(0, MAX_HANDOFF_ITEMS);
     await env.DITYA_SYNC_KV.put(HANDOFF_KV_KEY, JSON.stringify(nextItems));
+    await appendRealtimeFeedEvent(env, {
+      id: `handoff:${newItem.id}`,
+      category: 'handoff',
+      priority: 'high',
+      title: `Handoff Baru: ${newItem.title}`,
+      body: newItem.note || `Tautan dari ${newItem.fromDevice}: ${newItem.url}`,
+      targetPath: '/#tools',
+    });
     return jsonResponse({ item: newItem, items: nextItems }, 201, request);
   }
 
@@ -5218,9 +5359,23 @@ export async function runUptimeChecks(
 
     if (!sample.ok) {
       const dueForRepeat = nowMs - Number(prevAlert.lastAlertAt || 0) >= UPTIME_ALERT_COOLDOWN_MS;
+      const errDetail =
+        sample.status > 0 ? `HTTP ${sample.status}` : sample.error || 'Tidak merespons';
+      if (options?.sendAlerts && !prevAlert.isDown) {
+        await appendRealtimeFeedEvent(
+          env,
+          {
+            id: `uptime:${target.id}:down:${Math.floor(nowMs / 60000)}`,
+            category: 'uptime',
+            priority: 'high',
+            title: `Web Down: ${target.name}`,
+            body: `${errDetail} (${sample.ms} ms) pada ${target.url}.`,
+            targetPath: '/#tools',
+          },
+          nowMs
+        );
+      }
       if (canAlert && (!prevAlert.isDown || dueForRepeat)) {
-        const errDetail =
-          sample.status > 0 ? `HTTP ${sample.status}` : sample.error || 'Tidak merespons';
         const alertMsg = [
           `<b>Ditya Hub · ALERT WEB DOWN: ${escapeTgHtml(target.name)}</b>`,
           '',
@@ -5237,6 +5392,20 @@ export async function runUptimeChecks(
         };
       }
     } else {
+      if (options?.sendAlerts && prevAlert.isDown) {
+        await appendRealtimeFeedEvent(
+          env,
+          {
+            id: `uptime:${target.id}:up:${Math.floor(nowMs / 60000)}`,
+            category: 'uptime',
+            priority: 'high',
+            title: `Web Pulih: ${target.name}`,
+            body: `Kembali online (HTTP ${sample.status}, ${sample.ms} ms).`,
+            targetPath: '/#tools',
+          },
+          nowMs
+        );
+      }
       if (canAlert && prevAlert.isDown) {
         const recoverMsg = [
           `<b>Ditya Hub · WEB PULIH: ${escapeTgHtml(target.name)}</b>`,
@@ -5579,6 +5748,18 @@ export async function handleAgendasRequest(request, env, nowMs = Date.now()) {
 
     const nextAgendas = normalizeStoredAgendas([newItem, ...agendas], clock.todayIso);
     await env.DITYA_SYNC_KV.put(AGENDAS_KV_KEY, JSON.stringify(nextAgendas));
+    await appendRealtimeFeedEvent(
+      env,
+      {
+        id: `agenda:${newItem.id}`,
+        category: 'agenda',
+        priority: 'high',
+        title: `Agenda Baru: ${newItem.title}`,
+        body: `${newItem.dateIso}${newItem.note ? ` · ${newItem.note}` : ''}`,
+        targetPath: '/#schedule',
+      },
+      nowMs
+    );
     return jsonResponse({ ok: true, item: newItem, agendas: nextAgendas }, 201, request);
   }
 
@@ -5754,6 +5935,18 @@ export async function handlePublicRosterRequest(request, env, nowMs = Date.now()
       updatedAt: new Date(nowMs).toISOString(),
     };
     await env.DITYA_SYNC_KV.put(PUBLIC_ROSTER_KV_KEY, JSON.stringify(saved));
+    await appendRealtimeFeedEvent(
+      env,
+      {
+        id: `wh_roster:${nowMs}`,
+        category: 'wh_roster',
+        priority: 'normal',
+        title: 'Jadwal WH Diperbarui',
+        body: `${saved.label} (${saved.people.length} personel, ${saved.dates.length} hari).`,
+        targetPath: '/jadwal-wh',
+      },
+      nowMs
+    );
     return jsonResponse({ ok: true, dataset: saved }, 200, request);
   }
 
@@ -5776,6 +5969,18 @@ export async function handlePublicRosterRequest(request, env, nowMs = Date.now()
     } else {
       await env.DITYA_SYNC_KV.put(PUBLIC_ROSTER_KV_KEY, JSON.stringify(null));
     }
+    await appendRealtimeFeedEvent(
+      env,
+      {
+        id: `wh_roster:reset:${nowMs}`,
+        category: 'wh_roster',
+        priority: 'normal',
+        title: 'Jadwal WH Direset ke Default',
+        body: 'Portal Jadwal WH kembali menggunakan jadwal bawaan terbaru.',
+        targetPath: '/jadwal-wh',
+      },
+      nowMs
+    );
     return jsonResponse({ ok: true, dataset: null }, 200, request);
   }
 
@@ -6701,6 +6906,18 @@ export async function handleWhAttendanceRequest(
     };
     mapObj[sanitized.recordKey] = savedRecord;
     await env.DITYA_SYNC_KV.put(kvKey, JSON.stringify({ monthKey: sanitized.monthKey, records: mapObj }));
+    await appendRealtimeFeedEvent(
+      env,
+      {
+        id: `wh_att:${savedRecord.recordKey}:${savedRecord.updatedAt || nowMs}`,
+        category: 'wh_attendance',
+        priority: 'normal',
+        title: `Absen WH Shift ${savedRecord.shiftCode} (${savedRecord.dateIso})`,
+        body: `Oleh ${savedRecord.submittedBy || 'SPV/Leader'} · Hadir ${savedRecord.summary?.H ?? 0}, TKBM ${savedRecord.tkbmCount ?? 0}.`,
+        targetPath: '/jadwal-wh',
+      },
+      nowMs
+    );
 
     return jsonResponse(
       {
@@ -6730,6 +6947,160 @@ export async function handleWhAttendanceRequest(
       await env.DITYA_SYNC_KV.put(kvKey, JSON.stringify({ monthKey, records: mapObj }));
     }
     return jsonResponse({ ok: true, deleted: true, recordKey }, 200, request);
+  }
+
+  return jsonResponse({ error: 'Method not allowed' }, 405, request);
+}
+
+// =========================================================================
+// Unified Realtime Notification Feed (KV-frugal ring buffer, 0 writes on GET)
+// =========================================================================
+function sanitizeRealtimeText(value, maxLen = 200) {
+  return String(value || '')
+    .replace(/\u2014/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+async function readRealtimeFeedState(env, nowMs = Date.now()) {
+  if (!env?.DITYA_SYNC_KV) return { lastSeq: 0, events: [] };
+  if (
+    realtimeFeedMemCache.kvRef === env.DITYA_SYNC_KV &&
+    realtimeFeedMemCache.payload &&
+    nowMs - realtimeFeedMemCache.ts < 8000
+  ) {
+    return realtimeFeedMemCache.payload;
+  }
+  const raw = await env.DITYA_SYNC_KV.get(REALTIME_FEED_KV_KEY, 'json').catch(() => null);
+  const events = Array.isArray(raw?.events) ? raw.events.filter((e) => e && typeof e === 'object') : [];
+  const lastSeq = Number(raw?.lastSeq) || (events.length > 0 ? Math.max(...events.map((e) => Number(e.seq) || 0)) : 0);
+  const payload = { lastSeq, events };
+  realtimeFeedMemCache = { kvRef: env.DITYA_SYNC_KV, ts: nowMs, payload };
+  return payload;
+}
+
+export async function appendRealtimeFeedEvent(env, eventInput, nowMs = Date.now()) {
+  try {
+    if (!env?.DITYA_SYNC_KV || !eventInput || typeof eventInput !== 'object') return null;
+    const cleanId = sanitizeRealtimeText(eventInput.id || `evt_${nowMs}_${Math.random().toString(36).slice(2, 7)}`, 140);
+    const current = await readRealtimeFeedState(env, nowMs);
+    const existing = current.events.find((e) => e && e.id === cleanId);
+    if (existing) {
+      return existing;
+    }
+
+    const seq = Math.max((Number(current.lastSeq) || 0) + 1, Math.floor(nowMs));
+    const safeTarget =
+      typeof eventInput.targetPath === 'string' && eventInput.targetPath.startsWith('/')
+        ? eventInput.targetPath.slice(0, 120)
+        : '/#home';
+    const newEvent = {
+      seq,
+      id: cleanId,
+      category: sanitizeRealtimeText(eventInput.category || 'system', 32) || 'system',
+      priority: eventInput.priority === 'normal' ? 'normal' : 'high',
+      title: sanitizeRealtimeText(eventInput.title || 'Notifikasi Ditya Hub', 100),
+      body: sanitizeRealtimeText(eventInput.body || '', 260),
+      targetPath: safeTarget,
+      createdAt: new Date(nowMs).toISOString(),
+      createdAtMs: Math.floor(nowMs),
+    };
+
+    const nextEvents = [...current.events, newEvent].slice(-REALTIME_FEED_MAX_ITEMS);
+    const nextState = { lastSeq: seq, events: nextEvents };
+    await env.DITYA_SYNC_KV.put(REALTIME_FEED_KV_KEY, JSON.stringify(nextState));
+    realtimeFeedMemCache = { kvRef: env.DITYA_SYNC_KV, ts: nowMs, payload: nextState };
+    return newEvent;
+  } catch {
+    return null;
+  }
+}
+
+export async function handleRealtimeFeedRequest(request, env, nowMs = Date.now()) {
+  const origin = request.headers.get('Origin') || '';
+  if (origin && !isOriginAllowed(origin)) {
+    return jsonResponse({ error: 'Origin not allowed' }, 403, request);
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: buildCorsHeaders(request),
+    });
+  }
+
+  if (!env?.DITYA_SYNC_KV) {
+    return jsonResponse({ error: 'KV DITYA_SYNC_KV belum terkonfigurasi.' }, 503, request);
+  }
+
+  if (request.method === 'GET') {
+    const url = new URL(request.url);
+    const sinceRaw = Number(url.searchParams.get('since') || '0');
+    const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : 0;
+    const bootstrap = url.searchParams.get('bootstrap') === '1';
+    const includeRecent = url.searchParams.get('includeRecent') === '1';
+
+    const state = await readRealtimeFeedState(env, nowMs);
+    const filteredEvents =
+      since > 0
+        ? state.events.filter((e) => Number(e.seq) > since)
+        : includeRecent
+          ? state.events
+          : state.events.filter((e) => Number(e.createdAtMs) >= nowMs - 10 * 60 * 1000);
+
+    let schedule;
+    if (bootstrap) {
+      const clock = getJakartaBriefingClock(nowMs);
+      const quranToday = await readTodayQuranRecord(env, clock.todayIso).catch(() => ({}));
+      schedule = {
+        todayIso: clock.todayIso,
+        tomorrowIso: clock.tomorrowIso,
+        todayShift: resolveOwnerShiftFromRosterOrCycle(clock.todayIso),
+        tomorrowShift: resolveOwnerShiftFromRosterOrCycle(clock.tomorrowIso),
+        quranToday,
+        serverTimeMs: Math.floor(nowMs),
+      };
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        lastSeq: state.lastSeq,
+        events: filteredEvents,
+        ...(schedule ? { schedule } : {}),
+      },
+      200,
+      request
+    );
+  }
+
+  if (request.method === 'POST') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      body = {};
+    }
+    if (body?.action === 'ping_test') {
+      const ev = await appendRealtimeFeedEvent(
+        env,
+        {
+          id: `ping:${nowMs}`,
+          category: 'system',
+          priority: 'high',
+          title: sanitizeRealtimeText(body?.title || 'Tes Notifikasi Realtime Ditya Hub', 100),
+          body: sanitizeRealtimeText(
+            body?.body || 'Servis latar belakang aktif dan siap menerima semua notifikasi realtime.',
+            260
+          ),
+          targetPath: '/#home',
+        },
+        nowMs
+      );
+      return jsonResponse({ ok: true, event: ev }, 200, request);
+    }
+    return jsonResponse({ error: 'Aksi realtime-feed tidak dikenali.' }, 400, request);
   }
 
   return jsonResponse({ error: 'Method not allowed' }, 405, request);
@@ -7289,6 +7660,18 @@ async function saveTelegramDropItem(env, rawContent, nowMs) {
   );
   await deleteDropImagesFromKv(env, evictedItems);
   await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems));
+  await appendRealtimeFeedEvent(
+    env,
+    {
+      id: `drop:${newItem.id}`,
+      category: 'drop',
+      priority: 'high',
+      title: 'Ditya Drop dari Telegram',
+      body: newItem.content,
+      targetPath: '/?open=drop',
+    },
+    nowMs
+  );
   return { ok: true, item: newItem, count: nextItems.length };
 }
 
@@ -7428,6 +7811,18 @@ export async function saveTelegramPhotoDrop(
   );
   await deleteDropImagesFromKv(env, evictedItems);
   await env.DITYA_SYNC_KV.put(DROP_KV_KEY, JSON.stringify(nextItems));
+  await appendRealtimeFeedEvent(
+    env,
+    {
+      id: `drop:${newItem.id}`,
+      category: 'drop',
+      priority: 'high',
+      title: `Ditya Drop Telegram: ${newItem.label}`,
+      body: newItem.content || `Lampiran ${resolved.fileName} masuk ke Ditya Drop.`,
+      targetPath: '/?open=drop',
+    },
+    nowMs
+  );
 
   return { ok: true, item: newItem, count: nextItems.length };
 }
@@ -7524,6 +7919,18 @@ async function saveTelegramHandoffItem(env, argText, nowMs) {
 
   const nextItems = [newItem, ...currentItems].slice(0, MAX_HANDOFF_ITEMS);
   await env.DITYA_SYNC_KV.put(HANDOFF_KV_KEY, JSON.stringify(nextItems));
+  await appendRealtimeFeedEvent(
+    env,
+    {
+      id: `handoff:${newItem.id}`,
+      category: 'handoff',
+      priority: 'high',
+      title: `Handoff dari Telegram: ${newItem.title}`,
+      body: newItem.url,
+      targetPath: '/#tools',
+    },
+    nowMs
+  );
   return { ok: true, item: newItem };
 }
 
@@ -8813,6 +9220,26 @@ export async function appendSentinelEvent(env, eventInput, nowMs = Date.now()) {
   };
 
   await env.DITYA_SYNC_KV.put(PRIVACY_SENTINEL_KV_KEY, JSON.stringify(nextState));
+  if (entry.type === 'pin_intrusion' || entry.type === 'remote_lock') {
+    await appendRealtimeFeedEvent(
+      env,
+      {
+        id: `sec:${entry.id}`,
+        category: 'security',
+        priority: 'high',
+        title:
+          entry.type === 'pin_intrusion'
+            ? 'Peringatan Keamanan: PIN Privasi Salah'
+            : 'Kunci Jarak Jauh Diaktifkan',
+        body:
+          entry.type === 'pin_intrusion'
+            ? `${attemptsCount} percobaan salah dari ${entry.deviceLabel} (${entry.atWib}).`
+            : `Ditya Hub dikunci jarak jauh dari ${entry.deviceLabel} (${entry.atWib}).`,
+        targetPath: '/#home',
+      },
+      nowMs
+    );
+  }
   return nextState;
 }
 
@@ -9478,6 +9905,9 @@ export default {
     }
     if (url.pathname === '/api/wh-attendance') {
       return handleWhAttendanceRequest(request, env);
+    }
+    if (url.pathname === '/api/realtime-feed') {
+      return handleRealtimeFeedRequest(request, env);
     }
     if (url.pathname === '/api/home-layout') {
       return handleHomeLayoutRequest(request, env);

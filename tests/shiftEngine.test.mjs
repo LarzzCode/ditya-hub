@@ -91,6 +91,7 @@ test('Codebase and UI copy contain zero em dashes per R-02', () => {
     'src/lib/shiftEngine.ts',
     'src/lib/publicWarehouseEngine.ts',
     'src/lib/warehouseAttendanceEngine.ts',
+    'src/lib/deviceProfileEngine.ts',
     'src/lib/scheduleParser.ts',
     'src/lib/ecosystemData.ts',
     'src/lib/quickFinanceEngine.ts',
@@ -163,6 +164,7 @@ test('UI copy contains zero informal pronouns or Tim Lu phrasing', () => {
     'src/lib/shiftEngine.ts',
     'src/lib/publicWarehouseEngine.ts',
     'src/lib/warehouseAttendanceEngine.ts',
+    'src/lib/deviceProfileEngine.ts',
     'src/lib/ecosystemData.ts',
     'src/lib/quickFinanceEngine.ts',
     'src/lib/prayerTimesEngine.ts',
@@ -6596,6 +6598,239 @@ test('v55: Worker /api/wh-attendance-auth, config, and attendance API enforce pa
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v56: legacyCssDownlevelPlugin compiles light-dark(), logical properties, dvh/clamp/min/max, and flex gap for Android 8.1 WebView', async () => {
+  const postcss = (await import('postcss')).default;
+  const { legacyCssDownlevelPlugin } = await import('../scripts/legacyCssPlugin.mjs');
+  const sample = `
+    :root {
+      --bg: light-dark(#EEF2FA, #090D1A);
+      --tint: light-dark(rgba(59, 130, 246, 0.16), rgba(37, 99, 235, 0.2));
+    }
+    .box {
+      inline-size: min(92vw, 560px);
+      min-block-size: 100dvh;
+      padding-inline: 1rem 2rem;
+      margin-block: 0.5rem;
+      font-size: clamp(0.85rem, 2.4vw, 1.25rem);
+      inset: 0;
+      display: flex;
+      gap: 0.75rem;
+      place-items: center;
+      color: light-dark(#0D1528, #F4F6FF);
+    }
+  `;
+  const result = await postcss([legacyCssDownlevelPlugin()]).process(sample, { from: undefined });
+  const out = result.css;
+  assert.equal(out.includes('light-dark('), false, 'Expected zero light-dark() calls remaining');
+  assert.ok(out.includes('html[data-theme="light"]'), 'Expected html[data-theme="light"] override rule');
+  assert.ok(out.includes('@media (prefers-color-scheme: light)'), 'Expected prefers-color-scheme: light media rule');
+  assert.ok(out.includes('#090D1A'), 'Expected dark default token');
+  assert.ok(out.includes('#EEF2FA'), 'Expected light override token');
+  assert.ok(out.includes('width:'), 'Expected inline-size converted to width');
+  assert.ok(out.includes('min-height:'), 'Expected min-block-size converted to min-height');
+  assert.ok(out.includes('100vh'), 'Expected dvh fallback to vh');
+  assert.ok(out.includes('padding-left: 1rem') && out.includes('padding-right: 2rem'), 'Expected padding-inline expansion');
+  assert.ok(out.includes('margin-top: 0.5rem') && out.includes('margin-bottom: 0.5rem'), 'Expected margin-block expansion');
+  assert.ok(out.includes('top: 0') && out.includes('left: 0'), 'Expected inset expansion');
+  assert.ok(out.includes('align-items: center') && out.includes('justify-content: center'), 'Expected place-items fallback');
+  assert.ok(out.includes('html.no-flex-gap .box > * + *'), 'Expected flex-gap fallback rule');
+});
+
+test('v56: deviceProfileEngine detects Samsung J2 Core / Android 8.1 / 1 GB RAM / DityaNative as lite and honors overrides', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-device-prof-'));
+  try {
+    await transpileTsToTempDir(['src/lib/deviceProfileEngine.ts'], tmpDir);
+    const mod = await import(pathToFileURL(path.join(tmpDir, 'deviceProfileEngine.mjs')).href);
+
+    assert.equal(
+      mod.detectHardwareLiteDefault({
+        userAgent: 'Mozilla/5.0 (Linux; Android 8.1.0; SM-J260G Build/M1AJB) AppleWebKit/537.36 Chrome/69.0.3497.100 Mobile Safari/537.36',
+        deviceMemory: 1,
+        hardwareConcurrency: 4,
+        hasNativeBridge: false,
+      }),
+      true
+    );
+    assert.equal(
+      mod.detectHardwareLiteDefault({
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/130.0.0.0 Mobile Safari/537.36',
+        deviceMemory: 8,
+        hardwareConcurrency: 8,
+        hasNativeBridge: true,
+      }),
+      true
+    );
+    assert.equal(
+      mod.detectHardwareLiteDefault({
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+        deviceMemory: 6,
+        hardwareConcurrency: 6,
+        hasNativeBridge: false,
+      }),
+      false
+    );
+    assert.equal(
+      mod.resolveEffectivePerfMode('full', {
+        userAgent: 'SM-J260G',
+        deviceMemory: 1,
+        hasNativeBridge: true,
+      }),
+      'full'
+    );
+    assert.equal(
+      mod.resolveEffectivePerfMode('lite', {
+        userAgent: 'Desktop Chrome',
+        deviceMemory: 16,
+        hasNativeBridge: false,
+      }),
+      'lite'
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v56: Worker /api/realtime-feed serves 0-write GET, deduplicates events, bootstraps schedule, and hooks ecosystem mutations', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const esbuild = await import('esbuild');
+  const tmpDir = fs.mkdtempSync(path.join(root, 'node_modules', '.ditya-rt-worker-'));
+  try {
+    const outFile = path.join(tmpDir, 'worker-bundle.mjs');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'worker/index.js')],
+      bundle: true,
+      format: 'esm',
+      outfile: outFile,
+    });
+    const workerMod = await import(pathToFileURL(outFile).href);
+
+    const kvMap = new Map();
+    const putKeys = [];
+    const mockEnv = {
+      DITYA_SYNC_KV: {
+        async get(key, type) {
+          const val = kvMap.get(key);
+          if (val === undefined) return null;
+          return type === 'json' ? JSON.parse(val) : val;
+        },
+        async put(key, val) {
+          putKeys.push(key);
+          kvMap.set(key, String(val));
+        },
+        async delete(key) {
+          kvMap.delete(key);
+        },
+      },
+    };
+
+    const t0 = Date.UTC(2027, 0, 2, 10, 0, 0);
+
+    // 1. GET bootstrap=1 does 0 KV writes and returns schedule context
+    const bootRes = await workerMod.handleRealtimeFeedRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/realtime-feed?since=0&bootstrap=1'),
+      mockEnv,
+      t0
+    );
+    assert.equal(bootRes.status, 200);
+    const bootJson = await bootRes.json();
+    assert.equal(bootJson.ok, true);
+    assert.equal(putKeys.length, 0);
+    assert.ok(bootJson.schedule && typeof bootJson.schedule.todayShift === 'string');
+
+    // 2. Deduplication by event id skips second KV write
+    const ev1 = await workerMod.appendRealtimeFeedEvent(
+      mockEnv,
+      { id: 'dup:1', category: 'system', title: 'Test 1', body: 'Body 1', targetPath: '/#home' },
+      t0 + 1000
+    );
+    assert.ok(ev1 && ev1.seq > 0);
+    assert.equal(putKeys.length, 1);
+    await workerMod.appendRealtimeFeedEvent(
+      mockEnv,
+      { id: 'dup:1', category: 'system', title: 'Test 1 Again', body: 'Body 2', targetPath: '/#home' },
+      t0 + 2000
+    );
+    assert.equal(putKeys.length, 1);
+
+    // 3. POST ping_test appends event and GET since=prevSeq returns it with 0 KV writes
+    const pingRes = await workerMod.handleRealtimeFeedRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/realtime-feed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'ping_test' }),
+      }),
+      mockEnv,
+      t0 + 3000
+    );
+    assert.equal(pingRes.status, 200);
+    putKeys.length = 0;
+    const pollRes = await workerMod.handleRealtimeFeedRequest(
+      new Request(`https://ditya-hub.wahidityagilar6.workers.dev/api/realtime-feed?since=${ev1.seq}`),
+      mockEnv,
+      t0 + 3500
+    );
+    const pollJson = await pollRes.json();
+    assert.equal(putKeys.length, 0);
+    assert.equal(pollJson.events.length, 1);
+    assert.equal(pollJson.events[0].category, 'system');
+
+    // 4. Ecosystem mutations (Drop, Handoff, Agenda, Sentinel) automatically emit events
+    const prevSeq = pollJson.lastSeq;
+    await workerMod.handleDropRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/drop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'Catatan Tes', content: 'Halo J2 Core' }),
+      }),
+      mockEnv,
+      t0 + 4000
+    );
+    await workerMod.handleHandoffRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/handoff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: 'https://example.com', title: 'Tautan Tes', fromDevice: 'Laptop' }),
+      }),
+      mockEnv
+    );
+    await workerMod.handleAgendasRequest(
+      new Request('https://ditya-hub.wahidityagilar6.workers.dev/api/agendas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dateIso: '2027-01-05', title: 'Briefing Pagi', category: 'Kerja' }),
+      }),
+      mockEnv,
+      t0 + 5000
+    );
+    await workerMod.appendSentinelEvent(
+      mockEnv,
+      { type: 'pin_intrusion', attempts: 3, deviceLabel: 'Chrome Android' },
+      t0 + 6000
+    );
+
+    const afterRes = await workerMod.handleRealtimeFeedRequest(
+      new Request(`https://ditya-hub.wahidityagilar6.workers.dev/api/realtime-feed?since=${prevSeq}`),
+      mockEnv,
+      t0 + 6500
+    );
+    const afterJson = await afterRes.json();
+    const cats = afterJson.events.map((e) => e.category);
+    assert.ok(cats.includes('drop'), 'Expected drop event in realtime feed');
+    assert.ok(cats.includes('handoff'), 'Expected handoff event in realtime feed');
+    assert.ok(cats.includes('agenda'), 'Expected agenda event in realtime feed');
+    assert.ok(cats.includes('security'), 'Expected security event in realtime feed');
+
+    // 5. runScheduledTelegramChecks keeps exact return shape without Telegram secrets
+    const schedRes = await workerMod.runScheduledTelegramChecks(mockEnv, Date.UTC(2027, 0, 2, 14, 0, 0));
+    assert.equal(schedRes.sentCount, 0);
+    assert.equal(schedRes.skipped, 'secrets_missing');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

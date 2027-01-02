@@ -3,6 +3,11 @@ import { WeatherIcon } from './WeatherIcon';
 import type { CommuteWeatherSummary } from '../lib/commuteWeather';
 import { formatDurationId, type NextUpAgenda, type ShiftCode } from '../lib/shiftEngine';
 import type { NextPrayerStatus } from '../lib/prayerTimesEngine';
+import {
+  isEmbeddedDashboardApk,
+  isLitePerfActive,
+  setTemporaryKeepScreenOn,
+} from '../lib/deviceProfileEngine';
 
 export type StandByStyle = 'aurora' | 'solar' | 'analog';
 
@@ -79,49 +84,26 @@ interface LiveClockParts {
 }
 
 function getLiveWibClock(now: Date = new Date()): LiveClockParts {
-  try {
-    const parts = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Jakarta',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    }).formatToParts(now);
-    const map: Record<string, string> = {};
-    for (const p of parts) {
-      if (p.type !== 'literal') map[p.type] = p.value;
-    }
-    const hh = (map.hour || '00').padStart(2, '0');
-    const mm = (map.minute || '00').padStart(2, '0');
-    const ss = (map.second || '00').padStart(2, '0');
-    return {
-      hm: `${hh}:${mm}`,
-      h1: hh[0],
-      h2: hh[1],
-      m1: mm[0],
-      m2: mm[1],
-      s1: ss[0],
-      s2: ss[1],
-      sec: ss,
-      hourNum: Number(hh) || 0,
-      minNum: Number(mm) || 0,
-      secNum: Number(ss) || 0,
-    };
-  } catch {
-    return {
-      hm: '--:--',
-      h1: '-',
-      h2: '-',
-      m1: '-',
-      m2: '-',
-      s1: '0',
-      s2: '0',
-      sec: '00',
-      hourNum: 0,
-      minNum: 0,
-      secNum: 0,
-    };
-  }
+  const wib = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const hourNum = wib.getUTCHours();
+  const minNum = wib.getUTCMinutes();
+  const secNum = wib.getUTCSeconds();
+  const hh = String(hourNum).padStart(2, '0');
+  const mm = String(minNum).padStart(2, '0');
+  const ss = String(secNum).padStart(2, '0');
+  return {
+    hm: `${hh}:${mm}`,
+    h1: hh[0],
+    h2: hh[1],
+    m1: mm[0],
+    m2: mm[1],
+    s1: ss[0],
+    s2: ss[1],
+    sec: ss,
+    hourNum,
+    minNum,
+    secNum,
+  };
 }
 
 export const StandByModeOverlay: React.FC<StandByModeOverlayProps> = ({
@@ -170,13 +152,20 @@ export const StandByModeOverlay: React.FC<StandByModeOverlayProps> = ({
     return () => window.clearInterval(timer);
   }, [open]);
 
-  // Keep screen awake while StandBy is open if supported by browser
+  // Keep screen awake while StandBy is open (Web WakeLock or Android native FLAG_KEEP_SCREEN_ON)
   useEffect(() => {
     if (!open) return;
     let sentinel: { release?: () => Promise<void> } | null = null;
     let cancelled = false;
+    const isNative = isEmbeddedDashboardApk();
+
+    if (isNative) {
+      setTemporaryKeepScreenOn(true);
+      setWakeLockActive(true);
+    }
 
     const requestLock = async () => {
+      if (isNative) return;
       try {
         const nav = navigator as unknown as {
           wakeLock?: { request: (type: 'screen') => Promise<{ release?: () => Promise<void> }> };
@@ -199,6 +188,9 @@ export const StandByModeOverlay: React.FC<StandByModeOverlayProps> = ({
     return () => {
       cancelled = true;
       setWakeLockActive(false);
+      if (isNative) {
+        setTemporaryKeepScreenOn(false);
+      }
       if (sentinel?.release) {
         void sentinel.release().catch(() => undefined);
       }
@@ -268,22 +260,24 @@ export const StandByModeOverlay: React.FC<StandByModeOverlayProps> = ({
       <div className="dh-standby-ambient" aria-hidden="true">
         <div className="dh-sb-orb dh-sb-orb-a" />
         <div className="dh-sb-orb dh-sb-orb-b" />
-        <div className="dh-sb-sparks">
-          {SPARK_SEEDS.map((s, idx) => (
-            <span
-              key={idx}
-              className="dh-sb-spark"
-              style={{
-                left: s.left,
-                top: s.top,
-                width: `${s.size}px`,
-                height: `${s.size}px`,
-                animationDelay: s.delay,
-                animationDuration: s.duration,
-              }}
-            />
-          ))}
-        </div>
+        {!isLitePerfActive() ? (
+          <div className="dh-sb-sparks">
+            {SPARK_SEEDS.map((s, idx) => (
+              <span
+                key={idx}
+                className="dh-sb-spark"
+                style={{
+                  left: s.left,
+                  top: s.top,
+                  width: `${s.size}px`,
+                  height: `${s.size}px`,
+                  animationDelay: s.delay,
+                  animationDuration: s.duration,
+                }}
+              />
+            ))}
+          </div>
+        ) : null}
       </div>
 
       <div className="dh-standby-bar">

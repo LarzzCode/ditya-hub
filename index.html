@@ -5,17 +5,186 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <script>
-      try {
-        const storedScheme = localStorage.getItem('ditya-hub-color-scheme');
-        const meta = document.querySelector('meta[name="color-scheme"]');
-        if (meta) {
-          if (storedScheme === 'dark' || storedScheme === 'light') {
-            meta.setAttribute('content', storedScheme);
-          } else if (storedScheme === 'system') {
-            meta.setAttribute('content', 'light dark');
+      (function () {
+        var win = window;
+        var doc = document;
+        var root = doc.documentElement;
+        try {
+          if (typeof win.globalThis === 'undefined') {
+            win.globalThis = win;
           }
+          if (typeof win.queueMicrotask !== 'function') {
+            win.queueMicrotask = function (cb) {
+              Promise.resolve().then(cb).catch(function (err) {
+                setTimeout(function () { throw err; }, 0);
+              });
+            };
+          }
+          if (typeof win.reportError !== 'function') {
+            win.reportError = function (err) {
+              if (win.console && typeof win.console.error === 'function') {
+                win.console.error(err);
+              }
+            };
+          }
+          if (typeof Promise !== 'undefined' && typeof Promise.allSettled !== 'function') {
+            Promise.allSettled = function (items) {
+              var arr = Array.prototype.slice.call(items || []);
+              return Promise.all(arr.map(function (p) {
+                return Promise.resolve(p).then(
+                  function (v) { return { status: 'fulfilled', value: v }; },
+                  function (r) { return { status: 'rejected', reason: r }; }
+                );
+              }));
+            };
+          }
+          if (typeof Object.fromEntries !== 'function') {
+            Object.fromEntries = function (entries) {
+              var out = {};
+              if (entries && typeof entries.forEach === 'function') {
+                entries.forEach(function (pair) {
+                  if (pair) out[pair[0]] = pair[1];
+                });
+              } else if (entries && typeof entries[Symbol && Symbol.iterator] === 'function') {
+                var it = entries[Symbol.iterator]();
+                var step;
+                while (!(step = it.next()).done) {
+                  if (step.value) out[step.value[0]] = step.value[1];
+                }
+              }
+              return out;
+            };
+          }
+          if (typeof Object.hasOwn !== 'function') {
+            Object.hasOwn = function (obj, key) {
+              return Object.prototype.hasOwnProperty.call(obj, key);
+            };
+          }
+          if (typeof Array.prototype.flat !== 'function') {
+            Array.prototype.flat = function (depth) {
+              var d = depth === undefined ? 1 : Number(depth);
+              var res = [];
+              (function flatten(list, cur) {
+                for (var i = 0; i < list.length; i += 1) {
+                  if (Array.isArray(list[i]) && cur > 0) flatten(list[i], cur - 1);
+                  else res.push(list[i]);
+                }
+              })(this, d);
+              return res;
+            };
+          }
+          if (typeof Array.prototype.flatMap !== 'function') {
+            Array.prototype.flatMap = function (fn, thisArg) {
+              return this.map(fn, thisArg).flat(1);
+            };
+          }
+          if (typeof Array.prototype.at !== 'function') {
+            Array.prototype.at = function (idx) {
+              var i = Math.trunc(Number(idx) || 0);
+              if (i < 0) i += this.length;
+              return i < 0 || i >= this.length ? undefined : this[i];
+            };
+          }
+          if (typeof String.prototype.at !== 'function') {
+            String.prototype.at = function (idx) {
+              var i = Math.trunc(Number(idx) || 0);
+              if (i < 0) i += this.length;
+              return i < 0 || i >= this.length ? undefined : this.charAt(i);
+            };
+          }
+          if (typeof String.prototype.replaceAll !== 'function') {
+            String.prototype.replaceAll = function (search, rep) {
+              if (search instanceof RegExp) {
+                if (search.flags.indexOf('g') === -1) {
+                  throw new TypeError('replaceAll requires global RegExp');
+                }
+                return this.replace(search, rep);
+              }
+              return this.split(String(search)).join(String(rep));
+            };
+          }
+          if (typeof win.AbortController === 'undefined') {
+            win.AbortController = function () {
+              var listeners = [];
+              var signal = {
+                aborted: false,
+                addEventListener: function (ev, fn) {
+                  if (ev === 'abort' && typeof fn === 'function') listeners.push(fn);
+                },
+                removeEventListener: function (ev, fn) {
+                  if (ev !== 'abort') return;
+                  for (var i = listeners.length - 1; i >= 0; i -= 1) {
+                    if (listeners[i] === fn) listeners.splice(i, 1);
+                  }
+                }
+              };
+              this.signal = signal;
+              this.abort = function () {
+                if (signal.aborted) return;
+                signal.aborted = true;
+                for (var i = 0; i < listeners.length; i += 1) {
+                  try { listeners[i](); } catch (e) {}
+                }
+              };
+            };
+          }
+        } catch (polyErr) {}
+
+        var scheme = 'dark';
+        try {
+          var storedScheme = localStorage.getItem('ditya-hub-color-scheme');
+          if (storedScheme === 'dark' || storedScheme === 'light' || storedScheme === 'system') {
+            scheme = storedScheme;
+          }
+        } catch (e1) {}
+        root.setAttribute('data-theme', scheme);
+        var meta = doc.querySelector('meta[name="color-scheme"]');
+        if (meta) {
+          meta.setAttribute('content', scheme === 'system' ? 'light dark' : scheme);
         }
-      } catch {}
+
+        var perfPref = 'auto';
+        try {
+          var storedPerf = localStorage.getItem('ditya-perf-mode-v1');
+          if (storedPerf === 'auto' || storedPerf === 'lite' || storedPerf === 'full') {
+            perfPref = storedPerf;
+          }
+        } catch (e2) {}
+        var ua = (navigator && navigator.userAgent) || '';
+        var mem = (navigator && navigator.deviceMemory) || 0;
+        var cores = (navigator && navigator.hardwareConcurrency) || 0;
+        var isNativeApk = Boolean(win.DityaNative);
+        var isLowSpecUa = /SM-J260|J2\s*Core|Android\s+[5678]\.|Android.*;\s*Go\b/i.test(ua);
+        var isLowMem = mem > 0 && mem <= 2;
+        var isLowCoreAndroid = /Android/i.test(ua) && cores > 0 && cores <= 4;
+        var effectivePerf = perfPref === 'auto'
+          ? (isNativeApk || isLowSpecUa || isLowMem || isLowCoreAndroid ? 'lite' : 'full')
+          : perfPref;
+        root.setAttribute('data-perf', effectivePerf);
+
+        function probeFlexGap() {
+          try {
+            var parent = doc.createElement('div');
+            parent.style.display = 'flex';
+            parent.style.flexDirection = 'column';
+            parent.style.rowGap = '1px';
+            parent.style.gap = '1px';
+            parent.appendChild(doc.createElement('div'));
+            parent.appendChild(doc.createElement('div'));
+            (doc.body || root).appendChild(parent);
+            var supported = parent.scrollHeight === 1;
+            parent.parentNode.removeChild(parent);
+            if (!supported) {
+              root.className += (root.className ? ' ' : '') + 'no-flex-gap';
+            }
+          } catch (e3) {}
+        }
+        if (doc.body) {
+          probeFlexGap();
+        } else if (doc.addEventListener) {
+          doc.addEventListener('DOMContentLoaded', probeFlexGap);
+        }
+      })();
     </script>
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#090D1A" />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#EEF2FA" />

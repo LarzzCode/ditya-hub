@@ -44,7 +44,11 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
     if (!dialog || !dialog.open || closingRef.current) return;
     closingRef.current = true;
 
-    if (!supportsTopLayerExit()) {
+    const isLite =
+      typeof document !== 'undefined' &&
+      document.documentElement?.getAttribute('data-perf') === 'lite';
+
+    if (!supportsTopLayerExit() && !isLite && typeof dialog.getAnimations === 'function') {
       dialog.setAttribute('data-closing', '');
       const animations = dialog.getAnimations({ subtree: true });
       if (animations.length > 0) {
@@ -57,8 +61,13 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
     }
 
     closingRef.current = false;
-    if (dialog.open) dialog.close();
-  }, []);
+    if (typeof dialog.close === 'function') {
+      if (dialog.open) dialog.close();
+    } else if (dialog.hasAttribute('open')) {
+      dialog.removeAttribute('open');
+      onClose();
+    }
+  }, [onClose]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -67,7 +76,11 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
     if (open && !dialog.open) {
       dialog.removeAttribute('data-closing');
       closingRef.current = false;
-      dialog.showModal();
+      if (typeof dialog.showModal === 'function') {
+        dialog.showModal();
+      } else {
+        dialog.setAttribute('open', '');
+      }
     } else if (!open && dialog.open && !closingRef.current) {
       void requestAnimatedClose();
     }

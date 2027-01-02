@@ -92,13 +92,20 @@ export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
 
   const startSpringLoop = useCallback(() => {
     if (loopRafRef.current !== null) return;
+    const isLite =
+      typeof document !== 'undefined' &&
+      document.documentElement?.getAttribute('data-perf') === 'lite';
+    if (isLite) return;
 
     const tick = () => {
       const reducedMotion =
         typeof window !== 'undefined' &&
         window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const liteNow =
+        typeof document !== 'undefined' &&
+        document.documentElement?.getAttribute('data-perf') === 'lite';
 
-      if (!tiltEnabled || jiggleMode || reducedMotion) {
+      if (!tiltEnabled || jiggleMode || reducedMotion || liteNow) {
         currentTiltRef.current = NEUTRAL_TILT_VECTOR;
         currentActiveRef.current = 0;
         currentScaleRef.current = 1;
@@ -142,7 +149,10 @@ export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
   }, [gyroTargetRef, jiggleMode, tiltEnabled, writeSurfaceVars]);
 
   useEffect(() => {
-    if (!tiltEnabled || jiggleMode) {
+    const isLite =
+      typeof document !== 'undefined' &&
+      document.documentElement?.getAttribute('data-perf') === 'lite';
+    if (!tiltEnabled || jiggleMode || isLite) {
       pointerHoveringRef.current = false;
       currentTiltRef.current = NEUTRAL_TILT_VECTOR;
       currentActiveRef.current = 0;
@@ -163,7 +173,9 @@ export const SpatialTiltCard: React.FC<SpatialTiltCardProps> = ({
   // Listen passively for gyroscope activity changes to wake the spring loop on mobile.
   useEffect(() => {
     if (!tiltEnabled || jiggleMode || typeof window === 'undefined') return;
+    if (document.documentElement?.getAttribute('data-perf') === 'lite') return;
     const onOrientationWake = () => {
+      if (document.documentElement?.getAttribute('data-perf') === 'lite') return;
       if (gyroTargetRef.current) startSpringLoop();
     };
     window.addEventListener('deviceorientation', onOrientationWake, { passive: true });
